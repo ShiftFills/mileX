@@ -80,6 +80,9 @@ export const API_ENDPOINTS = {
   },
   orderManagement: {
     get: 'order_dashboard/get',
+    // CHANGED (new): the Export button. GET `?DAYS=…&SEARCH=…&ORDER_STATUS=…&PAYMENT_STATUS=…&SHIPPING_STATUS=…` (-1:
+    // every status), the listing's filters; it answers with the file to download (an error is the usual JSON envelope).
+    export: 'order_dashboard/export',
     orderCount: 'order_count/get',
     orderStatuses: 'all_status/get',
     paymentStatuses: 'payment_status/get',
@@ -177,6 +180,11 @@ export const API_ENDPOINTS = {
      * comes back as several rows with the same OFFER_ID. OFFER_ID=-1 asks for every offer (as in the other listings).
      */
     get: 'offer_discount/get',
+  },
+  // CHANGED (new): the storefront header search (guests and customers). GET `?search=…&LIMIT=…&OFFSET=…`: one page of
+  // matching products. Read by SearchService; the row fields it maps are listed there.
+  search: {
+    get: 'search',
   },
   // CHANGED (new): product image storage on AWS S3.
   s3Images: {

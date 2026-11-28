@@ -9,7 +9,9 @@
       <span class="small text-danger" role="alert">{{ dateFilterError() }}</span>
       <button type="button" class="btn btn-link btn-sm" (click)="retryDateFilters()">Retry date filters</button>
     }
-    <app-export-button (exported)="exportOrders()" />
+    <!-- CHANGED: the export API with the filters the table shows; disabled until the date range is known. -->
+    <app-export-button [label]="exporting() ? 'Exporting…' : 'Export'" [loading]="exporting()"
+      [disabled]="dateFilterStatus() === 'loading'" (exported)="exportOrders()" />
   </app-page-heading>
 
   @if (countLoadStatus() === 'loading') {

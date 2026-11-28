@@ -1,11 +1,13 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, RouterOutlet, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { routes as appRoutes } from '../../../app.routes';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
+import { SearchModuleResults, SearchRecord, SearchResultsPage, SearchService } from '@core/services/search.service';
 import { Product } from '@shared/models';
 import { StorefrontHeader } from './storefront-header';
 
@@ -209,6 +211,244 @@ describe('StorefrontHeader auth navigation integration', () => {
     expect(TestBed.inject(Router).url).toBe('/auth/login?audience=seller');
     expect(root.querySelector('.auth.auth--login app-login')).not.toBeNull();
     expect(root.querySelector('#login-title')?.textContent).toBe('Seller Login');
+  });
+});
+
+// CHANGED (new): GET search suggestions in the header search box (guests and customers).
+describe('StorefrontHeader search suggestions', () => {
+  let fixture: ComponentFixture<StorefrontHeader>;
+  let root: HTMLElement;
+  let auth: AuthService;
+  let search: ReturnType<typeof vi.fn>;
+
+  const record = (id: number, overrides: Partial<SearchRecord> = {}): SearchRecord => ({
+    module: 'PRODUCTS', id, title: `Wireless Mouse ${id}`, sku: `SKU00${id}`, brandName: 'Samsung Electronics',
+    categoryName: 'Electronics', price: 2000, ...overrides,
+  });
+  /** A search answer: PRODUCTS records with these RECORD_IDs, then any other modules. */
+  const page = (ids: number[], hasMore: boolean, nextOffset: number, others: SearchModuleResults[] = []): SearchResultsPage => ({
+    modules: [{ module: 'PRODUCTS', records: ids.map((id) => record(id)), hasMore }, ...others],
+    nextOffset,
+  });
+
+  beforeEach(async () => {
+    localStorage.clear();
+    search = vi.fn(() => of(page([18, 19], true, 10)));
+    await TestBed.configureTestingModule({
+      imports: [StorefrontHeader],
+      providers: [
+        provideRouter([{ path: 'products', children: [] }, { path: 'products/:id', children: [] }]),
+        cartServiceStub,
+        categoryServiceStub,
+        { provide: SearchService, useValue: { search } },
+      ],
+    }).compileComponents();
+    auth = TestBed.inject(AuthService);
+    fixture = TestBed.createComponent(StorefrontHeader);
+    root = fixture.nativeElement as HTMLElement;
+    await fixture.whenStable();
+  });
+
+  afterEach(() => localStorage.clear());
+
+  const field = (): HTMLInputElement => root.querySelector('#store-search') as HTMLInputElement;
+  const panel = (): HTMLElement | null => root.querySelector('.search-box__panel');
+  const labels = (): string[] =>
+    Array.from(root.querySelectorAll('[role="option"] .search-box__label')).map((label) => label.textContent?.trim() ?? '');
+
+  async function type(value: string): Promise<void> {
+    field().value = value;
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+  }
+
+  /** Waits past the typing debounce (300 ms). */
+  async function pause(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await fixture.whenStable();
+  }
+
+  it('searches once typing pauses, with search, LIMIT and OFFSET, and lists the products', async () => {
+    await type('w');
+    await type('wi');
+    await type('wir');
+    expect(search).not.toHaveBeenCalled();
+
+    await pause();
+
+    expect(search).toHaveBeenCalledOnce();
+    expect(search).toHaveBeenCalledWith('wir', 10, 0);
+    expect(field().getAttribute('role')).toBe('combobox');
+    expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
+    const first = root.querySelector('[role="option"]') as HTMLElement;
+    expect(first.querySelector('.search-box__detail')?.textContent).toBe('Samsung Electronics · Electronics');
+    expect(first.querySelector('.search-box__caption')?.textContent).toBe('SKU: SKU0018');
+    expect(first.querySelector('.search-box__meta')?.textContent).toBe('₹2,000');
+  });
+
+  it('sends nothing for empty, whitespace-only or single-character text, nor for the same text again', async () => {
+    for (const text of ['', '   ', 'w', ' w ']) {
+      await type(text);
+      await pause();
+    }
+    expect(search).not.toHaveBeenCalled();
+    expect(panel()).toBeNull();
+
+    await type('wi');
+    await pause();
+    await type('wi ');
+    await pause();
+    expect(search).toHaveBeenCalledOnce();
+  });
+
+  it('opens the product page of the chosen product (RECORD_ID)', async () => {
+    await type('wi');
+    await pause();
+
+    (root.querySelectorAll('[role="option"]')[1] as HTMLElement).click();
+    await fixture.whenStable();
+
+    expect(TestBed.inject(Router).url).toBe('/products/19');
+    expect(panel()).toBeNull();
+  });
+
+  it('shows a section per module it can open, and leaves out the others', async () => {
+    search.mockReturnValueOnce(
+      of(
+        page([17], false, 10, [
+          { module: 'ORDERS', records: [record(37, { module: 'ORDERS', title: 'ORD0020' })], hasMore: true },
+          { module: 'CATEGORIES', records: [record(3, { module: 'CATEGORIES', title: 'Wireless Audio', price: null })], hasMore: false },
+          { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })], hasMore: false },
+          { module: 'VARIANTS', records: [record(6, { module: 'VARIANTS', title: 'No product ID' })], hasMore: false },
+        ]),
+      ),
+    );
+    await type('wi');
+    await pause();
+
+    expect(Array.from(root.querySelectorAll('.search-box__group')).map((heading) => heading.textContent?.trim())).toEqual([
+      'Products', 'Product variants', 'Categories',
+    ]);
+    expect(labels()).toEqual(['Wireless Mouse 17', 'Mouse - Black', 'Wireless Audio']);
+    // ORDERS had a full page, but it is not shown, so there is nothing more to show.
+    expect(panel()?.querySelector('.search-box__more')).toBeNull();
+
+    (root.querySelectorAll('[role="option"]')[2] as HTMLElement).click();
+    await fixture.whenStable();
+    expect(TestBed.inject(Router).url).toBe('/products?category=3');
+  });
+
+  it('opens a variant\'s product page', async () => {
+    search.mockReturnValueOnce(
+      of(page([], false, 10, [
+        { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })], hasMore: false },
+      ])),
+    );
+    await type('wi');
+    await pause();
+
+    (root.querySelector('[role="option"]') as HTMLElement).click();
+    await fixture.whenStable();
+    expect(TestBed.inject(Router).url).toBe('/products/17');
+  });
+
+  it('shows no results for an answer with nothing it can show', async () => {
+    search.mockReturnValueOnce(of({ modules: [], nextOffset: 10 }));
+    await type('zz');
+    await pause();
+
+    expect(panel()?.textContent).toContain('No results found for “zz”.');
+  });
+
+  it('clears the results and cancels the search in flight when the field is emptied', async () => {
+    const answer = new Subject<SearchResultsPage>();
+    search.mockReturnValueOnce(of(page([18], false, 10))).mockReturnValueOnce(answer);
+    await type('wi');
+    await pause();
+    await type('wir');
+    await pause();
+    expect(answer.observed).toBe(true);
+
+    await type('');
+    await pause();
+
+    expect(answer.observed).toBe(false);
+    expect(panel()).toBeNull();
+    // Typing the old text again searches again (its results were cleared).
+    await type('wi');
+    await pause();
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
+  });
+
+  it('adds the next page (OFFSET + LIMIT) with Show more results', async () => {
+    search.mockReturnValueOnce(of(page([18, 19], true, 10))).mockReturnValueOnce(of(page([19, 20], false, 20)));
+    await type('wi');
+    await pause();
+
+    (panel()?.querySelector('.search-box__more button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    expect(search).toHaveBeenLastCalledWith('wi', 10, 10);
+    // Product 19 came back on both pages: listed once.
+    expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19', 'Wireless Mouse 20']);
+    expect(panel()?.querySelector('.search-box__more')).toBeNull();
+  });
+
+  it('shows a plain message for a failed search, never the API text, and Try again repeats it', async () => {
+    search.mockReturnValueOnce(
+      throwError(() => new HttpErrorResponse({ status: 401, error: { message: 'Access token is required' } })),
+    );
+    await type('wi');
+    await pause();
+
+    const alert = panel()?.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Search is not available right now. Please try again.');
+    expect(alert?.textContent).not.toContain('Access token');
+
+    (alert?.querySelector('button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenLastCalledWith('wi', 10, 0);
+    expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
+  });
+
+  it('shows the Products page listing again when the box is emptied while that page shows a search', async () => {
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/products?q=wi&sort=name');
+    await type('wi');
+    await type('');
+    await fixture.whenStable();
+    expect(router.url).toBe('/products?sort=name');
+
+    // Anywhere else, emptying the box changes no page.
+    await router.navigateByUrl('/products/18');
+    await type('wi');
+    await type('');
+    await fixture.whenStable();
+    expect(router.url).toBe('/products/18');
+  });
+
+  it('still opens the product list with the text on Enter', async () => {
+    await type('wi');
+    root.querySelector('.store-header__search form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await fixture.whenStable();
+
+    expect(TestBed.inject(Router).url).toBe('/products?q=wi');
+  });
+
+  it('keeps the plain search for an Admin or a Seller session', async () => {
+    for (const userType of ['ADMIN', 'SELLER']) {
+      auth.setSession({ id: '1', email: '', firstName: 'Staff', lastName: '', userType }, 'token');
+      await fixture.whenStable();
+      await type(`wi ${userType}`);
+      await pause();
+
+      expect(field().getAttribute('role'), userType).toBeNull();
+      expect(panel(), userType).toBeNull();
+    }
+    expect(search).not.toHaveBeenCalled();
   });
 });
 

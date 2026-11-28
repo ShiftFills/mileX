@@ -1,1 +1,2 @@
-<app-button variant="accent" size="small" [disabled]="disabled()" (clicked)="exported.emit()">{{ label() }}</app-button>
+<!-- CHANGED: [loading] (the button's spinner while an export runs). -->
+<app-button variant="accent" size="small" [disabled]="disabled()" [loading]="loading()" (clicked)="exported.emit()">{{ label() }}</app-button>

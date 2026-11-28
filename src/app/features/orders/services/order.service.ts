@@ -1,9 +1,14 @@
 import { formatDate } from '@angular/common';
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpErrorResponse, HttpResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { EMPTY, Observable, catchError, defer, expand, last, map, of, shareReplay, switchMap, throwError } from 'rxjs';
+import {
+  EMPTY, Observable, catchError, defer, expand, from, last, map, of, shareReplay, switchMap, throwError,
+} from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import {
+  contentDispositionFileName, detectFileFormat, downloadableFile, withExtension,
+} from '@shared/utils/file-download';
 import {
   CustomerOrderDetail,
   CustomerOrderLine,
@@ -44,6 +49,23 @@ export interface SellerOrderManagementQuery extends OrderManagementFilters {
   SEARCH: string;
   LIMIT: number;
   OFFSET: number;
+}
+
+/**
+ * The Export button's request (order_dashboard/export): the listing's filters with its search text, and SELLER_ID
+ * for a Seller login (so a seller exports only their own orders, as in the listing).
+ */
+// CHANGED (new)
+export interface OrderExportQuery extends OrderManagementFilters {
+  SEARCH: string;
+  SELLER_ID?: number;
+}
+
+/** An exported file, ready to save: its content and the name it is saved as. */
+// CHANGED (new)
+export interface OrderExportFile {
+  file: Blob;
+  fileName: string;
 }
 
 export interface OrderManagementOrder {
@@ -747,6 +769,60 @@ function mapOrderManagementCountsResponse(response: unknown): OrderManagementCou
     throw new Error('The order count API returned no usable count data.');
   }
   return mapOrderCounts(data, 'order count');
+}
+
+// CHANGED (new): the Order Management export (order_dashboard/export).
+const ORDER_EXPORT_DEFAULT_ERROR = 'Orders could not be exported.';
+const ORDER_EXPORT_EMPTY_ERROR = 'The order export API returned an empty file.';
+const ORDER_EXPORT_NO_FILE_ERROR = 'The order export API returned no file to download.';
+
+/**
+ * A failed file request's error with its body read as text. The body of a request made with responseType "blob" is
+ * a Blob even when the API answered with its JSON envelope, so httpErrorMessage could not find the API's message.
+ */
+async function withTextErrorBody(error: unknown): Promise<unknown> {
+  if (!(error instanceof HttpErrorResponse) || !(error.error instanceof Blob)) return error;
+  let text = '';
+  try {
+    text = await error.error.text();
+  } catch {
+    // Unreadable: the error is reported by its HTTP status.
+  }
+  return new HttpErrorResponse({
+    error: text,
+    headers: error.headers,
+    status: error.status,
+    statusText: error.statusText,
+    url: error.url ?? undefined,
+  });
+}
+
+/**
+ * The file an export response holds: its format from the file itself or its Content-Type (see detectFileFormat), its
+ * name from Content-Disposition, else orders-export-<yyyy-MM-dd>.<extension>. A JSON answer is not a file: a FAILED
+ * envelope's message is the error, any other JSON (or a web page) is "no file".
+ */
+async function orderExportFile(response: HttpResponse<Blob>, exportedOn: Date): Promise<OrderExportFile> {
+  const body = response.body;
+  if (!body || body.size === 0) throw new Error(ORDER_EXPORT_EMPTY_ERROR);
+  const mediaType = response.headers.get('Content-Type') ?? body.type;
+  const format = await detectFileFormat(body, mediaType);
+  if (!format) {
+    let json: unknown = null;
+    try {
+      json = JSON.parse((await body.text()).replace(/^﻿/, ''));
+    } catch {
+      // Not JSON (e.g. a web page).
+    }
+    if (isRecord(json)) successfulOrderManagementResponse(json, 'order export', ORDER_EXPORT_DEFAULT_ERROR);
+    throw new Error(ORDER_EXPORT_NO_FILE_ERROR);
+  }
+  const fileName = withExtension(
+    contentDispositionFileName(response.headers.get('Content-Disposition')) ??
+      `orders-export-${formatDate(exportedOn, 'yyyy-MM-dd', 'en-US')}`,
+    format.extension,
+  );
+  return { file: await downloadableFile(body, format, mediaType), fileName };
 }
 
 const CUSTOMER_ORDER_SUCCESS_VALUES = ['SUCCESS', 'OK', '200', '201', 'TRUE', '1'];
@@ -1651,6 +1727,38 @@ export class OrderService {
         OFFSET: query.OFFSET,
       })
       .pipe(map(mapSellerOrderManagementResponse));
+  }
+
+  /**
+   * The Export button: GET order_dashboard/export `?DAYS=…&SEARCH=…&ORDER_STATUS=…&PAYMENT_STATUS=…&SHIPPING_STATUS=…`
+   * with the listing's filters (-1: every status; SEARCH is sent even when empty), and SELLER_ID first for a Seller.
+   * Emits the file to save (see orderExportFile). Invalid filters fail without a request.
+   */
+  // CHANGED (new): replaces the CSV the page built from the rows it had loaded.
+  exportManagementOrders(query: OrderExportQuery, exportedOn = new Date()): Observable<OrderExportFile> {
+    return defer(() => {
+      assertOrderManagementFilters(query);
+      if (query.SELLER_ID !== undefined && !isPositiveId(query.SELLER_ID)) {
+        throw new RangeError('SELLER_ID must be a positive safe integer.');
+      }
+      return this.api.getFile(API_ENDPOINTS.orderManagement.export, {
+        ...(query.SELLER_ID === undefined ? {} : { SELLER_ID: query.SELLER_ID }),
+        DAYS: query.DAYS,
+        SEARCH: query.SEARCH.trim(),
+        ORDER_STATUS: query.ORDER_STATUS,
+        PAYMENT_STATUS: query.PAYMENT_STATUS,
+        SHIPPING_STATUS: query.SHIPPING_STATUS,
+      });
+    }).pipe(
+      catchError((error: unknown) => from(withTextErrorBody(error)).pipe(switchMap((readable) => throwError(() => readable)))),
+      switchMap((response) => from(orderExportFile(response, exportedOn))),
+    );
+  }
+
+  /** A readable message for a failed export (the API's message when it sends one). */
+  // CHANGED (new)
+  orderExportErrorMessage(error: unknown): string {
+    return httpErrorMessage(error, ORDER_EXPORT_DEFAULT_ERROR);
   }
 
   /**

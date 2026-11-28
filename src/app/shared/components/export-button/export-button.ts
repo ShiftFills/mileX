@@ -12,5 +12,8 @@ import { Button } from '../button/button';
 export class ExportButton {
   readonly label = input('Export');
   readonly disabled = input(false);
+  /** Shows the button's spinner and disables it, e.g. while an export request runs. */
+  // CHANGED (new)
+  readonly loading = input(false);
   readonly exported = output<void>();
 }

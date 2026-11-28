@@ -1,4 +1,4 @@
-import { formatDate } from '@angular/common';
+import { DOCUMENT, formatDate } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -34,7 +34,10 @@ import { StatusOption } from '@shared/models/api.model';
 import { DateFilterOption, SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { eventValue } from '@shared/utils/form-events';
-import { OrderManagementCounts, OrderManagementOrder, OrderService } from '@features/orders/services/order.service';
+import { saveFile } from '@shared/utils/file-download';
+import {
+  OrderExportQuery, OrderManagementCounts, OrderManagementOrder, OrderService,
+} from '@features/orders/services/order.service';
 
 interface OrderRow {
   id: number;
@@ -112,6 +115,11 @@ const SELLER_DEFAULT_DAYS = 30;
 const SELLER_PAGE_SIZE = 10;
 /** Seller search is done by the API, so typing is debounced before a request is sent. */
 const SEARCH_DEBOUNCE_MS = 400;
+/** The export's DAYS when no date range is selected (the date filter API failed). */
+// CHANGED (new)
+const EXPORT_DEFAULT_DAYS = 30;
+// CHANGED (new)
+const EXPORT_SAVE_ERROR = 'The exported file could not be downloaded. Please try again.';
 // CHANGED: more status names get a colour (labels come from the status APIs; an unknown one stays neutral).
 const PAYMENT_TONES: Record<string, BadgeTone> = {
   PAID: 'success',
@@ -242,6 +250,7 @@ const EMPTY_FORM: StatusForm = { orderStatus: '', paymentStatus: '', shippingSta
  *   place_order/update.
  * - Seller: the same endpoint with SELLER_ID, SEARCH, LIMIT and OFFSET (searched and paged by the API), with the
  *   summary cards from that response. Sellers can view an order's details, but not change its statuses.
+ * - Export (both): order_dashboard/export with the filters the table shows now, saved as the file the API sends.
  * Every status name and ID comes from the status lookups (all_status/get, payment_status/get, shipping_status/get).
  */
 @Component({
@@ -261,6 +270,8 @@ export class OrderManagement {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  // CHANGED (new): saving the exported file.
+  private readonly document = inject(DOCUMENT);
   // Sellers see only their own orders, searched and paged by the API (SELLER_ID, SEARCH, LIMIT, OFFSET) with the
   // summary cards from the same response. Admins keep the existing requests.
   protected readonly isSeller = inject(AuthService).user()?.userType?.trim().toUpperCase() === 'SELLER';
@@ -379,6 +390,22 @@ export class OrderManagement {
     days: this.days(),
     dateFilterReady: this.dateFilterStatus() === 'success',
     retry: this.orderCountRetry(),
+  }));
+
+  // ---- Export (CHANGED (new)) ----
+  /** True while order_dashboard/export runs: one export at a time. */
+  protected readonly exporting = signal(false);
+  /**
+   * The filters an export sends: the ones the table shows now. The selected range's DAYS (30 when none is selected),
+   * the search applied to the list (a Seller's once its debounce sent it to the listing API) and the three status
+   * filters (-1: every status).
+   */
+  private readonly exportQuery = computed<OrderExportQuery>(() => ({
+    DAYS: this.days() ?? EXPORT_DEFAULT_DAYS,
+    SEARCH: this.isSeller ? this.sellerSearch() : this.query().trim(),
+    ORDER_STATUS: Number(this.orderStatus()),
+    PAYMENT_STATUS: Number(this.paymentStatus()),
+    SHIPPING_STATUS: Number(this.shippingStatus()),
   }));
 
   // ---- Order details and status update (CHANGED (new)) ----
@@ -1011,22 +1038,36 @@ export class OrderManagement {
     });
   }
 
-  /** Exports the filtered orders (or only the ticked ones) as CSV, in the table's order. */
+  /**
+   * Export: GET order_dashboard/export with the filters the table shows now (exportQuery; a Seller's with SELLER_ID),
+   * then saves the file the API sends under its name. One export at a time; a failed request or download is a toast.
+   * The file holds every order of those filters, not only the ticked rows (the API has no parameter for them).
+   */
+  // CHANGED: from the export API (it was a CSV of the rows already loaded, so a Seller's held one page).
   protected exportOrders(): void {
-    const selected = this.selectedIds();
-    const rows = this.sortedRows().filter((row) => !selected.size || selected.has(row.id));
-    const header = ['Order No', 'Order Date', 'Customer Name', 'Mobile No', 'Products', 'Quantity', 'Order Amount', 'Payment Status', 'Order Status', 'Shipping Status'];
-    const lines = rows.map((row) =>
-      [row.orderNo, row.orderDate, row.customer, row.mobile, row.products, row.quantity, row.amount, row.paymentStatus, row.orderStatus, row.shippingStatus]
-        .map((value) => `"${String(value).replace(/"/g, '""')}"`)
-        .join(','),
-    );
-    const url = URL.createObjectURL(new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'orders.csv';
-    link.click();
-    URL.revokeObjectURL(url);
+    if (this.exporting() || this.dateFilterStatus() === 'loading') return;
+    const query = this.exportQuery();
+    this.exporting.set(true);
+    const request = this.isSeller
+      ? this.sellerOnboarding
+          .getCurrentSellerId()
+          .pipe(switchMap((sellerId) => this.orderService.exportManagementOrders({ ...query, SELLER_ID: sellerId })))
+      : this.orderService.exportManagementOrders(query);
+    request
+      .pipe(
+        finalize(() => this.exporting.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ file, fileName }) => {
+          try {
+            saveFile(file, fileName, this.document);
+          } catch {
+            this.toast.showError(EXPORT_SAVE_ERROR);
+          }
+        },
+        error: (error: unknown) => this.toast.showError(this.orderService.orderExportErrorMessage(error)),
+      });
   }
 }
 

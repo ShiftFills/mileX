@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed, toSignal, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, catchError, distinctUntilChanged, switchMap, tap } from 'rxjs';
+import { EMPTY, Observable, catchError, distinctUntilChanged, map, switchMap, tap } from 'rxjs';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { PageHeader } from '@shared';
 import { Alert } from '@shared/components/alert/alert';
@@ -10,7 +10,8 @@ import { Pagination } from '@shared/components/pagination/pagination';
 import { SearchBox } from '@shared/components/search-box/search-box';
 import { Select } from '@shared/components/select/select';
 import { APP_ROUTES } from '@core/constants/app-routes';
-import { ProductLookupOption } from '@core/services/product-catalog.service';
+import { PRODUCT_FALLBACK_IMAGE, ProductLookupOption } from '@core/services/product-catalog.service';
+import { SearchRecord, SearchService } from '@core/services/search.service';
 import { PaginatedResponse, Product } from '@shared/models';
 import { ProductService } from '../../services/product.service';
 import { WishlistService } from '../../services/wishlist.service';
@@ -18,6 +19,34 @@ import { WishlistService } from '../../services/wishlist.service';
 const PAGE_SIZE = 5;
 // CHANGED (new): valid sort values, used to read the sort from the URL.
 const SORT_OPTIONS = ['price-low', 'price-high', 'name'] as const;
+/** A failed search: never the API's own text, which means nothing to a shopper. */
+// CHANGED (new)
+const SEARCH_ERROR = 'Search is not available right now. Please try again.';
+
+/**
+ * A PRODUCTS record of the global search as a product card's product: RECORD_ID (the product's page), TITLE,
+ * SELLING_PRICE, SKU, brand and category names and IMAGE. Null without a price (a card always shows one). The search
+ * sends no stock, MRP or variants: the card shows no Add to Cart here, and the product page reads them.
+ */
+// CHANGED (new)
+function searchProduct(record: SearchRecord): Product | null {
+  if (record.price === null) return null;
+  return {
+    id: String(record.id),
+    name: record.title,
+    description: 'Product description is not available.',
+    price: record.price,
+    currency: 'INR',
+    imageUrl: record.imageUrl ?? PRODUCT_FALLBACK_IMAGE,
+    category: 'uncategorized',
+    inStock: true,
+    ...(record.sku ? { sku: record.sku } : {}),
+    ...(record.brandName ? { brandName: record.brandName } : {}),
+    ...(record.categoryName ? { categoryName: record.categoryName } : {}),
+    ...(record.imageKey ? { imageKey: record.imageKey } : {}),
+    ...(record.imagePath ? { imagePath: record.imagePath } : {}),
+  };
+}
 
 @Component({
   selector: 'app-product-list',
@@ -30,6 +59,8 @@ export class ProductList {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly productService = inject(ProductService);
+  // CHANGED (new)
+  private readonly searchService = inject(SearchService);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly wishlist = inject(WishlistService);
   protected readonly routes = APP_ROUTES;
@@ -50,19 +81,25 @@ export class ProductList {
   protected readonly categoriesError = signal<string | null>(null);
   private readonly retryCount = signal(0);
   private readonly knownTotal = signal<number | null>(null);
-  /** Category of the previous request; used to discard totals that belonged to another category. */
-  // CHANGED (new): used to clear the remembered total when the category changes.
-  private lastRequestedCategory: string | null = null;
+  /** The listing (category) or search of the previous request; used to discard totals that belonged to another. */
+  // CHANGED: also a search (it was the category only).
+  private lastRequestedScope: string | null = null;
   private readonly requestedPage = computed(() => {
     const page = Number(this.query().get('page'));
     return Number.isSafeInteger(page) && page > 0 ? page : 1;
   });
-  // CHANGED: `search` was removed from the request object, so typing a search no longer reloads the page.
-  // Only values sent to the API belong here. Search and sort are applied to the loaded page in
-  // `products`, so changing them must not trigger a reload.
+  /**
+   * The search keyword (?q=, from the header search or the toolbar). With one, the page shows only the products of
+   * the global search (GET search, data.PRODUCTS); without, the product listing (products/get).
+   */
+  // CHANGED (new)
+  protected readonly searchTerm = computed(() => (this.query().get('q') ?? '').trim());
+  // CHANGED: the request is the listing's page and category, or the search keyword and page (a search is not filtered
+  // by category: the search API has no category filter). Sort is applied to the loaded page, so it never reloads.
   private readonly pageRequest = computed(() => ({
     page: this.requestedPage(),
-    category: (this.query().get('category') ?? '').trim(),
+    search: this.searchTerm(),
+    category: this.searchTerm() ? '' : (this.query().get('category') ?? '').trim(),
     retry: this.retryCount(),
   }));
   protected readonly currentPage = computed(() => this.pageData()?.page ?? this.requestedPage());
@@ -87,16 +124,10 @@ export class ProductList {
   protected readonly categoryOptions = computed(() => {
     return this.categories().map((category) => ({ value: category.id, label: category.label }));
   });
+  // CHANGED: no filtering in the browser: a search's products come from the search API (the page used to filter the
+  // listing's page by name, description and category, so a keyword could match every product's description).
   protected readonly products = computed(() => {
-    const query = this.query();
-    const search = (query.get('q') ?? '').trim().toLowerCase();
-    // CHANGED: the in-browser category filter was removed; the server filters by CATEGORY_ID.
-    // Category filtering now happens on the server (CATEGORY_ID), so only search is applied here.
-    const results = (this.pageData()?.items ?? []).filter(
-      (product) =>
-        !search || `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(search),
-    );
-    return [...results].sort((a, b) => {
+    return [...(this.pageData()?.items ?? [])].sort((a, b) => {
       if (this.sortBy() === 'price-low') return a.price - b.price;
       if (this.sortBy() === 'price-high') return b.price - a.price;
       if (this.sortBy() === 'name') return a.name.localeCompare(b.name);
@@ -113,24 +144,28 @@ export class ProductList {
         distinctUntilChanged(
           (previous, current) =>
             previous.page === current.page &&
+            previous.search === current.search &&
             previous.category === current.category &&
             previous.retry === current.retry,
         ),
-        tap(({ category }) => {
-          // A total remembered from another category would show wrong pagination, so drop it.
-          // CHANGED (new): a total remembered from another category is dropped when the category changes.
-          if (category !== this.lastRequestedCategory) {
+        tap(({ search, category }) => {
+          // A total remembered from another category (or a search) would show wrong pagination, so drop it.
+          // CHANGED: also when the search changes.
+          const scope = search ? `search:${search}` : `category:${category}`;
+          if (scope !== this.lastRequestedScope) {
             this.knownTotal.set(null);
-            this.lastRequestedCategory = category;
+            this.lastRequestedScope = scope;
           }
+          // The previous products (listing or another search) are cleared before the new request starts.
           this.listingStatus.set('loading');
           this.listingError.set(null);
           this.pageData.set(null);
         }),
-        switchMap(({ page, category }) =>
+        switchMap(({ page, search, category }) =>
+          // CHANGED: a keyword shows the search API's products only; switchMap drops the answer of an older request.
           // CHANGED: the selected category is now passed to the API (server-side filtering and pagination).
           // CHANGED: STATUS=ACTIVE, as on the Home page: inactive products are delisted.
-          this.productService.loadPage(page, PAGE_SIZE, category || null, 'ACTIVE').pipe(
+          (search ? this.searchPage(search, page) : this.productService.loadPage(page, PAGE_SIZE, category || null, 'ACTIVE')).pipe(
             tap((pageData) => {
               if (pageData.total !== undefined) this.knownTotal.set(pageData.total);
               if (
@@ -149,7 +184,8 @@ export class ProductList {
               this.listingStatus.set('success');
             }),
             catchError((error: unknown) => {
-              this.listingError.set(this.productService.getErrorMessage(error));
+              // CHANGED: a failed search shows a plain message (the listing keeps the API's message).
+              this.listingError.set(search ? SEARCH_ERROR : this.productService.getErrorMessage(error));
               this.listingStatus.set('error');
               return EMPTY;
             }),
@@ -160,10 +196,38 @@ export class ProductList {
       .subscribe();
   }
 
+  /**
+   * One page of a search: GET search?search=<keyword>&LIMIT=<page size + 1>&OFFSET=<(page − 1) × page size>, showing
+   * the data.PRODUCTS records only (other modules are not products). The API sends no total, so one record more than
+   * a page is asked for: it tells whether there is a next page.
+   */
+  // CHANGED (new)
+  private searchPage(search: string, page: number): Observable<PaginatedResponse<Product>> {
+    return this.searchService.search(search, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE).pipe(
+      map(({ modules }) => {
+        const records = modules.find(({ module }) => module === 'PRODUCTS')?.records ?? [];
+        return {
+          items: records.slice(0, PAGE_SIZE).flatMap((record) => searchProduct(record) ?? []),
+          page,
+          pageSize: PAGE_SIZE,
+          hasNext: records.length > PAGE_SIZE,
+        };
+      }),
+    );
+  }
+
+  // CHANGED: a keyword starts a search on all products, so the category is dropped (a search is not filtered by
+  // category); an empty keyword shows the listing again.
   protected search(searchTerm: string): void {
     void this.router.navigate([this.routes.products], {
-      queryParams: { ...this.currentQuery(), q: searchTerm || null, page: null },
+      queryParams: { ...this.currentQuery(), q: searchTerm || null, ...(searchTerm ? { category: null } : {}), page: null },
     });
+  }
+
+  /** The toolbar's search text was emptied (e.g. its clear button): the listing is shown again. */
+  // CHANGED (new)
+  protected searchTextChanged(text: string): void {
+    if (!text.trim() && this.searchTerm()) this.search('');
   }
 
   protected setCategory(event: Event): void {

@@ -2,6 +2,7 @@ import { formatDate } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
 import { API_BASE_URL } from '@core/config/api.config';
 import { ReturnRequestsPage, ShipmentTracking } from '@shared/models';
 import {
@@ -1675,6 +1676,121 @@ describe('OrderService', () => {
         'Order page offset must be a non-negative safe integer.',
       );
       http.expectNone((request) => request.url.endsWith('/order_dashboard/get'));
+    });
+  });
+
+  // CHANGED (new): the Export button (GET order_dashboard/export), answered with a file.
+  describe('exportManagementOrders', () => {
+    const EXPORT_URL = 'https://api.example.test/api/order_dashboard/export';
+    const EXPORTED_ON = new Date(2026, 10, 28, 10, 0);
+    const defaults = { DAYS: 30, SEARCH: '', ORDER_STATUS: -1, PAYMENT_STATUS: -1, SHIPPING_STATUS: -1 };
+    const XLSX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+    const jsonBlob = (body: unknown): Blob => new Blob([JSON.stringify(body)], { type: 'application/json' });
+    const bytes = async (blob: Blob): Promise<number[]> => Array.from(new Uint8Array(await blob.arrayBuffer()));
+
+    it('sends the default filters, SEARCH included when empty, and asks for a file', () => {
+      service.exportManagementOrders(defaults, EXPORTED_ON).subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.method).toBe('GET');
+      expect(request.request.responseType).toBe('blob');
+      expect(request.request.urlWithParams).toBe(
+        `${EXPORT_URL}?DAYS=30&SEARCH=&ORDER_STATUS=-1&PAYMENT_STATUS=-1&SHIPPING_STATUS=-1`,
+      );
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('sends the selected filters, the trimmed search and, for a Seller, SELLER_ID', () => {
+      service
+        .exportManagementOrders(
+          { DAYS: 90, SEARCH: '  ORD0020 ', ORDER_STATUS: 2, PAYMENT_STATUS: 3, SHIPPING_STATUS: 1, SELLER_ID: 24 },
+          EXPORTED_ON,
+        )
+        .subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.urlWithParams).toBe(
+        `${EXPORT_URL}?SELLER_ID=24&DAYS=90&SEARCH=ORD0020&ORDER_STATUS=2&PAYMENT_STATUS=3&SHIPPING_STATUS=1`,
+      );
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('saves the file under the name Content-Disposition gives, in the format of its content', async () => {
+      const result = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob([XLSX_BYTES]), {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="Order_Report_30_days.xlsx"',
+        },
+      });
+
+      const exported = await result;
+      expect(exported.fileName).toBe('Order_Report_30_days.xlsx');
+      expect(exported.file.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      expect(await bytes(exported.file)).toEqual(Array.from(XLSX_BYTES));
+    });
+
+    it('names a file without Content-Disposition orders-export-<date>, and starts a CSV with a byte order mark', async () => {
+      const result = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob(['Order No,Amount\nORD0020,₹3000']), {
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+      });
+
+      const exported = await result;
+      expect(exported.fileName).toBe('orders-export-2026-11-28.csv');
+      expect(exported.file.type).toBe('text/csv;charset=utf-8');
+      expect((await bytes(exported.file)).slice(0, 3)).toEqual([0xef, 0xbb, 0xbf]);
+      expect(new TextDecoder().decode(await exported.file.arrayBuffer())).toBe('Order No,Amount\nORD0020,₹3000');
+    });
+
+    it('reports a FAILED envelope sent instead of a file with its message', async () => {
+      const result = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'FAILED', message: 'No orders found for the selected filters' }),
+        { headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+      );
+
+      await expect(result).rejects.toThrow('No orders found for the selected filters');
+    });
+
+    it('reports JSON data or an empty body as no file to download', async () => {
+      const rows = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'SUCCESS', data: [{ ORDER_ID: 37 }] }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+      await expect(rows).rejects.toThrow('The order export API returned no file to download.');
+
+      const empty = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob([]));
+      await expect(empty).rejects.toThrow('The order export API returned an empty file.');
+    });
+
+    it('reads the API message from a failed request\'s Blob body', async () => {
+      const failed = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'FAILED', message: 'Export is temporarily unavailable' }),
+        { status: 500, statusText: 'Server Error' },
+      );
+      const error = await failed.catch((caught: unknown) => caught);
+      expect(service.orderExportErrorMessage(error)).toBe('Export is temporarily unavailable');
+
+      const bare = firstValueFrom(service.exportManagementOrders(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(null, { status: 502, statusText: 'Bad Gateway' });
+      expect(service.orderExportErrorMessage(await bare.catch((caught: unknown) => caught)))
+        .toBe('Orders could not be exported. (HTTP 502)');
+    });
+
+    it('rejects invalid filters without a request', async () => {
+      await expect(firstValueFrom(service.exportManagementOrders({ ...defaults, DAYS: 0 }))).rejects.toThrow(
+        'The order date filter must be a positive number of days.',
+      );
+      await expect(firstValueFrom(service.exportManagementOrders({ ...defaults, SHIPPING_STATUS: Number.NaN })))
+        .rejects.toThrow('SHIPPING_STATUS must be -1 or a positive safe integer.');
+      await expect(firstValueFrom(service.exportManagementOrders({ ...defaults, SELLER_ID: 0 }))).rejects.toThrow(
+        'SELLER_ID must be a positive safe integer.',
+      );
+      http.expectNone((candidate) => candidate.url === EXPORT_URL);
     });
   });
 

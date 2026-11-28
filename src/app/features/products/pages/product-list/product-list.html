@@ -18,14 +18,16 @@
       placeholder="Search products..."
       buttonSize="normal"
       [value]="query().get('q') ?? ''"
+      (changed)="searchTextChanged($event)"
       (submitted)="search($event)"
     />
+    <!-- CHANGED: a search covers every category (the search API has no category filter), so the filter waits. -->
     <label>
       Category
       <app-select
         class="toolbar-filter"
-        [value]="query().get('category') ?? ''"
-        [disabled]="categoriesStatus() !== 'success'"
+        [value]="searchTerm() ? '' : (query().get('category') ?? '')"
+        [disabled]="categoriesStatus() !== 'success' || !!searchTerm()"
         (valueChange)="setCategory($event)"
       >
         <option value="">All categories</option>
@@ -33,7 +35,9 @@
           <option [value]="category.value">{{ category.label }}</option>
         }
       </app-select>
-      @if (categoriesStatus() === 'loading') {
+      @if (searchTerm()) {
+        <small>Clear the search to filter by category.</small>
+      } @else if (categoriesStatus() === 'loading') {
         <small role="status">Loading categories…</small>
       } @else if (categoriesStatus() === 'error') {
         <small role="alert">{{ categoriesError() }} <button type="button" (click)="retryCategories()">Try again</button></small>
@@ -61,7 +65,12 @@
     </app-alert>
   } @else if (!products().length) {
     <div class="catalog__empty">
-      @if (hasProducts()) {
+      <!-- CHANGED (new): a search without products shows none (never the whole catalogue). -->
+      @if (searchTerm()) {
+        <h2>No products found</h2>
+        <p>No products match “{{ searchTerm() }}”. Check the spelling or try another word.</p>
+        <a class="btn btn-sm" [routerLink]="routes.products">Clear search</a>
+      } @else if (hasProducts()) {
         <h2>No matching products on this page</h2>
         <p>Try a different search or category, or move to another page.</p>
         <a class="btn btn-sm" [routerLink]="routes.products">Clear filters</a>
@@ -79,9 +88,11 @@
       }
     </p>
     <div class="catalog__grid">
+      <!-- CHANGED: no heart on search results: the search sends no variant to save (the product page has it). -->
       @for (product of products(); track product.id) {
         <app-product-card
           [product]="product"
+          [showWishlist]="!searchTerm()"
           [wishlisted]="wishlist.has(product)"
           [pendingAction]="wishlist.isPending(product.id) ? 'wishlist' : null"
           (wishlistToggle)="toggleWishlist(product)"
@@ -90,7 +101,8 @@
     </div>
   }
 
-  @if (listingStatus() === 'success' && ((totalPages() ?? 1) > 1 || hasNextPage())) {
+  <!-- CHANGED: also on a later page without a next one (a search's last page), so Previous stays available. -->
+  @if (listingStatus() === 'success' && ((totalPages() ?? 1) > 1 || hasNextPage() || currentPage() > 1)) {
     <app-pagination
       ariaLabel="Product pages"
       itemLabel="products"

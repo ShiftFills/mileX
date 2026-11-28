@@ -16,6 +16,11 @@
   [attr.aria-label]="ariaLabel()"
   [attr.aria-invalid]="ariaInvalid() === null ? null : ariaInvalid() ? 'true' : 'false'"
   [attr.aria-describedby]="ariaDescribedBy()"
+  [attr.role]="inputRole()"
+  [attr.aria-expanded]="ariaExpanded() === null ? null : ariaExpanded() ? 'true' : 'false'"
+  [attr.aria-controls]="ariaControls()"
+  [attr.aria-activedescendant]="ariaActiveDescendant()"
+  [attr.aria-autocomplete]="ariaAutocomplete()"
   (input)="valueInput.emit($event)"
   (change)="valueChange.emit($event)"
 />

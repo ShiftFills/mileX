@@ -1,5 +1,6 @@
 <form role="search" (submit)="submit($event)">
   <label class="visually-hidden" [for]="inputId()">{{ ariaLabel() }}</label>
+  <!-- CHANGED: with suggestions, the field is a combobox for the dropdown below (no browser autocomplete over it). -->
   <app-input
     class="search-box__input"
     [inputId]="inputId()"
@@ -8,7 +9,15 @@
     [placeholder]="placeholder()"
     [value]="value()"
     [ariaLabel]="ariaLabel()"
+    [autocomplete]="suggestions() ? 'off' : null"
+    [inputRole]="suggestions() ? 'combobox' : null"
+    [ariaAutocomplete]="suggestions() ? 'list' : null"
+    [ariaExpanded]="suggestions() ? expanded() : null"
+    [ariaControls]="expanded() ? listboxId() : null"
+    [ariaActiveDescendant]="activeOptionId()"
     (valueInput)="updateValue($event)"
+    (focusin)="openSuggestions()"
+    (keydown)="onKeydown($event)"
   />
   <app-button class="search-box__submit" [variant]="buttonVariant()" [size]="buttonSize()" type="submit" [ariaLabel]="ariaLabel()">
     @if (iconOnly()) {
@@ -18,3 +27,70 @@
     }
   </app-button>
 </form>
+
+<!-- CHANGED (new): the suggestion dropdown. Outside the form, whose rounded border clips its content. A mousedown
+     inside keeps the focus in the field, so clicking an option or button does not close the dropdown first. -->
+@if (suggestions(); as list) {
+  @if (expanded()) {
+    <div class="search-box__panel" (mousedown)="$event.preventDefault()">
+      @if (items().length) {
+        <!-- One group per section (e.g. Products); a section heading shows when there is more than one. -->
+        <div class="search-box__options" role="listbox" [id]="listboxId()" [attr.aria-label]="ariaLabel() + ' results'">
+          @for (group of groups(); track group.id) {
+            <div role="group" [attr.aria-labelledby]="listboxId() + '-' + group.id">
+              <div class="search-box__group" [class.visually-hidden]="groups().length < 2" [id]="listboxId() + '-' + group.id">
+                {{ group.label }}
+              </div>
+              @for (option of group.options; track option.item.id) {
+                <div class="search-box__option" role="option" [id]="optionId(option.index)"
+                  [class.is-active]="option.index === activeIndex()" [attr.aria-selected]="option.index === activeIndex()"
+                  (click)="select(option.item)" (mouseenter)="activeIndex.set(option.index)">
+                  <span class="search-box__thumb" aria-hidden="true">
+                    @if (option.item.imageSrc && !brokenImages().has(option.item.imageSrc)) {
+                      <img [src]="option.item.imageSrc" alt="" loading="lazy" (error)="imageFailed(option.item.imageSrc)" />
+                    } @else {
+                      <svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12l-1 13H7zM9 7a3 3 0 0 1 6 0" /></svg>
+                    }
+                  </span>
+                  <span class="search-box__text">
+                    <span class="search-box__label">{{ option.item.label }}</span>
+                    @if (option.item.detail) {
+                      <span class="search-box__detail">{{ option.item.detail }}</span>
+                    }
+                    @if (option.item.caption) {
+                      <span class="search-box__caption">{{ option.item.caption }}</span>
+                    }
+                  </span>
+                  @if (option.item.meta) {
+                    <span class="search-box__meta">{{ option.item.meta }}</span>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
+      @switch (list.status) {
+        @case ('loading') {
+          <p class="search-box__state"><app-loading-spinner /> {{ items().length ? 'Loading more results…' : 'Searching…' }}</p>
+        }
+        @case ('error') {
+          <div class="search-box__state search-box__state--error" role="alert">
+            <span>{{ list.error || 'Search is not available right now.' }}</span>
+            <app-button variant="link" size="small" (clicked)="suggestionsRetried.emit()">Try again</app-button>
+          </div>
+        }
+        @default {
+          @if (!items().length) {
+            <p class="search-box__state">No results found for “{{ list.term }}”.</p>
+          } @else if (list.hasMore) {
+            <app-button class="search-box__more" variant="link" size="small" (clicked)="moreSuggestionsRequested.emit()">
+              Show more results
+            </app-button>
+          }
+        }
+      }
+    </div>
+  }
+  <p class="visually-hidden" aria-live="polite">{{ announcement() }}</p>
+}

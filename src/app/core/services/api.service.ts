@@ -1,4 +1,4 @@
-import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpHeaders, HttpParams, HttpResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, map, shareReplay } from 'rxjs';
 import { StatusOption } from '../../shared/models/api.model';
@@ -83,6 +83,19 @@ export class ApiService {
   // CHANGED: optional baseUrl (default API_BASE_URL, so every existing call is unchanged).
   get<T>(path: string, params?: QueryParams, options: BaseUrlOption = {}): Observable<T> {
     return this.http.get<T>(this.url(path, options.baseUrl), { params: new HttpParams({ fromObject: params }) });
+  }
+
+  /**
+   * GET for an endpoint that answers with a file: the body as a Blob, with the response headers (Content-Type,
+   * Content-Disposition) the caller needs to name and save it. A failed request's error body is a Blob as well.
+   */
+  // CHANGED (new): the Order Management export.
+  getFile(path: string, params?: QueryParams): Observable<HttpResponse<Blob>> {
+    return this.http.get(this.url(path), {
+      params: new HttpParams({ fromObject: params }),
+      observe: 'response',
+      responseType: 'blob',
+    });
   }
 
   getStatuses(): Observable<StatusOption[]> {

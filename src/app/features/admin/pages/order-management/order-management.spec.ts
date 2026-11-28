@@ -5,12 +5,14 @@ import { StatusOption } from '@shared/models/api.model';
 import { SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import {
+  OrderExportFile,
   OrderManagementCounts,
   OrderManagementOrder,
   OrderManagementPage,
   OrderService,
 } from '@features/orders/services/order.service';
 import { NEVER, Subject, of, throwError } from 'rxjs';
+import type { MockInstance } from 'vitest';
 import { OrderManagement } from './order-management';
 
 const orderStatuses: StatusOption[] = [
@@ -32,6 +34,14 @@ const orderCounts: OrderManagementCounts = {
   pendingOrders: 0,
   shippedOrders: 4,
   deliveredOrders: 0,
+};
+
+// CHANGED (new): what OrderService.exportManagementOrders emits.
+const exportedFile: OrderExportFile = {
+  file: new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }),
+  fileName: 'Order_Report.xlsx',
 };
 
 function makeOrder(id: number, paymentStatusId = 1): OrderManagementOrder {
@@ -64,6 +74,9 @@ describe('OrderManagement', () => {
     // CHANGED (new): PUT place_order/update.
     updateOrderStatus: ReturnType<typeof vi.fn>;
     orderUpdateErrorMessage: ReturnType<typeof vi.fn>;
+    // CHANGED (new): GET order_dashboard/export.
+    exportManagementOrders: ReturnType<typeof vi.fn>;
+    orderExportErrorMessage: ReturnType<typeof vi.fn>;
   };
   let dateFilterService: { getDateFilters: ReturnType<typeof vi.fn> };
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
@@ -100,6 +113,10 @@ describe('OrderManagement', () => {
       updateOrderStatus: vi.fn(() => of('Order updated successfully')),
       orderUpdateErrorMessage: vi.fn((error: unknown) =>
         error instanceof Error ? error.message : 'The order could not be updated.',
+      ),
+      exportManagementOrders: vi.fn(() => of(exportedFile)),
+      orderExportErrorMessage: vi.fn((error: unknown) =>
+        error instanceof Error ? error.message : 'Orders could not be exported.',
       ),
     };
     dateFilterService = {
@@ -420,6 +437,167 @@ describe('OrderManagement', () => {
 
       expect(dialog()).toBeNull();
       expect(orderService.updateOrderStatus).not.toHaveBeenCalled();
+    });
+  });
+
+  // CHANGED (new): Export calls order_dashboard/export with the filters the table shows and saves the API's file.
+  describe('Export', () => {
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    let click: MockInstance<HTMLAnchorElement['click']>;
+    const exportButton = (): HTMLButtonElement => root.querySelector('app-export-button button') as HTMLButtonElement;
+
+    beforeEach(() => {
+      URL.createObjectURL = vi.fn(() => 'blob:orders-export');
+      URL.revokeObjectURL = vi.fn();
+      click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+      click.mockRestore();
+    });
+
+    async function exportNow(): Promise<void> {
+      exportButton().click();
+      await settle();
+    }
+
+    it('sends the filters the table starts on and saves the file under the name the API gives', async () => {
+      await exportNow();
+
+      // An Admin starts on the 7-day range, every status and no search.
+      expect(orderService.exportManagementOrders).toHaveBeenCalledOnce();
+      expect(orderService.exportManagementOrders).toHaveBeenCalledWith({
+        DAYS: 7, SEARCH: '', ORDER_STATUS: -1, PAYMENT_STATUS: -1, SHIPPING_STATUS: -1,
+      });
+      expect(URL.createObjectURL).toHaveBeenCalledWith(exportedFile.file);
+      expect(click).toHaveBeenCalledOnce();
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('Order_Report.xlsx');
+      expect(toast.showError).not.toHaveBeenCalled();
+    });
+
+    it('sends the selected date range, statuses and search, whatever rows are ticked', async () => {
+      const dateSelect = root.querySelector('#order-date-range') as HTMLSelectElement;
+      dateSelect.value = '12';
+      dateSelect.dispatchEvent(new Event('change'));
+      for (const [id, value] of [['admin-order-status', '2'], ['admin-order-payment', '3'], ['admin-order-shipping', '1']]) {
+        const select = root.querySelector(`#${id}`) as HTMLSelectElement;
+        select.value = value;
+        select.dispatchEvent(new Event('change'));
+      }
+      const input = root.querySelector('#admin-order-search') as HTMLInputElement;
+      input.value = '  Ravi ';
+      input.dispatchEvent(new Event('input'));
+      await settle();
+      (root.querySelector('tbody app-checkbox input') as HTMLInputElement | null)?.click();
+      await settle();
+
+      await exportNow();
+
+      expect(orderService.exportManagementOrders).toHaveBeenCalledWith({
+        DAYS: 90, SEARCH: 'Ravi', ORDER_STATUS: 2, PAYMENT_STATUS: 3, SHIPPING_STATUS: 1,
+      });
+    });
+
+    it('shows the loading state and sends one request however often Export is clicked', async () => {
+      const response = new Subject<OrderExportFile>();
+      orderService.exportManagementOrders.mockReturnValue(response);
+
+      await exportNow();
+      await exportNow();
+      expect(orderService.exportManagementOrders).toHaveBeenCalledOnce();
+      expect(exportButton().textContent).toContain('Exporting…');
+      expect(exportButton().getAttribute('aria-busy')).toBe('true');
+      expect(exportButton().disabled).toBe(true);
+
+      response.next(exportedFile);
+      response.complete();
+      await settle();
+
+      expect(click).toHaveBeenCalledOnce();
+      expect(exportButton().textContent?.trim()).toBe('Export');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('shows a failed export as a toast, and Export can be used again', async () => {
+      orderService.exportManagementOrders.mockReturnValueOnce(
+        throwError(() => new Error('Export is temporarily unavailable')),
+      );
+
+      await exportNow();
+
+      expect(toast.showError).toHaveBeenCalledWith('Export is temporarily unavailable');
+      expect(click).not.toHaveBeenCalled();
+      expect(exportButton().disabled).toBe(false);
+      // The table is unaffected.
+      expect(root.querySelectorAll('tbody tr').length).toBe(6);
+
+      await exportNow();
+      expect(click).toHaveBeenCalledOnce();
+    });
+
+    it('shows a toast when the browser cannot save the file', async () => {
+      URL.createObjectURL = vi.fn(() => {
+        throw new Error('Blocked');
+      });
+
+      await exportNow();
+
+      expect(toast.showError).toHaveBeenCalledWith('The exported file could not be downloaded. Please try again.');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('waits for the date range, and sends DAYS=30 when the date filters could not be loaded', async () => {
+      fixture.destroy();
+      vi.clearAllMocks();
+      Object.assign(dateFilterService, { getDateFilterErrorMessage: vi.fn(() => 'Date filters could not be loaded.') });
+      dateFilterService.getDateFilters.mockReturnValueOnce(NEVER);
+      await render();
+      expect(exportButton().disabled).toBe(true);
+
+      fixture.destroy();
+      dateFilterService.getDateFilters.mockReturnValueOnce(throwError(() => new Error('unavailable')));
+      await render();
+      await exportNow();
+
+      expect(orderService.exportManagementOrders).toHaveBeenCalledWith({
+        DAYS: 30, SEARCH: '', ORDER_STATUS: -1, PAYMENT_STATUS: -1, SHIPPING_STATUS: -1,
+      });
+    });
+
+    describe('for a Seller login', () => {
+      beforeEach(async () => {
+        fixture.destroy();
+        vi.clearAllMocks();
+        userType = 'SELLER';
+        orderService.getSellerManagementOrders.mockReturnValue(
+          of({ orders: [makeOrder(1)], totalRecords: 1, counts: orderCounts }),
+        );
+        await render();
+      });
+
+      it('sends SELLER_ID with the search the list shows (once typing paused)', async () => {
+        const input = root.querySelector('#admin-order-search') as HTMLInputElement;
+        input.value = 'pooja';
+        input.dispatchEvent(new Event('input'));
+        await settle();
+
+        // Not yet sent to the listing: the table still shows every order, and so does the export.
+        await exportNow();
+        expect(orderService.exportManagementOrders).toHaveBeenLastCalledWith({
+          SELLER_ID: 24, DAYS: 30, SEARCH: '', ORDER_STATUS: -1, PAYMENT_STATUS: -1, SHIPPING_STATUS: -1,
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        await settle();
+        await exportNow();
+        expect(orderService.exportManagementOrders).toHaveBeenLastCalledWith({
+          SELLER_ID: 24, DAYS: 30, SEARCH: 'pooja', ORDER_STATUS: -1, PAYMENT_STATUS: -1, SHIPPING_STATUS: -1,
+        });
+        expect(click).toHaveBeenCalledTimes(2);
+      });
     });
   });
 
