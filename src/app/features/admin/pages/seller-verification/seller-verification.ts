@@ -5,15 +5,19 @@ import {
   TemplateRef,
   computed,
   inject,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import {
-  EMPTY, Observable, catchError, defer, distinctUntilChanged, filter, forkJoin, map, of, shareReplay, switchMap, tap,
+  EMPTY, Observable, catchError, defer, distinctUntilChanged, filter, finalize, forkJoin, map, of, shareReplay, switchMap,
+  tap,
 } from 'rxjs';
 import { S3ImageService } from '@core/services/s3-image.service';
+import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { Badge, BadgeTone } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -48,8 +52,11 @@ import {
   SellerOnboardingService,
 } from '@features/seller/services/seller-onboarding.service';
 import { eventValue } from '@shared/utils/form-events';
+import { saveFile } from '@shared/utils/file-download';
+import { applySearchFromUrl, findInPages, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
   REQUIRED_SELLER_DOCUMENT_TYPES,
+  SellerExportQuery,
   SellerSummary,
   DateFilterOption,
   SellerVerificationDetails,
@@ -123,6 +130,10 @@ interface SellerStat {
 }
 
 const PAGE_SIZE = 6;
+/** CHANGED (new): the export's DAYS when no date range is selected (the date filters could not be loaded). */
+const EXPORT_DEFAULT_DAYS = 7;
+/** CHANGED (new): the browser could not save the exported file (as in Order Management and Return Request). */
+const EXPORT_SAVE_ERROR = 'The exported file could not be downloaded. Please try again.';
 const STATUS_TONES: Record<SellerVerificationStatus, BadgeTone> = {
   Pending: 'warning',
   Approved: 'success',
@@ -204,9 +215,13 @@ const STATS: readonly SellerStat[] = [
 })
 export class SellerVerification {
   private readonly verificationService = inject(SellerVerificationService);
+  // CHANGED (new): the global search (GET search, its SELLERS).
+  private readonly searchService = inject(SearchService);
   private readonly sellerOnboardingService = inject(SellerOnboardingService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  // CHANGED (new): saves the exported file.
+  private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
   // CHANGED (new): signed URLs of S3 documents opened in the preview, by key (null when the URL could not be
   // loaded; no entry while loading). Kept apart from previewDocument, which a decision replaces.
@@ -265,6 +280,35 @@ export class SellerVerification {
   protected readonly page = signal(1);
   protected readonly selectedIds = signal<ReadonlySet<number>>(new Set());
 
+  // ---- Export (CHANGED (new)) ----
+  /** True while seller_verification/export runs: one export at a time. */
+  protected readonly exporting = signal(false);
+  /** Export waits for the date range and the statuses, so it sends what the table shows. */
+  protected readonly exportReady = computed(
+    () => this.dateFilterStatus() !== 'loading' && this.statusOptionsStatus() !== 'loading',
+  );
+  /** The seller of the one ticked row (the screen has no seller filter), or null when none or several are ticked. */
+  private readonly tickedSellerId = computed(() => {
+    const selected = this.selectedIds();
+    if (selected.size !== 1) return null;
+    const [id] = selected;
+    return this.filteredRows().find((row) => row.id === id)?.sellerId ?? null;
+  });
+  /**
+   * The filters an export sends: the ones the table shows now. The selected business type (-1: all), the one ticked
+   * seller (-1: every seller), the verification status (PENDING by default) and the selected range's DAYS
+   * (EXPORT_DEFAULT_DAYS when none is selected).
+   */
+  private readonly exportQuery = computed<SellerExportQuery>(() => {
+    const businessTypeId = Number(this.businessType());
+    return {
+      BUSINESS_TYPE_ID: Number.isSafeInteger(businessTypeId) && businessTypeId > 0 ? businessTypeId : -1,
+      SELLER_ID: this.tickedSellerId() ?? -1,
+      DOCUMENT_VERIFICATION_STATUS: this.documentVerificationStatus() || 'PENDING',
+      DAYS: this.days() ?? EXPORT_DEFAULT_DAYS,
+    };
+  });
+
   protected readonly activeSellerId = signal<number | null>(null);
   protected readonly previewDocument = signal<SellerDocument | null>(null);
   protected readonly detailStatus = signal<'idle' | 'loading' | 'success' | 'empty' | 'error'>(
@@ -285,8 +329,9 @@ export class SellerVerification {
   protected readonly actionNotice = signal('');
 
   protected readonly totalCount = computed(() => this.totalSellers());
+  // CHANGED: the seller is looked for in the rows shown (a search's too).
   private readonly detailRequest = computed(() => {
-    const selected = this.sellers().find((seller) => seller.id === this.activeSellerId());
+    const selected = this.filteredRows().find((seller) => seller.id === this.activeSellerId());
     return selected
       ? {
           sellerId: selected.sellerId,
@@ -312,6 +357,8 @@ export class SellerVerification {
   }));
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     toObservable(this.summaryRequest)
       .pipe(
         filter((request) => request.ready),
@@ -596,29 +643,75 @@ export class SellerVerification {
     },
   ]);
 
-  protected readonly filteredRows = computed(() => {
-    const query = this.query().trim().toLowerCase();
-    return this.sellers().filter((row) => {
-      const matchesQuery =
-        !query ||
-        `${row.sellerName} ${row.businessName} ${row.email} ${row.mobile} ${row.sellerCode}`
-          .toLowerCase()
-          .includes(query);
-      return matchesQuery;
-    });
+  /**
+   * The search text's sellers: the global search's SELLERS (debounced, the latest text only), found by their
+   * SELLER_ID in the seller list under the date, business type and verification status filters (the list cannot be read
+   * by one seller's ID with them), so every column and action stays. Searched again when a filter changes or the list
+   * is read again (after a decision).
+   */
+  // CHANGED (new): replaces the search of the page on screen in the browser.
+  protected readonly search = screenSearch(
+    this.query,
+    (term) => {
+      const days = this.days();
+      const businessTypeId = Number(this.businessType());
+      const status = this.documentVerificationStatus();
+      return this.searchService.search(term).pipe(
+        switchMap((results) =>
+          findInPages(
+            moduleRecordIds(results, 'SELLERS'),
+            (seller: SellerRow) => seller.sellerId,
+            (page, limit) =>
+              defer(() => this.verificationService.getSellers(page, limit, days, businessTypeId, status)).pipe(
+                map(({ items, total }) => ({ rows: items, total })),
+              ),
+          ),
+        ),
+      );
+    },
+    {
+      refreshOn: computed(
+        () => `${this.days()}:${this.businessType()}:${this.documentVerificationStatus()}:${this.retryCount()}`,
+      ),
+    },
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Sellers could not be searched.') : '';
+  });
+  /** The page of search results on screen (back to 1 for each new text). */
+  // CHANGED (new)
+  protected readonly searchPage = linkedSignal({ source: () => this.search.state().term, computation: () => 1 });
+
+  // CHANGED: the search's sellers while a search is shown, else the page's (no search in the browser).
+  protected readonly filteredRows = computed<readonly SellerRow[]>(() =>
+    this.search.active() ? (this.search.results() ?? []) : this.sellers(),
+  );
+
+  // CHANGED: a page of the search's sellers while a search is shown (the listing's page is one API page).
+  protected readonly visibleRows = computed(() => {
+    const rows = this.filteredRows();
+    if (!this.search.active()) return rows;
+    const start = (this.searchPage() - 1) * PAGE_SIZE;
+    return rows.slice(start, start + PAGE_SIZE);
   });
 
-  protected readonly visibleRows = computed(() => {
-    return this.filteredRows();
-  });
+  /** The pagination: a page of the search's sellers while a search is shown, else a listing page. */
+  // CHANGED (new)
+  protected changePage(page: number): void {
+    if (this.search.active()) this.searchPage.set(page);
+    else this.page.set(page);
+  }
 
   protected readonly allVisibleSelected = computed(() => {
     const rows = this.visibleRows();
     return rows.length > 0 && rows.every((row) => this.selectedIds().has(row.id));
   });
 
+  // CHANGED: the seller is looked for in the rows shown (a search's too).
   protected readonly activeSeller = computed(() => {
-    const selected = this.sellers().find((seller) => seller.id === this.activeSellerId()) ?? null;
+    const selected = this.filteredRows().find((seller) => seller.id === this.activeSellerId()) ?? null;
     const details = this.detailRecord();
     return details?.id === this.activeSellerId() ? details : selected;
   });
@@ -823,7 +916,12 @@ export class SellerVerification {
   }
 
   protected setQuery(event: Event): void {
-    this.query.set(eventValue(event) ?? '');
+    this.applyQuery(eventValue(event) ?? '');
+  }
+
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(text: string): void {
+    this.query.set(text);
     this.page.set(1);
   }
 
@@ -1200,22 +1298,29 @@ export class SellerVerification {
       });
   }
 
+  /**
+   * Export: GET seller_verification/export with the filters the table shows now (exportQuery), then saves the file the
+   * API sends under its name. One export at a time; a failed request or download is a toast.
+   */
+  // CHANGED: from the export API (it was a CSV of the sellers on screen, built in the browser).
   protected exportSellers(): void {
-    const selected = this.selectedIds();
-    const rows = this.filteredRows().filter((row) => !selected.size || selected.has(row.id));
-    const header = ['Seller Name', 'Business Name', 'Email', 'Mobile No', 'Status'];
-    const lines = rows.map((row) =>
-      [row.sellerName, row.businessName, row.email, row.mobile, row.status]
-        .map((value) => `"${String(value).replace(/"/g, '""')}"`)
-        .join(','),
-    );
-    const url = URL.createObjectURL(
-      new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' }),
-    );
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'sellers.csv';
-    link.click();
-    URL.revokeObjectURL(url);
+    if (this.exporting() || !this.exportReady()) return;
+    this.exporting.set(true);
+    this.verificationService
+      .exportSellers(this.exportQuery())
+      .pipe(
+        finalize(() => this.exporting.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ file, fileName }) => {
+          try {
+            saveFile(file, fileName, this.document);
+          } catch {
+            this.toast.showError(EXPORT_SAVE_ERROR);
+          }
+        },
+        error: (error: unknown) => this.toast.showError(this.verificationService.getExportErrorMessage(error)),
+      });
   }
 }

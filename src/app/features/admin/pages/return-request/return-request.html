@@ -4,7 +4,9 @@
   @if (!isSeller) {
   <app-date-range-filter inputId="return-date-range" [value]="range()" (valueChange)="setRange($event)" />
   }
-    <app-export-button (exported)="exportRequests()" />
+    <!-- CHANGED: an Admin's export calls the export API with the table's filters (spinner and "Exporting…" meanwhile);
+         a Seller's is still the CSV of the requests shown. -->
+    <app-export-button [label]="exporting() ? 'Exporting…' : 'Export'" [loading]="exporting()" (exported)="exportRequests()" />
   </app-page-heading>
 
   <section class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-2 g-md-3 mb-3" aria-label="Return request summary">
@@ -22,7 +24,8 @@
     <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3 py-2">
       <label class="admin-list-search">
         <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
-        <app-input class="admin-list-search-control" inputId="admin-return-search" name="returnSearch" placeholder="Search by order number, customer name, mobile......" size="compact" [value]="query()" (valueInput)="setQuery($event)" />
+        <!-- CHANGED: the global search (every request of the filters, by the search API; it was this page's). -->
+        <app-input class="admin-list-search-control" inputId="admin-return-search" name="returnSearch" placeholder="Search return requests…" size="compact" [value]="query()" (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search return requests</span>
       </label>
       @if (!isSeller) {
@@ -73,17 +76,30 @@
         <span>{{ requestLoadError() }}</span>
         <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryRequests()">Try again</button>
       </div>
+    } @else if (search.loading()) {
+      <!-- CHANGED (new): the search's states (the table shows only its requests). -->
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Searching return requests…
+      </div>
+    } @else if (search.failed()) {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ searchError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="search.retry()">Try again</button>
+      </div>
     } @else {
-      <!-- CHANGED (new): search and sorting work on the page's requests (the API pages them). -->
-      <p class="return-list-note">Search and sorting apply to the requests on this page.</p>
+      <!-- CHANGED (new): sorting works on the requests shown (the API pages the listing). -->
+      <!-- CHANGED: the search covers every request of the filters (the search API). -->
+      <p class="return-list-note">{{ search.active() ? 'Sorting applies to the matching requests.' : 'Sorting applies to the requests on this page.' }}</p>
       <app-table
         class="admin-list-table returns-table"
         ariaLabel="Return requests"
         [columns]="tableColumns()"
         [rows]="visibleRows()"
-        emptyMessage="No return requests match these filters."
+        [emptyMessage]="search.active() ? 'No return requests found for “' + search.state().term + '”.' : 'No return requests match these filters.'"
       />
-      <app-pagination ariaLabel="Return request pages" itemLabel="requests" [page]="page()" [pageSize]="pageSize" [total]="totalRecords()" (pageChange)="setPage($event)" />
+      <app-pagination ariaLabel="Return request pages" itemLabel="requests"
+        [page]="search.active() ? searchPage() : page()" [pageSize]="pageSize"
+        [total]="search.active() ? filteredRows().length : totalRecords()" (pageChange)="setPage($event)" />
     }
 
     <!-- CHANGED (new): a sortable column header (as in Order Management). -->

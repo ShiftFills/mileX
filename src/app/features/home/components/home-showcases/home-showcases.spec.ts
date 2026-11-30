@@ -6,9 +6,12 @@ import { API_BASE_URL } from '@core/config/api.config';
 import { AuthService } from '@core/services/auth.service';
 import { HomeShowcases } from './home-showcases';
 
-// CHANGED (new): the Home page products come from this products/get request.
-const HOME_PRODUCTS_URL =
-  '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&SELLER_ID=-1&STATUS=ACTIVE&LIMIT=10&OFFSET=0';
+// CHANGED: the Home page products come from this products/get request, one page of 10 at a time: page 1 is OFFSET=0,
+// page 2 OFFSET=10, page 3 OFFSET=20.
+function homeUrl(offset = 0): string {
+  return `/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&SELLER_ID=-1&STATUS=ACTIVE&LIMIT=10&OFFSET=${offset}`;
+}
+const HOME_PRODUCTS_URL = homeUrl(0);
 
 /** A category shelf sends the same request with its own CATEGORY_ID and the shelf size (LIMIT=8). */
 function shelfUrl(categoryId: number): string {
@@ -18,9 +21,42 @@ function shelfUrl(categoryId: number): string {
 const BEST_DEALS = 'section[aria-labelledby="best-deals-heading"]';
 const RECOMMENDED = 'section[aria-labelledby="recommended-heading"]';
 
+/** A products/get row. */
+// CHANGED (new)
+function productRow(id: number, price = 100 + id, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { PRODUCT_ID: id, PRODUCT_NAME: `Product ${id}`, SELLING_PRICE: `${price}.00`, STOCK_QUANTITY: 5, IS_ACTIVE: 'ACTIVE', ...overrides };
+}
+/** Rows for products `from` … `to`. */
+const rows = (from: number, to: number): Record<string, unknown>[] =>
+  Array.from({ length: to - from + 1 }, (_, index) => productRow(from + index));
+const names = (from: number, to: number): string[] =>
+  Array.from({ length: to - from + 1 }, (_, index) => `Product ${from + index}`);
+
 describe('HomeShowcases', () => {
   let fixture: ComponentFixture<HomeShowcases>;
   let http: HttpTestingController;
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  /** Answers the request of the page at this OFFSET. */
+  // CHANGED (new)
+  async function flushPage(offset: number, data: unknown[]): Promise<void> {
+    http.expectOne(homeUrl(offset)).flush({ status: 'SUCCESS', data });
+    await settle();
+  }
+  const pagination = (): HTMLElement | null => fixture.nativeElement.querySelector(`${BEST_DEALS} app-pagination`);
+  const pageButton = (label: string): HTMLButtonElement =>
+    Array.from(pagination()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+      (button) => button.getAttribute('aria-label') === label || button.textContent?.trim() === label,
+    )!;
+  async function clickPage(label: string): Promise<void> {
+    pageButton(label).click();
+    await settle();
+  }
 
   /** Product names shown by the product cards of one section. */
   // CHANGED: read from the card text; a card without a usable image shows a placeholder instead of an <img>.
@@ -55,10 +91,11 @@ describe('HomeShowcases', () => {
 
   afterEach(() => http.verify());
 
-  it('calls the new products request once on load and shows its products', () => {
+  // CHANGED: page 1 only (LIMIT=10&OFFSET=0); later pages are requested when opened.
+  it('requests page 1 only (LIMIT=10&OFFSET=0) and shows its products', async () => {
     expect(text('.product-state')).toContain('Loading products');
 
-    // expectOne fails if the old unfiltered products/get is also requested.
+    // expectOne fails if another products/get (e.g. the next page) is also requested.
     const request = http.expectOne((candidate) => candidate.url.endsWith('/products/get'));
     expect(request.request.method).toBe('GET');
     expect(request.request.urlWithParams).toBe(HOME_PRODUCTS_URL);
@@ -71,7 +108,7 @@ describe('HomeShowcases', () => {
         { PRODUCT_ID: 5, PRODUCT_NAME: 'Retired item', SELLING_PRICE: '10.00', STOCK_QUANTITY: 1, IS_ACTIVE: 0 },
       ],
     });
-    fixture.detectChanges();
+    await settle();
 
     expect(productNames(BEST_DEALS)).toEqual(['Galaxy S25', 'Wireless Mouse', 'Headphones']);
     expect(productNames(RECOMMENDED)).toEqual(['Wireless Mouse', 'Headphones', 'Galaxy S25']);
@@ -83,19 +120,18 @@ describe('HomeShowcases', () => {
     expect(cards[1].querySelector('.product-card__price span')).toBeNull();
     expect(cards[1].querySelector('del')).toBeNull();
     expect(cards[2].querySelector('.product-card__price span')?.textContent?.trim()).toBe('25% OFF');
+    // The API sends no total, so the next page may still hold products: Next is offered.
+    expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 1–3 products');
+    expect(pageButton('Next page').disabled).toBe(false);
   });
 
   // The badge comes from PRICE (MRP) and SELLING_PRICE; DISCOUNT is 0.00 on live products, so it is not used.
-  it('computes each badge from PRICE and SELLING_PRICE and never shows a 0% OFF badge', () => {
-    http.expectOne(HOME_PRODUCTS_URL).flush({
-      status: true,
-      data: [
-        { PRODUCT_ID: 18, PRODUCT_NAME: 'tissuee', PRICE: '80.00', SELLING_PRICE: '70.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
-        { PRODUCT_ID: 22, PRODUCT_NAME: 'OnePlus Nord CE 4', PRICE: '4999.00', SELLING_PRICE: '340.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
-        { PRODUCT_ID: 30, PRODUCT_NAME: 'Tiny Markdown', PRICE: '1000.00', SELLING_PRICE: '999.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
-      ],
-    });
-    fixture.detectChanges();
+  it('computes each badge from PRICE and SELLING_PRICE and never shows a 0% OFF badge', async () => {
+    await flushPage(0, [
+      { PRODUCT_ID: 18, PRODUCT_NAME: 'tissuee', PRICE: '80.00', SELLING_PRICE: '70.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
+      { PRODUCT_ID: 22, PRODUCT_NAME: 'OnePlus Nord CE 4', PRICE: '4999.00', SELLING_PRICE: '340.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
+      { PRODUCT_ID: 30, PRODUCT_NAME: 'Tiny Markdown', PRICE: '1000.00', SELLING_PRICE: '999.00', DISCOUNT: '0.00', STOCK_QUANTITY: 3 },
+    ]);
 
     const cards = Array.from(fixture.nativeElement.querySelectorAll(`${BEST_DEALS} app-product-card`)) as HTMLElement[];
     const badge = (card: HTMLElement) => card.querySelector('.product-card__price span')?.textContent?.trim() ?? null;
@@ -107,35 +143,28 @@ describe('HomeShowcases', () => {
     expect(cards[2].querySelector('del')).toBeNull();
   });
 
-  it('shows the API error and retries the same request', () => {
+  it('shows the API error and retries the same request', async () => {
     http.expectOne(HOME_PRODUCTS_URL).flush(
       { message: 'Products are unavailable.' },
       { status: 500, statusText: 'Server Error' },
     );
-    fixture.detectChanges();
+    await settle();
     expect(text('app-alert')).toContain('Products are unavailable.');
 
     (fixture.nativeElement.querySelector('.product-state__retry') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    http.expectOne(HOME_PRODUCTS_URL).flush({
-      status: 'SUCCESS',
-      data: [{ PRODUCT_ID: 4, PRODUCT_NAME: 'Wireless Mouse', SELLING_PRICE: '749.00', STOCK_QUANTITY: 9 }],
-    });
-    fixture.detectChanges();
+    await settle();
+    await flushPage(0, [{ PRODUCT_ID: 4, PRODUCT_NAME: 'Wireless Mouse', SELLING_PRICE: '749.00', STOCK_QUANTITY: 9 }]);
 
     expect(productNames(BEST_DEALS)).toEqual(['Wireless Mouse']);
   });
 
-  it('loads each category shelf with the new request and its CATEGORY_ID, skipping empty categories', () => {
-    http.expectOne(HOME_PRODUCTS_URL).flush({
-      status: 'SUCCESS',
-      data: [{ PRODUCT_ID: 4, PRODUCT_NAME: 'Wireless Mouse', SELLING_PRICE: '749.00', STOCK_QUANTITY: 9 }],
-    });
+  it('loads each category shelf with the new request and its CATEGORY_ID, skipping empty categories', async () => {
+    await flushPage(0, [{ PRODUCT_ID: 4, PRODUCT_NAME: 'Wireless Mouse', SELLING_PRICE: '749.00', STOCK_QUANTITY: 9 }]);
     fixture.componentRef.setInput('categories', [
       { id: '31', label: 'Housewares' },
       { id: '44', label: 'Outdoor' },
     ]);
-    fixture.detectChanges();
+    await settle();
 
     http.expectOne(shelfUrl(31)).flush({
       status: 'SUCCESS',
@@ -145,27 +174,26 @@ describe('HomeShowcases', () => {
       ],
     });
     http.expectOne(shelfUrl(44)).flush({ status: 'SUCCESS', data: [] });
-    fixture.detectChanges();
+    await settle();
 
     expect(texts('.category-shelf__title')).toEqual(['Housewares']);
     expect(texts('.category-shelf__item strong')).toEqual(['Steel Kettle']);
   });
 
   // CHANGED: the Home page cards have no wishlist heart, so a customer's Home reads no cart rows for it.
-  it('shows no wishlist heart on the product cards, and makes no wishlist or cart calls for a customer', () => {
+  it('shows no wishlist heart on the product cards, and makes no wishlist or cart calls for a customer', async () => {
     // The Home page request (cached, so the customer's Home below reuses it).
-    http.expectOne(HOME_PRODUCTS_URL).flush({
-      status: 'SUCCESS',
-      data: [
-        { PRODUCT_ID: 18, PRODUCT_NAME: 'tissuee', SELLING_PRICE: '70.00', PRICE: '80.00', STOCK_QUANTITY: 3, IS_ACTIVE: 'ACTIVE' },
-        { PRODUCT_ID: 17, PRODUCT_NAME: 'Wireless Mosue', SELLING_PRICE: '2000.00', STOCK_QUANTITY: 67, IS_ACTIVE: 'ACTIVE' },
-      ],
-    });
+    await flushPage(0, [
+      { PRODUCT_ID: 18, PRODUCT_NAME: 'tissuee', SELLING_PRICE: '70.00', PRICE: '80.00', STOCK_QUANTITY: 3, IS_ACTIVE: 'ACTIVE' },
+      { PRODUCT_ID: 17, PRODUCT_NAME: 'Wireless Mosue', SELLING_PRICE: '2000.00', STOCK_QUANTITY: 67, IS_ACTIVE: 'ACTIVE' },
+    ]);
     TestBed.inject(AuthService).setSession(
       { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER' },
       `header.${btoa(JSON.stringify({ USER_ID: 3, CUSTOMER_ID: 1 })).replace(/=/g, '')}.signature`,
     );
     const customerFixture = TestBed.createComponent(HomeShowcases);
+    customerFixture.detectChanges();
+    await customerFixture.whenStable();
     customerFixture.detectChanges();
 
     for (const section of [BEST_DEALS, RECOMMENDED]) {
@@ -177,11 +205,107 @@ describe('HomeShowcases', () => {
     customerFixture.destroy();
   });
 
-  it('shows the empty state when the API returns no products', () => {
-    http.expectOne(HOME_PRODUCTS_URL).flush({ status: 'SUCCESS', data: [] });
-    fixture.detectChanges();
+  it('shows the empty state when the API returns no products', async () => {
+    await flushPage(0, []);
 
     expect(text('.product-state')).toBe('There are no products to display right now.');
+    expect(pagination()).toBeNull();
+  });
+
+  // CHANGED (new): Best Deals for You is paged by the API: LIMIT=10 with page N's OFFSET, requested when opened.
+  describe('pagination', () => {
+    it('requests the next 10 (OFFSET=10, then OFFSET=20) only when that page is opened', async () => {
+      await flushPage(0, rows(1, 10));
+      expect(productNames(BEST_DEALS)).toEqual(names(1, 10));
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 1–10 products');
+      http.expectNone(homeUrl(10));
+
+      await clickPage('Next page');
+      expect(text(`${BEST_DEALS} [role="status"]`)).toContain('Loading products');
+      await flushPage(10, rows(11, 20));
+      expect(productNames(BEST_DEALS)).toEqual(names(11, 20));
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 11–20 products');
+      expect(pageButton('2').getAttribute('aria-current')).toBe('page');
+
+      await clickPage('3');
+      await flushPage(20, rows(21, 22));
+      expect(productNames(BEST_DEALS)).toEqual(names(21, 22));
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 21–22 products');
+
+      // Going back reuses the page already read: no request.
+      await clickPage('1');
+      expect(productNames(BEST_DEALS)).toEqual(names(1, 10));
+      http.expectNone((request) => request.url.endsWith('/products/get'));
+      // Recommended Items stays page 1's products, cheapest first.
+      expect(productNames(RECOMMENDED)).toEqual(names(1, 10));
+    });
+
+    // The live API: LIMIT=10&OFFSET=0 sends 5 products, OFFSET=10 one more, OFFSET=20 none.
+    it('treats a short page as not the last: Next stays until a page comes back empty, then shows the last page again', async () => {
+      await flushPage(0, [16, 17, 18, 19, 27].map((id) => productRow(id)));
+      expect(productNames(BEST_DEALS)).toEqual(['Product 16', 'Product 17', 'Product 18', 'Product 19', 'Product 27']);
+      expect(pageButton('Next page').disabled).toBe(false);
+
+      await clickPage('Next page');
+      await flushPage(10, [productRow(31)]);
+      expect(productNames(BEST_DEALS)).toEqual(['Product 31']);
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 6–6 products');
+
+      await clickPage('Next page');
+      await flushPage(20, []);
+      // Page 3 is past the end: page 2 (cached, no request) is the last page.
+      expect(productNames(BEST_DEALS)).toEqual(['Product 31']);
+      expect(pageButton('2').getAttribute('aria-current')).toBe('page');
+      expect(pageButton('Next page').disabled).toBe(true);
+      expect(pageButton('3')).toBeUndefined();
+      expect(text(`${BEST_DEALS} .product-section__end`)).toBe('No more products to show.');
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 6–6 of 6 products');
+
+      // Back to page 1: no request, and the note is gone.
+      await clickPage('Previous page');
+      expect(productNames(BEST_DEALS)).toHaveLength(5);
+      expect(fixture.nativeElement.querySelector(`${BEST_DEALS} .product-section__end`)).toBeNull();
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 1–5 of 6 products');
+    });
+
+    it('does not show a product again that an earlier page listed', async () => {
+      await flushPage(0, rows(1, 10));
+      await clickPage('Next page');
+      // The API sends product 10 again on page 2.
+      await flushPage(10, [productRow(10), productRow(11), productRow(12)]);
+
+      expect(productNames(BEST_DEALS)).toEqual(['Product 11', 'Product 12']);
+      expect(text(`${BEST_DEALS} .pagination__summary`)).toBe('Showing 11–12 products');
+      await clickPage('Previous page');
+      expect(productNames(BEST_DEALS)).toEqual(names(1, 10));
+    });
+
+    it('shows a failed page with Try again inside Best Deals, keeping the rest of Home', async () => {
+      await flushPage(0, rows(1, 10));
+      await clickPage('Next page');
+      http.expectOne(homeUrl(10)).flush({ message: 'Products are unavailable.' }, { status: 500, statusText: 'Server Error' });
+      await settle();
+
+      expect(text(`${BEST_DEALS} app-alert`)).toContain('Products are unavailable.');
+      expect(productNames(RECOMMENDED)).toHaveLength(10);
+
+      (fixture.nativeElement.querySelector(`${BEST_DEALS} .product-state__retry`) as HTMLButtonElement).click();
+      await settle();
+      await flushPage(10, rows(11, 12));
+      expect(productNames(BEST_DEALS)).toEqual(['Product 11', 'Product 12']);
+    });
+
+    it('opens one page at a time: page buttons do nothing while a page loads', async () => {
+      await flushPage(0, rows(1, 10));
+      await clickPage('Next page');
+      await clickPage('Next page');
+      await clickPage('1');
+
+      // Only page 2 was requested.
+      await flushPage(10, rows(11, 20));
+      http.expectNone(homeUrl(20));
+      expect(productNames(BEST_DEALS)).toEqual(names(11, 20));
+    });
   });
 
   // CHANGED (new): each product shows the signed S3 URL of its own PRODUCT_IMAGE, like the All Products table.
@@ -212,21 +336,20 @@ describe('HomeShowcases', () => {
     const cardImageOf = (section: string, name: string): HTMLElement =>
       fixture.nativeElement.querySelector(`${section} app-product-card img[alt="${name}"]`) as HTMLElement;
 
-    function loadHome(): void {
-      http.expectOne(HOME_PRODUCTS_URL).flush({ status: 'SUCCESS', data: HOME_DATA });
-      fixture.detectChanges();
+    async function loadHome(): Promise<void> {
+      await flushPage(0, HOME_DATA);
     }
 
-    function flushImages(keys: string[], version = 1): void {
+    async function flushImages(keys: string[], version = 1): Promise<void> {
       for (const key of keys) http.expectOne(`/api/s3/images/${key}`).flush(signedResponse(key, version));
-      fixture.detectChanges();
+      await settle();
     }
 
-    it('shows each product its own S3 image in Best Deals and Recommended Items, with one request per key', () => {
-      loadHome();
+    it('shows each product its own S3 image in Best Deals and Recommended Items, with one request per key', async () => {
+      await loadHome();
       expect(cardImages(BEST_DEALS)).toEqual(['loading', 'loading', `/${LEGACY_PATH}`, 'no image']);
 
-      flushImages([PHONE_KEY, TV_KEY]);
+      await flushImages([PHONE_KEY, TV_KEY]);
 
       expect(cardImages(BEST_DEALS)).toEqual([SIGNED(PHONE_KEY), SIGNED(TV_KEY), `/${LEGACY_PATH}`, 'no image']);
       // Recommended Items sorts the same products by price: same images, no second request.
@@ -238,11 +361,11 @@ describe('HomeShowcases', () => {
       expect(placeholder.getAttribute('aria-label')).toBe('No image for No Image Mouse');
     });
 
-    it('shows shelf items their own images and reuses URLs the Home products already loaded', () => {
-      loadHome();
-      flushImages([PHONE_KEY, TV_KEY]);
+    it('shows shelf items their own images and reuses URLs the Home products already loaded', async () => {
+      await loadHome();
+      await flushImages([PHONE_KEY, TV_KEY]);
       fixture.componentRef.setInput('categories', [{ id: '3', label: 'Electronics' }]);
-      fixture.detectChanges();
+      await settle();
       http.expectOne(shelfUrl(3)).flush({
         status: 'SUCCESS',
         data: [
@@ -250,10 +373,10 @@ describe('HomeShowcases', () => {
           { PRODUCT_ID: 22, PRODUCT_NAME: 'OnePlus Nord', SELLING_PRICE: '340.00', PRODUCT_IMAGE: 'products/eaccde8a263beb0d630e83a3407f9684.png' },
         ],
       });
-      fixture.detectChanges();
+      await settle();
 
       // Only the key not loaded yet is requested.
-      flushImages(['products/eaccde8a263beb0d630e83a3407f9684.png']);
+      await flushImages(['products/eaccde8a263beb0d630e83a3407f9684.png']);
       const shelfImages = Array.from(
         fixture.nativeElement.querySelectorAll('.category-shelf__item img') as NodeListOf<HTMLImageElement>,
         (image) => [image.alt, image.getAttribute('src')],
@@ -264,39 +387,52 @@ describe('HomeShowcases', () => {
       ]);
     });
 
-    it('never sends a legacy path to the S3 API and shows the placeholder when its file is missing', () => {
-      loadHome();
-      flushImages([PHONE_KEY, TV_KEY]);
+    // CHANGED (new): another page's images are loaded when it is opened.
+    it('loads the images of another page when it is opened', async () => {
+      const PAGE_TWO_KEY = 'products/eaccde8a263beb0d630e83a3407f9684.png';
+      await flushPage(0, rows(1, 10));
+      http.expectNone((request) => request.url.includes('/s3/images/'));
+
+      await clickPage('Next page');
+      await flushPage(10, [productRow(11, 5000, { PRODUCT_NAME: 'OnePlus Nord', PRODUCT_IMAGE: PAGE_TWO_KEY })]);
+      expect(cardImages(BEST_DEALS)).toEqual(['loading']);
+      await flushImages([PAGE_TWO_KEY]);
+      expect(cardImages(BEST_DEALS)).toEqual([SIGNED(PAGE_TWO_KEY)]);
+    });
+
+    it('never sends a legacy path to the S3 API and shows the placeholder when its file is missing', async () => {
+      await loadHome();
+      await flushImages([PHONE_KEY, TV_KEY]);
       http.expectNone((request) => request.url.includes('/s3/images/uploads'));
 
       cardImageOf(BEST_DEALS, 'Old Laptop').dispatchEvent(new Event('error'));
-      fixture.detectChanges();
+      await settle();
 
       expect(cardImages(BEST_DEALS)[2]).toBe('no image');
       expect(cardImages(RECOMMENDED)[1]).toBe('no image');
     });
 
-    it('gets one fresh URL when an image fails to display, then shows the placeholder', () => {
-      loadHome();
-      flushImages([PHONE_KEY, TV_KEY]);
+    it('gets one fresh URL when an image fails to display, then shows the placeholder', async () => {
+      await loadHome();
+      await flushImages([PHONE_KEY, TV_KEY]);
 
       cardImageOf(BEST_DEALS, 'iPhone 16 Pro').dispatchEvent(new Event('error'));
-      fixture.detectChanges();
+      await settle();
       expect(cardImages(BEST_DEALS)[0]).toBe('loading');
-      flushImages([PHONE_KEY], 2);
+      await flushImages([PHONE_KEY], 2);
       expect(cardImages(BEST_DEALS)[0]).toBe(SIGNED(PHONE_KEY, 2));
 
       cardImageOf(BEST_DEALS, 'iPhone 16 Pro').dispatchEvent(new Event('error'));
-      fixture.detectChanges();
+      await settle();
       http.expectNone((request) => request.url.includes('/s3/images/'));
       expect(cardImages(BEST_DEALS)[0]).toBe('no image');
       expect(cardImages(BEST_DEALS)[1]).toBe(SIGNED(TV_KEY));
     });
 
-    it('shows the placeholder when the image API fails', () => {
-      loadHome();
+    it('shows the placeholder when the image API fails', async () => {
+      await loadHome();
       http.expectOne(`/api/s3/images/${PHONE_KEY}`).flush('Server error', { status: 500, statusText: 'Server Error' });
-      flushImages([TV_KEY]);
+      await flushImages([TV_KEY]);
 
       expect(cardImages(BEST_DEALS).slice(0, 2)).toEqual(['no image', SIGNED(TV_KEY)]);
     });

@@ -5,7 +5,7 @@
     {{ catalogError() }}
     <button type="button" class="product-state__retry" (click)="retryLoad()">Try again</button>
   </app-alert>
-} @else if (!bestDeals().length) {
+} @else if (!firstPageProducts().length) {
   <p class="product-state">There are no products to display right now.</p>
 } @else {
   <section class="product-section" aria-labelledby="best-deals-heading">
@@ -13,19 +13,50 @@
       <h2 id="best-deals-heading">Best Deals for You</h2>
       <a [routerLink]="routes.products">View All <span aria-hidden="true">→</span></a>
     </div>
-    <div class="product-grid">
-      <!-- CHANGED: each card shows its product's own image (signed S3 URL), or the placeholder. -->
-      <!-- CHANGED: no wishlist heart on the Home page cards. -->
-      @for (product of bestDeals(); track product.id) {
-        <app-product-card
-          [product]="product"
-          [showWishlist]="false"
-          [imageSrc]="productImages.src(product)"
-          [imageLoading]="productImages.loading(product)"
-          (imageError)="productImages.failed(product, $event)"
-        />
-      }
-    </div>
+    <!-- CHANGED (new): another page's request (LIMIT=10 and its OFFSET): its loading and error states. -->
+    @if (pageStatus() === 'loading') {
+      <div class="product-state" role="status"><app-loading-spinner /> Loading products…</div>
+    } @else if (pageStatus() === 'error') {
+      <app-alert tone="danger" role="alert">
+        {{ pageError() }}
+        <button type="button" class="product-state__retry" (click)="retryLoad()">Try again</button>
+      </app-alert>
+    } @else if (!bestDeals().length) {
+      <!-- Every product of this page is already on an earlier page. -->
+      <p class="product-state">No new products on this page.</p>
+    } @else {
+      <div class="product-grid">
+        <!-- CHANGED: each card shows its product's own image (signed S3 URL), or the placeholder. -->
+        <!-- CHANGED: no wishlist heart on the Home page cards. -->
+        @for (product of bestDeals(); track product.id) {
+          <app-product-card
+            [product]="product"
+            [showWishlist]="false"
+            [imageSrc]="productImages.src(product)"
+            [imageLoading]="productImages.loading(product)"
+            (imageError)="productImages.failed(product, $event)"
+          />
+        }
+      </div>
+    }
+    <!-- CHANGED (new): one API page (10 products) at a time; Next until a page comes back empty. -->
+    @if (showPagination()) {
+      <app-pagination
+        class="product-section__pagination"
+        ariaLabel="Best deals pages"
+        itemLabel="products"
+        [page]="page()"
+        [pageSize]="pageSize"
+        [total]="undefined"
+        [totalPages]="lastKnownPage()"
+        [hasNext]="hasNext()"
+        [summary]="pageSummary()"
+        (pageChange)="goToPage($event)"
+      />
+    }
+    @if (reachedEnd()) {
+      <p class="product-section__end" role="status">No more products to show.</p>
+    }
   </section>
 
   @for (shelf of shelves(); track shelf.category) {

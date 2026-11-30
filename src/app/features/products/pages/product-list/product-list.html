@@ -111,7 +111,12 @@
       [total]="totalProducts()"
       [totalPages]="totalPages()"
       [hasNext]="hasNextPage()"
+      [summary]="pageSummary()"
       (pageChange)="goToPage($event)"
     />
+  }
+  <!-- CHANGED (new): Next found no more products, so this page is the last one. -->
+  @if (listingStatus() === 'success' && reachedEnd() && !searchTerm()) {
+    <p class="catalog__end" role="status">No more products to show.</p>
   }
 </section>

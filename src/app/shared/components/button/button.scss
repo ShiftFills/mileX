@@ -123,6 +123,13 @@ button {
   width: 2.8rem;
 }
 
+// CHANGED (new): the Admin header search's icon button: just the icon, before the field.
+:host-context(.admin-search-box) .btn--icon,
+:host-context(.admin-search-box) .btn--icon:hover {
+  width: auto;
+  background: transparent;
+}
+
 :host(.search-box__submit) button {
   width: 100%;
   height: 100%;

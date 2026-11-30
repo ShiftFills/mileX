@@ -1,4 +1,6 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, HostListener, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy, Component, DestroyRef, HostListener, computed, inject, linkedSignal, signal,
+} from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -7,6 +9,7 @@ import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { S3FileUpload, S3ImageService, VARIANT_IMAGE_FOLDER } from '@core/services/s3-image.service';
+import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { variantImageSource } from '@features/products/components/product-variant-selector/product-variant-selector';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
@@ -18,6 +21,8 @@ import { SearchableSelect, SearchableSelectOption } from '@shared/components/sea
 import { Select } from '@shared/components/select/select';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { PaginatedResponse, Product } from '@shared/models';
+import { eventValue } from '@shared/utils/form-events';
+import { applySearchFromUrl, loadEach, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
   ProductVariantLookup,
   ProductVariantLookupOption,
@@ -71,6 +76,8 @@ function hasVariantDimensionSelection(value: string, id: number | null): boolean
 })
 export class ProductVariants {
   private readonly variantService = inject(ProductVariantService);
+  // CHANGED (new): the global search (GET search, its VARIANTS).
+  private readonly searchService = inject(SearchService);
   private readonly productCatalog = inject(ProductCatalogService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
   private readonly toast = inject(ToastService);
@@ -116,6 +123,33 @@ export class ProductVariants {
     this.totalPages() === undefined ? this.hasNextPage() : this.page() < this.totalPages()!,
   );
   private readonly pageRequest = computed(() => ({ page: this.page(), retry: this.retryCount() }));
+
+  // ---- CHANGED (new): search (the global search's VARIANTS) ----
+  protected readonly query = signal('');
+  /**
+   * The search text's variants: the global search's VARIANTS (debounced, the latest text only). Their records carry
+   * the variant's ID, name, SKU and PRODUCT_ID, not its colour, material, stock or price, so each product's variants
+   * are read as the Variants dialog reads them (product_variant/get by PRODUCT_ID) and the found VARIANT_IDs kept
+   * (a Seller's own only, as in their listing). Every column and action stays.
+   */
+  protected readonly search = screenSearch(this.query, (term) =>
+    this.searchService.search(term).pipe(
+      switchMap((results) => this.searchVariants(moduleRecords(results, 'VARIANTS'))),
+      tap((variants) => this.variantImages.show(variants.map(variantImageSource))),
+    ),
+  );
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Variants could not be searched.') : '';
+  });
+  /** The page of search results on screen (back to 1 for each new text). */
+  protected readonly searchPage = linkedSignal({ source: () => this.search.state().term, computation: () => 1 });
+  /** The rows shown: a page of the search's variants while a search is shown, else the listing's page. */
+  protected readonly shownVariants = computed(() => {
+    if (!this.search.active()) return this.variants();
+    const start = (this.searchPage() - 1) * this.pageSize();
+    return (this.search.results() ?? []).slice(start, start + this.pageSize());
+  });
   protected readonly dialog = signal<'add' | 'edit' | 'delete' | null>(null);
   protected readonly selected = signal<ProductVariant | null>(null);
   protected readonly menu = signal<string | null>(null);
@@ -135,6 +169,8 @@ export class ProductVariants {
   });
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.query.set(text));
     toObservable(this.pageRequest)
       .pipe(
         distinctUntilChanged((previous, current) =>
@@ -210,6 +246,52 @@ export class ProductVariants {
         ),
       ),
     );
+  }
+
+  /**
+   * The variants of these search records, in their order: one product_variant/get per product (PRODUCT_ID), keeping
+   * the records' VARIANT_IDs; a Seller keeps only their own (or unassigned) variants, as their listing does. A record
+   * without a PRODUCT_ID cannot be read, so it is left out. No records: no request.
+   */
+  // CHANGED (new)
+  private searchVariants(records: readonly SearchRecord[]): Observable<ProductVariant[]> {
+    const productIds = [...new Set(records.flatMap((record) => (record.productId ? [record.productId] : [])))];
+    if (!productIds.length) return of([]);
+    const sellerId$: Observable<number | null> = this.isSeller() ? this.currentSellerId() : of(null);
+    return sellerId$.pipe(
+      switchMap((sellerId) =>
+        loadEach(productIds, (productId) => this.variantService.loadProductVariants(productId)).pipe(
+          map((lists) => {
+            const byId = new Map(
+              lists
+                .flat()
+                .filter((variant) => sellerId === null || variant.sellerId === null || variant.sellerId === sellerId)
+                .map((variant) => [variant.id, variant] as const),
+            );
+            return records.flatMap((record) => byId.get(String(record.id)) ?? []);
+          }),
+        ),
+      ),
+    );
+  }
+
+  // CHANGED (new)
+  protected setQuery(event: Event): void {
+    this.query.set(eventValue(event) ?? '');
+  }
+
+  /** The pagination: a page of the search's variants while a search is shown, else a listing page. */
+  // CHANGED (new)
+  protected changePage(page: number): void {
+    if (this.search.active()) this.searchPage.set(page);
+    else this.setPage(page);
+  }
+
+  /** A variant was added, changed or deleted: a search on screen is sent again (its kept answer is out of date). */
+  // CHANGED (new)
+  private refreshSearch(): void {
+    this.searchService.clearCache();
+    this.search.retry();
   }
 
   /**
@@ -624,6 +706,8 @@ export class ProductVariants {
           this.setSelectedImage(null);
           if (this.page() === 1) this.retryLoad();
           else this.page.set(1);
+          // CHANGED (new)
+          this.refreshSearch();
         }),
         catchError((error: unknown) => {
           this.toast.showError(this.variantService.getErrorMessage(error));
@@ -707,6 +791,8 @@ export class ProductVariants {
         this.setSelectedImage(null);
         if (this.page() === 1) this.retryLoad();
         else this.page.set(1);
+        // CHANGED (new)
+        this.refreshSearch();
       }),
       catchError((error: unknown) => {
         this.toast.showError(this.variantService.getErrorMessage(error));
@@ -743,6 +829,8 @@ export class ProductVariants {
         } else {
           this.retryLoad();
         }
+        // CHANGED (new)
+        this.refreshSearch();
       }),
       catchError((error: unknown) => {
         this.toast.showError(this.variantService.getErrorMessage(error));

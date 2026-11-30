@@ -1,18 +1,19 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { EMPTY, Observable, defer, expand, last, map, tap, throwError } from 'rxjs';
+import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 
-// CHANGED (new): Admin Category Management (category_management/get, insert, update, delete).
+// CHANGED (new): Admin Category Management (the listing from admincat; category_management/insert, update, delete).
 
 /** The STATUS values the category APIs take ("Active" / "Inactive", as in the documented request). */
 export type CategoryStatus = 'Active' | 'Inactive';
 
-/** One category_management/get record. A subcategory has a `parentId`; a top-level category has none. */
+/** One category of the Admin listing (admincat). A subcategory has a `parentId`; a top-level category has none. */
+// CHANGED: read from admincat (it was category_management/get); same fields.
 export interface Category {
   id: number;
   name: string;
@@ -30,12 +31,6 @@ export interface Category {
   /** CREATED_AT / UPDATED_AT as the API sends them; null when it sends none. */
   createdAt: string | null;
   updatedAt: string | null;
-}
-
-/** One category_management/get page. `total` is total_records when the API sends it. */
-export interface CategoryPage {
-  categories: Category[];
-  total: number | null;
 }
 
 /** What the Add/Edit form saves (the same fields for insert and update). */
@@ -62,11 +57,10 @@ export interface CategoryUpdatePayload extends Omit<CategoryInsertPayload, 'CREA
   UPDATED_BY: number;
 }
 
-/** Rows per category_management/get request when the whole list is read. */
-const ALL_CATEGORIES_PAGE_SIZE = 100;
-/** Upper bound on the requests one full read makes (should the API ignore OFFSET). */
-const MAX_CATEGORY_PAGES = 50;
+// CHANGED: no paging constants: admincat answers the whole list at once.
 const SUCCESS_VALUES = ['SUCCESS', 'OK', '200', '201', 'TRUE', '1'];
+/** CHANGED (new): where a category may list its subcategories (a nested answer), checked in this order. */
+const SUBCATEGORY_LIST_KEYS = ['SUB_CATEGORIES', 'SUBCATEGORIES', 'sub_categories', 'subCategories', 'CHILDREN', 'children'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -111,10 +105,11 @@ function categoryStatus(record: Record<string, unknown>): CategoryStatus {
   return 'Active';
 }
 
+// CHANGED: also SUB_CATEGORY_ID / SUB_CATEGORY_NAME (a subcategory listed under its parent may be named so).
 function mapCategory(value: unknown): Category {
   if (!isRecord(value)) throw new Error('The category API returned an invalid category.');
-  const id = positiveId(firstValue(value, ['CATEGORY_ID', 'ID']));
-  const name = text(value, ['CATEGORY_NAME', 'NAME']);
+  const id = positiveId(firstValue(value, ['CATEGORY_ID', 'SUB_CATEGORY_ID', 'ID']));
+  const name = text(value, ['CATEGORY_NAME', 'SUB_CATEGORY_NAME', 'NAME']);
   if (id === null || !name) {
     throw new Error('The category API returned a category without a valid ID or name.');
   }
@@ -144,18 +139,42 @@ function assertSuccess(response: Record<string, unknown>, fallback: string): voi
   }
 }
 
-function mapCategoryPage(response: unknown): CategoryPage {
+/**
+ * The categories of a list, each followed by the subcategories it lists (a nested answer; they get its ID as their
+ * parent when they name none). One level deep, as the screen's hierarchy is.
+ */
+// CHANGED (new)
+function flattenCategories(rows: readonly unknown[], parentId: number | null = null): Category[] {
+  return rows.flatMap((row) => {
+    const mapped = mapCategory(row);
+    const category = parentId !== null && mapped.parentId === null && mapped.id !== parentId
+      ? { ...mapped, parentId }
+      : mapped;
+    const children = parentId === null && isRecord(row)
+      ? SUBCATEGORY_LIST_KEYS.map((key) => row[key]).find(Array.isArray)
+      : undefined;
+    return [category, ...(children ? flattenCategories(children, category.id) : [])];
+  });
+}
+
+/**
+ * admincat's answer: `{ status, message, data: [ { CATEGORY_ID, CATEGORY_NAME, PARENT_CATEGORY_ID, CATEGORY_IMAGE,
+ * DESCRIPTION, STATUS, CREATED_AT, … } ] }` as the list of categories (a category listed twice is kept once). A failed
+ * status is an error with the API's message; no data is an empty list.
+ */
+// CHANGED: was mapCategoryPage (one LIMIT / OFFSET page with its total_records).
+function mapCategoryList(response: unknown): Category[] {
   if (!isRecord(response)) throw new Error('The category API returned an invalid response.');
   assertSuccess(response, 'Categories could not be loaded.');
   const data = response['data'] ?? response['DATA'];
   if (data !== null && data !== undefined && !Array.isArray(data)) {
     throw new Error('The category API returned an invalid category list.');
   }
-  const total = Number(firstValue(response, ['total_records', 'TOTAL_RECORDS', 'total', 'totalRecords']));
-  return {
-    categories: (Array.isArray(data) ? data : []).map(mapCategory),
-    total: Number.isSafeInteger(total) && total >= 0 ? total : null,
-  };
+  const byId = new Map<number, Category>();
+  for (const category of flattenCategories(Array.isArray(data) ? data : [])) {
+    if (!byId.has(category.id)) byId.set(category.id, category);
+  }
+  return [...byId.values()];
 }
 
 /** An insert / update / delete response: its message, or an error when it reports a failure. */
@@ -199,44 +218,17 @@ export class CategoryManagementService {
   private readonly auth = inject(AuthService);
   private readonly catalog = inject(ProductCatalogService);
 
-  /** One page: GET category_management/get?CATEGORY_ID=-1&LIMIT=…&OFFSET=… (-1: every category). */
-  loadPage(limit: number, offset: number): Observable<CategoryPage> {
-    if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0) {
-      return throwError(() => new RangeError('LIMIT must be a positive and OFFSET a non-negative safe integer.'));
-    }
-    return this.api
-      .get<unknown>(API_ENDPOINTS.categoryManagement.get, { CATEGORY_ID: -1, LIMIT: limit, OFFSET: offset })
-      .pipe(map(mapCategoryPage));
-  }
-
   /**
-   * Every category (parents and subcategories), read a page at a time: the screen needs them all to name each
-   * subcategory's parent, offer parents in the form, and search across every page. OFFSET advances by the rows
-   * actually returned (so an API that caps LIMIT skips nothing); reading stops at total_records, a short or empty
-   * page, a page with no new category, or MAX_CATEGORY_PAGES.
+   * Every category (parents and subcategories, Active and Inactive), for the Admin listing:
+   * GET admincat?CATEGORY_ID=-1&STATUS=-1 (-1: all), one request for the whole list. The screen needs them all to
+   * name each subcategory's parent, offer parents in the form, and filter and page in the browser. Nothing is kept:
+   * each call (opening the screen, Try again, the reload after a change) reads the list again.
    */
+  // CHANGED: one admincat request (it read category_management/get a page of 100 at a time).
   loadAll(): Observable<Category[]> {
-    return defer(() => {
-      const byId = new Map<number, Category>();
-      const read = (pageIndex: number, offset: number) =>
-        this.loadPage(ALL_CATEGORIES_PAGE_SIZE, offset).pipe(
-          map(({ categories, total }) => {
-            const added = categories.filter((category) => !byId.has(category.id));
-            for (const category of added) byId.set(category.id, category);
-            const nextOffset = offset + categories.length;
-            const done =
-              !added.length ||
-              (total !== null ? nextOffset >= total : categories.length < ALL_CATEGORIES_PAGE_SIZE) ||
-              pageIndex + 1 >= MAX_CATEGORY_PAGES;
-            return { pageIndex, nextOffset, done };
-          }),
-        );
-      return read(0, 0).pipe(
-        expand(({ pageIndex, nextOffset, done }) => (done ? EMPTY : read(pageIndex + 1, nextOffset))),
-        last(),
-        map(() => [...byId.values()]),
-      );
-    });
+    return this.api
+      .get<unknown>(API_ENDPOINTS.categoryManagement.get, { CATEGORY_ID: -1, STATUS: -1 })
+      .pipe(map(mapCategoryList));
   }
 
   /** POST category_management/insert. CREATED_BY is the signed-in Admin's user ID. */

@@ -7,12 +7,13 @@ import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 
-// CHANGED (new): Admin Brand Management (brand_management/get, insert, update, delete).
+// CHANGED (new): Admin Brand Management (the listing from adminbrand; brand_management/insert, update, delete).
 
 /** The STATUS values the brand APIs take ("ACTIVE" / "INACTIVE", as in the documented requests). */
 export type BrandStatus = 'ACTIVE' | 'INACTIVE';
 
-/** One brand_management/get record. Every brand belongs to one category and one of its subcategories. */
+/** One brand of the Admin listing (adminbrand). Every brand belongs to one category and one of its subcategories. */
+// CHANGED: read from adminbrand (it was brand_management/get); same fields.
 export interface Brand {
   id: number;
   name: string;
@@ -33,18 +34,12 @@ export interface Brand {
   updatedAt: string | null;
 }
 
-/** One brand_management/get page. `total` is total_records when the API sends it. */
-export interface BrandPage {
-  brands: Brand[];
-  total: number | null;
-}
-
-/** Server-side listing filters and paging. A null (or omitted) category or subcategory is sent as -1 (all). */
-export interface BrandPageQuery {
+/** The Admin listing's filters, applied by the API. A null (or omitted) one is sent as -1 (all). */
+// CHANGED: was BrandPageQuery (with LIMIT / OFFSET); the status is now an API filter too.
+export interface BrandListQuery {
   categoryId?: number | null;
   subCategoryId?: number | null;
-  limit: number;
-  offset: number;
+  status?: BrandStatus | null;
 }
 
 /** What the Add/Edit form saves (the same fields for insert and update). */
@@ -159,18 +154,24 @@ function assertSuccess(response: Record<string, unknown>, fallback: string): voi
   }
 }
 
-function mapBrandPage(response: unknown): BrandPage {
+/**
+ * adminbrand's answer: `{ status, message, data: [ { BRAND_ID, BRAND_NAME, BRAND_LOGO, DESCRIPTION, STATUS,
+ * CATEGORY_ID, CATEGORY_NAME, SUB_CATEGORY_ID, SUB_CATEGORY_NAME, CREATED_AT, … } ] }` as the list of brands (a brand
+ * listed twice is kept once). A failed status is an error with the API's message; no data is an empty list.
+ */
+// CHANGED: was mapBrandPage (one LIMIT / OFFSET page with its total_records).
+function mapBrandList(response: unknown): Brand[] {
   if (!isRecord(response)) throw new Error('The brand API returned an invalid response.');
   assertSuccess(response, 'Brands could not be loaded.');
   const data = response['data'] ?? response['DATA'];
   if (data !== null && data !== undefined && !Array.isArray(data)) {
     throw new Error('The brand API returned an invalid brand list.');
   }
-  const total = Number(firstValue(response, ['total_records', 'TOTAL_RECORDS', 'total', 'totalRecords', 'TOTAL_COUNT']));
-  return {
-    brands: (Array.isArray(data) ? data : []).map(mapBrand),
-    total: Number.isSafeInteger(total) && total >= 0 ? total : null,
-  };
+  const byId = new Map<number, Brand>();
+  for (const brand of (Array.isArray(data) ? data : []).map(mapBrand)) {
+    if (!byId.has(brand.id)) byId.set(brand.id, brand);
+  }
+  return [...byId.values()];
 }
 
 /** An insert / update / delete response: its message, or an error when it reports a failure. */
@@ -215,14 +216,13 @@ export class BrandManagementService {
   private readonly catalog = inject(ProductCatalogService);
 
   /**
-   * One page: GET brand_management/get?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&LIMIT=…&OFFSET=…, filtered by
-   * the API (a category or subcategory left out is sent as -1: all).
+   * Every brand of the filters, for the Admin listing: GET
+   * adminbrand?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&STATUS=… (a filter left out is sent as -1: all), one request
+   * for the whole list (the screen pages it). Invalid IDs fail without a request.
    */
-  loadPage(query: BrandPageQuery): Observable<BrandPage> {
-    const { limit, offset } = query;
-    if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0) {
-      return throwError(() => new RangeError('LIMIT must be a positive and OFFSET a non-negative safe integer.'));
-    }
+  // CHANGED: one adminbrand request with the status filter too (it read a brand_management/get page with LIMIT /
+  // OFFSET). The search no longer reads brands one by one (loadBrand is removed): it matches this list.
+  loadAll(query: BrandListQuery = {}): Observable<Brand[]> {
     const categoryId = query.categoryId ?? null;
     const subCategoryId = query.subCategoryId ?? null;
     if ((categoryId !== null && !isPositiveId(categoryId)) || (subCategoryId !== null && !isPositiveId(subCategoryId))) {
@@ -233,10 +233,9 @@ export class BrandManagementService {
         BRAND_ID: -1,
         CATEGORY_ID: categoryId ?? -1,
         SUB_CATEGORY_ID: subCategoryId ?? -1,
-        LIMIT: limit,
-        OFFSET: offset,
+        STATUS: query.status ?? -1,
       })
-      .pipe(map(mapBrandPage));
+      .pipe(map(mapBrandList));
   }
 
   /** POST brand_management/insert. CREATED_BY is the signed-in Admin's user ID. */

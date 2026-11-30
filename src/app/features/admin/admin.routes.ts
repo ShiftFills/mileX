@@ -40,6 +40,14 @@ export const ADMIN_ROUTES: Routes = [
         loadComponent: () =>
           import('./pages/category-management/category-management').then((m) => m.CategoryManagement),
       },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The sub_category records the product
+      // and brand forms list under a category.
+      {
+        path: 'subcategories',
+        title: 'Subcategory Management',
+        loadComponent: () =>
+          import('./pages/subcategory-management/subcategory-management').then((m) => m.SubcategoryManagement),
+      },
       // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it).
       {
         path: 'brands',

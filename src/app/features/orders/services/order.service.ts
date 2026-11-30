@@ -1,14 +1,13 @@
 import { formatDate } from '@angular/common';
-import { HttpErrorResponse, HttpResponse } from '@angular/common/http';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import {
-  EMPTY, Observable, catchError, defer, expand, from, last, map, of, shareReplay, switchMap, throwError,
+  EMPTY, Observable, catchError, defer, expand, last, map, of, shareReplay, switchMap, throwError,
 } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
-import {
-  contentDispositionFileName, detectFileFormat, downloadableFile, withExtension,
-} from '@shared/utils/file-download';
+// CHANGED: the export's file handling is shared with the other Admin exports (it was in this file).
+import { ExportFileOptions, downloadExport } from '@shared/utils/file-export';
 import {
   CustomerOrderDetail,
   CustomerOrderLine,
@@ -18,6 +17,7 @@ import {
   PlaceOrderResult,
   ReturnProductOption,
   ReturnReasonOption,
+  ReturnRequestFilters,
   ReturnRequestInsert,
   ReturnRequestReview,
   ReturnRequestResult,
@@ -776,53 +776,40 @@ const ORDER_EXPORT_DEFAULT_ERROR = 'Orders could not be exported.';
 const ORDER_EXPORT_EMPTY_ERROR = 'The order export API returned an empty file.';
 const ORDER_EXPORT_NO_FILE_ERROR = 'The order export API returned no file to download.';
 
-/**
- * A failed file request's error with its body read as text. The body of a request made with responseType "blob" is
- * a Blob even when the API answered with its JSON envelope, so httpErrorMessage could not find the API's message.
- */
-async function withTextErrorBody(error: unknown): Promise<unknown> {
-  if (!(error instanceof HttpErrorResponse) || !(error.error instanceof Blob)) return error;
-  let text = '';
-  try {
-    text = await error.error.text();
-  } catch {
-    // Unreadable: the error is reported by its HTTP status.
-  }
-  return new HttpErrorResponse({
-    error: text,
-    headers: error.headers,
-    status: error.status,
-    statusText: error.statusText,
-    url: error.url ?? undefined,
-  });
-}
+// CHANGED (new): the Admin Return Request export (return_request/export).
+const RETURN_EXPORT_DEFAULT_ERROR = 'Return requests could not be exported.';
 
-/**
- * The file an export response holds: its format from the file itself or its Content-Type (see detectFileFormat), its
- * name from Content-Disposition, else orders-export-<yyyy-MM-dd>.<extension>. A JSON answer is not a file: a FAILED
- * envelope's message is the error, any other JSON (or a web page) is "no file".
- */
-async function orderExportFile(response: HttpResponse<Blob>, exportedOn: Date): Promise<OrderExportFile> {
-  const body = response.body;
-  if (!body || body.size === 0) throw new Error(ORDER_EXPORT_EMPTY_ERROR);
-  const mediaType = response.headers.get('Content-Type') ?? body.type;
-  const format = await detectFileFormat(body, mediaType);
-  if (!format) {
-    let json: unknown = null;
-    try {
-      json = JSON.parse((await body.text()).replace(/^﻿/, ''));
-    } catch {
-      // Not JSON (e.g. a web page).
-    }
-    if (isRecord(json)) successfulOrderManagementResponse(json, 'order export', ORDER_EXPORT_DEFAULT_ERROR);
-    throw new Error(ORDER_EXPORT_NO_FILE_ERROR);
+// CHANGED: the export's file handling (downloadExport) is shared (@shared/utils/file-export); these are this service's
+// messages and default file names.
+const ORDER_EXPORT_OPTIONS: ExportFileOptions = {
+  api: 'order export',
+  defaultError: ORDER_EXPORT_DEFAULT_ERROR,
+  emptyError: ORDER_EXPORT_EMPTY_ERROR,
+  noFileError: ORDER_EXPORT_NO_FILE_ERROR,
+  fileNamePrefix: 'orders-export',
+};
+
+// CHANGED (new)
+const RETURN_EXPORT_OPTIONS: ExportFileOptions = {
+  api: 'return request export',
+  defaultError: RETURN_EXPORT_DEFAULT_ERROR,
+  emptyError: 'The return request export API returned an empty file.',
+  noFileError: 'The return request export API returned no file to download.',
+  fileNamePrefix: 'return-requests-export',
+};
+
+/** Admin Return Request filters: DAYS a positive number of days, RETURN_STATUS / RETURN_REASON -1 (all) or an ID. */
+// CHANGED (new): moved out of getReturnRequests (messages unchanged), shared with exportReturnRequests.
+function assertReturnRequestFilters(filters: ReturnRequestFilters): void {
+  if (!Number.isSafeInteger(filters.DAYS) || filters.DAYS < 1) {
+    throw new RangeError('The return request date filter must be a positive number of days.');
   }
-  const fileName = withExtension(
-    contentDispositionFileName(response.headers.get('Content-Disposition')) ??
-      `orders-export-${formatDate(exportedOn, 'yyyy-MM-dd', 'en-US')}`,
-    format.extension,
-  );
-  return { file: await downloadableFile(body, format, mediaType), fileName };
+  for (const key of ['RETURN_STATUS', 'RETURN_REASON'] as const) {
+    const value = filters[key];
+    if (!Number.isSafeInteger(value) || (value !== -1 && value <= 0)) {
+      throw new RangeError(`${key} must be -1 or a positive safe integer.`);
+    }
+  }
 }
 
 const CUSTOMER_ORDER_SUCCESS_VALUES = ['SUCCESS', 'OK', '200', '201', 'TRUE', '1'];
@@ -1554,15 +1541,8 @@ export class OrderService {
   }
 
   getReturnRequests(filters: ReturnRequestsQuery): Observable<ReturnRequestsPage> {
-    if (!Number.isSafeInteger(filters.DAYS) || filters.DAYS < 1) {
-      throw new RangeError('The return request date filter must be a positive number of days.');
-    }
-    for (const key of ['RETURN_STATUS', 'RETURN_REASON'] as const) {
-      const value = filters[key];
-      if (!Number.isSafeInteger(value) || (value !== -1 && value <= 0)) {
-        throw new RangeError(`${key} must be -1 or a positive safe integer.`);
-      }
-    }
+    // CHANGED: the filter checks are shared with exportReturnRequests (same messages).
+    assertReturnRequestFilters(filters);
     assertPaging(filters.LIMIT, filters.OFFSET, 'Return request');
 
     return this.api
@@ -1574,6 +1554,34 @@ export class OrderService {
         OFFSET: filters.OFFSET,
       })
       .pipe(map(mapReturnRequestsResponse));
+  }
+
+  /**
+   * The Admin Export button: GET return_request/export `?DAYS=…&RETURN_STATUS=…&RETURN_REASON=…` with the listing's
+   * filters (-1: every status / reason; the screen starts on DAYS=30&RETURN_STATUS=-1&RETURN_REASON=-1). Emits the file
+   * to save (see exportedFile), named return-requests-export-<yyyy-MM-dd> without Content-Disposition. Invalid filters
+   * fail without a request.
+   */
+  // CHANGED (new): replaces the CSV the Admin screen built from the page of requests it had loaded.
+  exportReturnRequests(filters: ReturnRequestFilters, exportedOn = new Date()): Observable<OrderExportFile> {
+    return downloadExport(
+      defer(() => {
+        assertReturnRequestFilters(filters);
+        return this.api.getFile(API_ENDPOINTS.returnRequests.export, {
+          DAYS: filters.DAYS,
+          RETURN_STATUS: filters.RETURN_STATUS,
+          RETURN_REASON: filters.RETURN_REASON,
+        });
+      }),
+      RETURN_EXPORT_OPTIONS,
+      exportedOn,
+    );
+  }
+
+  /** A readable message for a failed return request export (the API's message when it sends one). */
+  // CHANGED (new)
+  returnExportErrorMessage(error: unknown): string {
+    return httpErrorMessage(error, RETURN_EXPORT_DEFAULT_ERROR);
   }
 
   /** Seller login: the same endpoint and response shape, scoped to one seller. */
@@ -1735,23 +1743,25 @@ export class OrderService {
    * Emits the file to save (see orderExportFile). Invalid filters fail without a request.
    */
   // CHANGED (new): replaces the CSV the page built from the rows it had loaded.
+  // CHANGED: the error and file handling are shared with exportReturnRequests (downloadExport; unchanged behaviour).
   exportManagementOrders(query: OrderExportQuery, exportedOn = new Date()): Observable<OrderExportFile> {
-    return defer(() => {
-      assertOrderManagementFilters(query);
-      if (query.SELLER_ID !== undefined && !isPositiveId(query.SELLER_ID)) {
-        throw new RangeError('SELLER_ID must be a positive safe integer.');
-      }
-      return this.api.getFile(API_ENDPOINTS.orderManagement.export, {
-        ...(query.SELLER_ID === undefined ? {} : { SELLER_ID: query.SELLER_ID }),
-        DAYS: query.DAYS,
-        SEARCH: query.SEARCH.trim(),
-        ORDER_STATUS: query.ORDER_STATUS,
-        PAYMENT_STATUS: query.PAYMENT_STATUS,
-        SHIPPING_STATUS: query.SHIPPING_STATUS,
-      });
-    }).pipe(
-      catchError((error: unknown) => from(withTextErrorBody(error)).pipe(switchMap((readable) => throwError(() => readable)))),
-      switchMap((response) => from(orderExportFile(response, exportedOn))),
+    return downloadExport(
+      defer(() => {
+        assertOrderManagementFilters(query);
+        if (query.SELLER_ID !== undefined && !isPositiveId(query.SELLER_ID)) {
+          throw new RangeError('SELLER_ID must be a positive safe integer.');
+        }
+        return this.api.getFile(API_ENDPOINTS.orderManagement.export, {
+          ...(query.SELLER_ID === undefined ? {} : { SELLER_ID: query.SELLER_ID }),
+          DAYS: query.DAYS,
+          SEARCH: query.SEARCH.trim(),
+          ORDER_STATUS: query.ORDER_STATUS,
+          PAYMENT_STATUS: query.PAYMENT_STATUS,
+          SHIPPING_STATUS: query.SHIPPING_STATUS,
+        });
+      }),
+      ORDER_EXPORT_OPTIONS,
+      exportedOn,
     );
   }
 

@@ -15,6 +15,12 @@ export class Pagination {
   readonly hasNext = input<boolean | undefined>(undefined);
   readonly itemLabel = input('products');
   readonly ariaLabel = input('Pagination');
+  /**
+   * The summary text to show instead of the computed range, for a list whose pages do not all hold `pageSize` items
+   * (e.g. Home: the products API can send fewer than LIMIT products on a page that is not the last). Null: computed.
+   */
+  // CHANGED (new)
+  readonly summary = input<string | null>(null);
   readonly pageChange = output<number>();
 
   protected readonly pageCount = computed(() => {

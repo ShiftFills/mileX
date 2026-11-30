@@ -4,24 +4,21 @@ import {
 } from '@angular/core';
 import { Params, Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import {
-  EMPTY, Observable, Subject, catchError, debounceTime, defer, distinctUntilChanged, filter, map, merge, share,
-  switchMap, takeUntil, tap,
-} from 'rxjs';
+import { EMPTY, Subject, catchError, map, tap } from 'rxjs';
 import { APP_ROUTES, SELLER_LOGIN_QUERY } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
-import { MIN_SEARCH_LENGTH, SEARCH_PAGE_SIZE, SearchRecord, SearchService } from '@core/services/search.service';
+import { MIN_SEARCH_LENGTH, SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
 import {
   SearchBox, SearchSuggestion, SearchSuggestionGroup, SearchSuggestions,
 } from '@shared/components/search-box/search-box';
 import { ClickOutside } from '@shared/directives/click-outside';
+// CHANGED (new): the search stream shared with the listing screens (debounce, cancelling, error state).
+import { IDLE_SEARCH, SearchState, searchState } from '@shared/utils/search-state';
 
 // ---- Global search (CHANGED (new)) ----
-/** Typing pauses this long before the search API is called. */
-const SEARCH_DEBOUNCE_MS = 300;
 /** A failed search: never the API's own text (e.g. "Access token is required"), which means nothing to a shopper. */
 const SEARCH_ERROR = 'Search is not available right now. Please try again.';
 
@@ -61,16 +58,11 @@ function searchRecordKey(record: SearchRecord): string {
   return `${record.module}:${record.id}`;
 }
 
-/** The search the dropdown shows: its text, the latest request's status, the records found so far and the next OFFSET. */
-interface HeaderSearchState {
-  term: string;
-  status: SearchSuggestions['status'];
-  records: readonly SearchRecord[];
-  nextOffset: number;
-  hasMore: boolean;
+/** The records of the modules the storefront shows (SEARCH_MODULES), in the API's order. */
+// CHANGED (new)
+function shownRecords({ modules }: SearchResults): SearchRecord[] {
+  return modules.filter(({ module }) => searchModule(module) !== undefined).flatMap(({ records }) => records);
 }
-
-const IDLE_SEARCH: HeaderSearchState = { term: '', status: 'idle', records: [], nextOffset: 0, hasMore: false };
 
 interface AccountLink {
   label: string;
@@ -135,18 +127,29 @@ export class StorefrontHeader {
    */
   // CHANGED (new)
   protected readonly searchSuggestionsEnabled = this.showCustomerOrders;
-  private readonly searchState = signal<HeaderSearchState>(IDLE_SEARCH);
-  /** "Show more results" and "Try again": a page of the current text (see watchSearch). */
-  private readonly searchPages = new Subject<{ term: string; offset: number }>();
+  /** The search of the typed text (see watchSearch): the shown modules' records once it succeeded. */
+  // CHANGED: the shared SearchState (it held the records of the pages loaded so far and the next OFFSET).
+  private readonly suggestionSearch = signal<SearchState<readonly SearchRecord[]>>(IDLE_SEARCH);
+  /** "Try again": the failed search of the current text again (see watchSearch). */
+  // CHANGED: it also carried "Show more results" pages, which the API does not have.
+  private readonly searchRetries = new Subject<void>();
+  /** The records the dropdown shows (none while a search loads or failed: a new text starts empty). */
+  // CHANGED (new)
+  private readonly searchRecords = computed<readonly SearchRecord[]>(() => {
+    const state = this.suggestionSearch();
+    return state.status === 'success' ? state.results : [];
+  });
   /**
    * The search box's dropdown: a section per module of SEARCH_MODULES that found records (in that order), each record
    * with its image, title, brand · category, SKU and selling price.
    */
   // CHANGED (new)
+  // CHANGED: never "Show more results": one search answers every record of the text.
   protected readonly searchSuggestions = computed<SearchSuggestions>(() => {
-    const state = this.searchState();
+    const state = this.suggestionSearch();
+    const records = this.searchRecords();
     const groups = Object.entries(SEARCH_MODULES).flatMap(([module, view]): SearchSuggestionGroup[] => {
-      const items = state.records
+      const items = records
         .filter((record) => record.module === module && view.link(record) !== null)
         .map((record) => this.searchSuggestion(record));
       return items.length ? [{ id: module, label: view.label, items }] : [];
@@ -155,7 +158,7 @@ export class StorefrontHeader {
       term: state.term,
       status: state.status,
       groups,
-      hasMore: state.hasMore,
+      hasMore: false,
       ...(state.status === 'error' ? { error: SEARCH_ERROR } : {}),
     };
   });
@@ -174,78 +177,37 @@ export class StorefrontHeader {
   }
 
   /**
-   * The global search, as an RxJS stream of the typed text:
-   * - debounceTime: waits until typing pauses; distinctUntilChanged: the same text is not searched twice in a row.
-   * - filter: empty, whitespace-only or too short text (and an Admin / Seller session) sends no request; it clears the
-   *   dropdown instead, and cancels a search still in flight (takeUntil).
-   * - switchMap: a new text (or "Show more" / "Try again") cancels the request in flight, so an old answer never
-   *   replaces a newer one. A new text starts with no results (the old text's are cleared).
-   * - catchError (per request): a failed search shows its message and the stream keeps working.
+   * The global search, as the shared RxJS search stream of the typed text (searchState):
+   * - map: too short text (and an Admin / Seller session) counts as empty, so it sends no request and closes the
+   *   dropdown, cancelling a search still in flight;
+   * - debounceTime / distinctUntilChanged: one request once typing pauses, never for the same text twice in a row;
+   * - switchMap: a new text (or "Try again") cancels the request in flight, so an old answer never replaces a newer
+   *   one. A new text starts with no results (the old text's are cleared);
+   * - catchError (per request): a failed search shows its message and the stream keeps working;
    * - takeUntilDestroyed: everything stops with the header.
    */
   // CHANGED (new)
+  // CHANGED: the shared searchState stream; no "Show more" pages (the API answers every record at once).
   private watchSearch(): void {
-    const terms$ = toObservable(this.searchTerm).pipe(
-      map((term) => term.trim()),
-      debounceTime(SEARCH_DEBOUNCE_MS),
-      distinctUntilChanged(),
-      share(),
-    );
-    const cleared$ = terms$.pipe(filter((term) => !this.canSearch(term)));
-
-    cleared$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.searchState.set(IDLE_SEARCH));
-
-    merge(
-      terms$.pipe(
-        filter((term) => this.canSearch(term)),
-        map((term) => ({ term, offset: 0 })),
-      ),
-      this.searchPages,
-    )
+    toObservable(this.searchTerm)
       .pipe(
-        switchMap((request) => this.loadSearchPage(request).pipe(takeUntil(cleared$))),
+        map((term) => (this.canSearch(term.trim()) ? term : '')),
+        searchState(
+          (term) =>
+            this.searchService.search(term).pipe(
+              map(shownRecords),
+              tap((records) => this.productImages.show(records)),
+            ),
+          { refresh: this.searchRetries },
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe();
+      .subscribe((state) => this.suggestionSearch.set(state));
   }
 
   // CHANGED (new)
   private canSearch(term: string): boolean {
     return term.length >= MIN_SEARCH_LENGTH && this.searchSuggestionsEnabled();
-  }
-
-  /**
-   * One page of a search: OFFSET 0 starts the text with no results; a later page keeps the records shown while it
-   * loads and adds its new ones. "Show more" is offered while a shown module returned a full page.
-   */
-  // CHANGED (new)
-  private loadSearchPage({ term, offset }: { term: string; offset: number }): Observable<unknown> {
-    return defer(() => {
-      this.searchState.update((state) =>
-        offset === 0 ? { ...IDLE_SEARCH, term, status: 'loading' } : { ...state, status: 'loading' },
-      );
-      return this.searchService.search(term, SEARCH_PAGE_SIZE, offset);
-    }).pipe(
-      tap((page) => {
-        const shownModules = page.modules.filter(({ module }) => searchModule(module) !== undefined);
-        const added = shownModules.flatMap(({ records }) => records);
-        this.searchState.update((state) => {
-          const known = new Set(state.records.map(searchRecordKey));
-          return {
-            term,
-            status: 'success',
-            records: [...state.records, ...added.filter((record) => !known.has(searchRecordKey(record)))],
-            nextOffset: page.nextOffset,
-            hasMore: shownModules.some((module) => module.hasMore),
-          };
-        });
-        this.productImages.show(added);
-      }),
-      catchError(() => {
-        this.searchState.update((state) => ({ ...state, status: 'error' }));
-        return EMPTY;
-      }),
-    );
   }
 
   /** A record as a dropdown row: image, title, brand · category, SKU and selling price. */
@@ -374,21 +336,15 @@ export class StorefrontHeader {
   /** A search result was chosen: the page of its module (a product's: /products/<RECORD_ID>). */
   // CHANGED (new)
   protected openSearchResult(suggestion: SearchSuggestion): void {
-    const record = this.searchState().records.find((candidate) => searchRecordKey(candidate) === suggestion.id);
+    const record = this.searchRecords().find((candidate) => searchRecordKey(candidate) === suggestion.id);
     const link = record ? searchModule(record.module)?.link(record) : null;
     if (link) void this.router.navigate([...link.commands], link.queryParams ? { queryParams: link.queryParams } : {});
   }
 
+  /** "Try again": the failed search of the current text. */
   // CHANGED (new)
-  protected loadMoreSearchResults(): void {
-    const state = this.searchState();
-    if (state.status === 'success' && state.hasMore) this.searchPages.next({ term: state.term, offset: state.nextOffset });
-  }
-
-  /** "Try again": the request that failed (the first page, or the page "Show more" asked for). */
-  // CHANGED (new)
+  // CHANGED: no "Show more results" (loadMoreSearchResults is removed: the API has no further pages).
   protected retrySearch(): void {
-    const state = this.searchState();
-    if (state.status === 'error') this.searchPages.next({ term: state.term, offset: state.nextOffset });
+    if (this.suggestionSearch().status === 'error') this.searchRetries.next();
   }
 }

@@ -1014,6 +1014,32 @@ export class ProductCatalogService {
     }, page, pageSize);
   }
 
+  /**
+   * One product as loadListingPage lists it: the same request with its PRODUCT_ID instead of -1
+   * (`products/get?PRODUCT_ID=<id>&CATEGORY_ID=…&BRAND_ID=…[&SELLER_ID=…][&STATUS=…]&LIMIT=1&OFFSET=0`), so the filters
+   * (and a Seller's SELLER_ID) still apply. Null when that product is not in them. Used for the global search's
+   * PRODUCTS on All Products, whose records do not carry the stock, status or IDs a row needs.
+   */
+  // CHANGED (new)
+  loadListingProduct(productId: number, filters: ProductListingFilters): Observable<Product | null> {
+    if (!Number.isSafeInteger(productId) || productId <= 0) {
+      return throwError(() => new RangeError('Product ID must be a positive safe integer.'));
+    }
+    const error =
+      invalidOptionalId(filters.categoryId, 'Category') ??
+      invalidOptionalId(filters.brandId, 'Brand') ??
+      (filters.sellerId === -1 ? null : invalidOptionalId(filters.sellerId, 'Seller'));
+    if (error) return throwError(() => error);
+
+    return this.requestProductPage({
+      PRODUCT_ID: productId,
+      CATEGORY_ID: filters.categoryId ?? -1,
+      BRAND_ID: filters.brandId ?? -1,
+      ...(filters.sellerId !== undefined ? { SELLER_ID: filters.sellerId } : {}),
+      ...(filters.status !== undefined ? { STATUS: filters.status } : {}),
+    }, 1, 1).pipe(map((page) => page.items.find((product) => product.id === String(productId)) ?? null));
+  }
+
   // CHANGED: shared page request + cache for loadPage and loadListingPage. The cache key is built from
   // the request params, so different filters, sellers and storefront pages never share a cached page.
   private requestProductPage(

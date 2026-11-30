@@ -1,4 +1,4 @@
-import { formatCurrency, formatDate as formatLocaleDate } from '@angular/common';
+import { DOCUMENT, formatCurrency, formatDate as formatLocaleDate } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
@@ -11,12 +11,14 @@ import {
   afterNextRender,
   computed,
   inject,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, Observable, Subscription, catchError, defer, distinctUntilChanged, finalize, switchMap, tap } from 'rxjs';
+import { EMPTY, Observable, Subscription, catchError, defer, distinctUntilChanged, finalize, map, switchMap, tap } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
+import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { OrderService, isReturnType, shippingStatusLabel } from '@features/orders/services/order.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
@@ -43,7 +45,9 @@ import {
   ShipmentTracking,
   StatusOption,
 } from '@shared/models';
+import { saveFile } from '@shared/utils/file-download';
 import { eventValue } from '@shared/utils/form-events';
+import { applySearchFromUrl, findInPages, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 
 type LoadStatus = 'loading' | 'success' | 'error';
 // CHANGED (new): the columns the table sorts by (the requests of the page on screen, as search does).
@@ -90,6 +94,15 @@ const STATUS_TONES: Record<string, BadgeTone> = {
   REJECTED: 'danger',
 };
 const SORT_KEYS: readonly string[] = ['orderNumber', 'status', 'createdAt'];
+/** CHANGED (new): the browser could not save the exported file (as in Order Management). */
+const EXPORT_SAVE_ERROR = 'The exported file could not be downloaded. Please try again.';
+/**
+ * CHANGED (new): a search reads the filtered list this many requests at a time to find the RETURN_IDs it matched
+ * (return_request/get cannot read a request by its ID), stopping once every one is found or the list ends, and after
+ * SEARCH_SCAN_MAX_PAGES pages at most.
+ */
+const SEARCH_SCAN_PAGE_SIZE = 100;
+const SEARCH_SCAN_MAX_PAGES = 20;
 
 const STATS: readonly ReturnStat[] = [
   { label: 'Total Requests', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'returns', iconImage: '/images/totalRequest.svg', tone: 'indigo' },
@@ -114,7 +127,10 @@ function titleCase(value: string): string {
 
 /**
  * Return Request (Admin and Seller). The listing reads return_request/get (Admin: every seller's requests with the
- * day / status / reason filters; Seller: their own, by SELLER_ID), searched and sorted on the page on screen.
+ * day / status / reason filters; Seller: their own, by SELLER_ID), sorted on the page on screen.
+ *
+ * CHANGED: the search is the global search (GET search?search=…): the table shows only its RETURNS, every matching
+ * request of the filters (not only the page on screen), found by RETURN_ID in the filtered list (findReturnRequests).
  *
  * CHANGED: a request's order number opens its details dialog (read only), which shows the return's own fields and,
  * from the order's tracking (GET tracking, the API the customer's Cancel / Return Item uses), the returned product's
@@ -140,10 +156,14 @@ function titleCase(value: string): string {
 export class ReturnRequest {
   private readonly orderService = inject(OrderService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
+  // CHANGED (new): the global search (GET search, its RETURNS).
+  private readonly searchService = inject(SearchService);
   private readonly toast = inject(ToastService);
   private readonly locale = inject(LOCALE_ID);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  // CHANGED (new): saves the Admin export's file.
+  private readonly document = inject(DOCUMENT);
   // CHANGED (new): Sellers list only their own return requests (SELLER_ID + paging). That API has no
   // day/status/reason filters, so those controls are hidden for Sellers; Admins are unchanged.
   protected readonly isSeller = inject(AuthService).user()?.userType?.trim().toUpperCase() === 'SELLER';
@@ -155,6 +175,8 @@ export class ReturnRequest {
   protected readonly requestLoadStatus = signal<LoadStatus>('loading');
   protected readonly requestLoadError = signal('');
   private readonly listingRetry = signal(0);
+  /** CHANGED (new): an Admin export request is running (one at a time). */
+  protected readonly exporting = signal(false);
   /** The next listing read keeps the table on screen (after a status update). */
   private quietListing = false;
 
@@ -227,33 +249,49 @@ export class ReturnRequest {
     ];
   });
 
-  protected readonly filteredRows = computed(() => {
-    const query = this.query().trim().toLowerCase();
-    return this.tableRows().filter((row) => {
-      const searchable = [
-        row.returnId,
-        row.orderNumber,
-        row.productName,
-        row.description,
-        this.reasonLabel(row),
-        this.returnTypeLabel(row),
-        this.sellerLabel(row),
-        row.customerName,
-        row.customerMobile,
-        row.address,
-        this.statusLabel(row.status),
-      ].join(' ').toLowerCase();
-      return !query || searchable.includes(query);
-    });
+  /**
+   * The search text's requests: the global search's RETURNS (debounced, the latest text only), found by their
+   * RETURN_ID in the filtered list (Admin: the day / status / reason filters; Seller: their own requests), so every
+   * column and action stays. Searched again when a filter changes.
+   */
+  // CHANGED (new): replaces the search of the page on screen in the browser.
+  protected readonly search = screenSearch(
+    this.query,
+    (term) => {
+      const days = Number(this.range());
+      const statusId = this.statusId();
+      const reasonId = this.reasonId();
+      return this.searchService.search(term).pipe(
+        switchMap((results) => this.findReturnRequests(moduleRecordIds(results, 'RETURNS'), days, statusId, reasonId)),
+      );
+    },
+    { refreshOn: computed(() => `${this.range()}:${this.statusId()}:${this.reasonId()}`) },
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Return requests could not be searched.') : '';
   });
+  /** The search's requests (an approval or rejection made here shows on them at once, until the next search). */
+  // CHANGED (new)
+  private readonly searchRows = linkedSignal<readonly ReturnRequestRow[]>(() => this.search.results() ?? []);
+  /** The page of search results on screen (back to 1 for each new text). */
+  // CHANGED (new)
+  protected readonly searchPage = linkedSignal({ source: () => this.search.state().term, computation: () => 1 });
 
-  /** The page's requests, searched, in the chosen sort order (the API's order without one). */
+  // CHANGED: the search's requests while a search is shown, else the page's (no search in the browser).
+  protected readonly filteredRows = computed(() => (this.search.active() ? this.searchRows() : this.tableRows()));
+
+  /** The requests shown in the chosen sort order (the API's order without one); a page of them while searching. */
   // CHANGED: sorted.
+  // CHANGED: a page of the search's requests while a search is shown (the listing's page is one API page).
   protected readonly visibleRows = computed(() => {
     const rows = this.filteredRows();
     const sort = this.sort();
-    if (!sort) return rows;
-    return [...rows].sort((a, b) => this.compareRows(a, b, sort.key, sort.direction));
+    const sorted = sort ? [...rows].sort((a, b) => this.compareRows(a, b, sort.key, sort.direction)) : rows;
+    if (!this.search.active()) return sorted;
+    const start = (this.searchPage() - 1) * PAGE_SIZE;
+    return sorted.slice(start, start + PAGE_SIZE);
   });
 
   // ---- Details and status update (CHANGED (new)) ----
@@ -262,10 +300,11 @@ export class ReturnRequest {
   /** The request as it was when opened (or last updated), should a reload leave it off the page on screen. */
   private readonly activeSnapshot = signal<ReturnRequestRow | null>(null);
   /** The request whose details dialog is open, as the latest listing read has it. */
+  // CHANGED: or the latest search (the rows shown).
   protected readonly activeRequest = computed(() => {
     const id = this.activeReturnId();
     if (id === null) return null;
-    return this.tableRows().find((row) => row.returnId === id) ?? this.activeSnapshot();
+    return this.filteredRows().find((row) => row.returnId === id) ?? this.activeSnapshot();
   });
   protected readonly tracking = signal<TrackingState>({ status: 'idle', shipment: null });
   private trackingRequest?: Subscription;
@@ -352,10 +391,11 @@ export class ReturnRequest {
   /** The request as it was when the dialog opened, should a reload leave it off the page on screen. */
   private readonly actionSnapshot = signal<ReturnRequestRow | null>(null);
   /** The request whose actions dialog is open, as the latest listing read has it. */
+  // CHANGED: or the latest search (the rows shown).
   protected readonly actionRequest = computed(() => {
     const id = this.actionReturnId();
     if (id === null) return null;
-    return this.tableRows().find((row) => row.returnId === id) ?? this.actionSnapshot();
+    return this.filteredRows().find((row) => row.returnId === id) ?? this.actionSnapshot();
   });
   /** The Return Status options: every shipping status, by SHIPPING_STATUS_ID. */
   protected readonly actionStatusOptions = computed<SearchableSelectOption[]>(() =>
@@ -387,6 +427,8 @@ export class ReturnRequest {
   private readonly actionsDialog = viewChild<ElementRef<HTMLElement>>('actionsDialog');
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     toObservable(this.statusRetry)
       .pipe(
         switchMap(() => {
@@ -547,7 +589,11 @@ export class ReturnRequest {
   }
 
   protected setQuery(event: Event): void {
-    const value = eventValue(event) ?? '';
+    this.applyQuery(eventValue(event) ?? '');
+  }
+
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(value: string): void {
     if (value === this.query()) return;
     this.query.set(value);
     this.page.set(1);
@@ -606,8 +652,10 @@ export class ReturnRequest {
     this.shippingStatusRetry.update((retry) => retry + 1);
   }
 
+  // CHANGED: a page of the search's requests while a search is shown, else a listing page.
   protected setPage(page: number): void {
-    this.page.set(page);
+    if (this.search.active()) this.searchPage.set(page);
+    else this.page.set(page);
   }
 
   // ---- Details (CHANGED: read only; the status is updated from the actions dialog) ----
@@ -702,15 +750,19 @@ export class ReturnRequest {
           // An approval or rejection shows at once (so it cannot be sent again); the listing read below brings the
           // status the backend set.
           if (action) {
-            this.tableRows.update((rows) =>
-              rows.map((row) => (row.returnId === request.returnId ? { ...row, status: action, statusId: null } : row)),
-            );
+            const decided = (rows: readonly ReturnRequestRow[]): readonly ReturnRequestRow[] =>
+              rows.map((row) => (row.returnId === request.returnId ? { ...row, status: action, statusId: null } : row));
+            this.tableRows.update(decided);
+            // CHANGED (new): the row may be a search result.
+            this.searchRows.update(decided);
           }
           this.toast.showSuccess(message);
           this.pendingAction.set(null);
           this.closeActions();
           this.quietListing = true;
           this.listingRetry.update((retry) => retry + 1);
+          // CHANGED (new): a search shown reads its requests again (with the status the backend set).
+          this.search.retry();
         },
         error: (error: unknown) => {
           const message = this.orderService.returnReviewErrorMessage(error, action);
@@ -725,21 +777,51 @@ export class ReturnRequest {
    * Seller: only the logged-in seller's requests; SELLER_ID is resolved from their seller record.
    */
   // CHANGED (new): picks the Admin or Seller return request API for the current page.
-  private loadReturnRequests(days: number, statusId: number, reasonId: number, page: number): Observable<ReturnRequestsPage> {
-    const offset = (page - 1) * PAGE_SIZE;
+  // CHANGED: any LIMIT / OFFSET (the search reads larger pages, see findReturnRequests); the listing's are unchanged.
+  private loadReturnRequests(
+    days: number,
+    statusId: number,
+    reasonId: number,
+    page: number,
+    limit = PAGE_SIZE,
+  ): Observable<ReturnRequestsPage> {
+    const offset = (page - 1) * limit;
     if (!this.isSeller) {
       return this.orderService.getReturnRequests({
         DAYS: days,
         RETURN_STATUS: statusId,
         RETURN_REASON: reasonId,
-        LIMIT: PAGE_SIZE,
+        LIMIT: limit,
         OFFSET: offset,
       });
     }
     return this.sellerOnboarding.getCurrentSellerId().pipe(
       switchMap((sellerId) =>
-        this.orderService.getSellerReturnRequests({ SELLER_ID: sellerId, LIMIT: PAGE_SIZE, OFFSET: offset }),
+        this.orderService.getSellerReturnRequests({ SELLER_ID: sellerId, LIMIT: limit, OFFSET: offset }),
       ),
+    );
+  }
+
+  /**
+   * The requests with these RETURN_IDs (the global search's RETURNS), in that order, as the filtered list has them:
+   * return_request/get under the same filters, SEARCH_SCAN_PAGE_SIZE at a time, until every ID is found, the list ends
+   * or SEARCH_SCAN_MAX_PAGES were read (findInPages). A request outside the filters is not found. No IDs: no request.
+   */
+  // CHANGED (new): return_request/get cannot read one request by its ID.
+  private findReturnRequests(
+    ids: readonly number[],
+    days: number,
+    statusId: number,
+    reasonId: number,
+  ): Observable<ReturnRequestRow[]> {
+    return findInPages(
+      ids,
+      (row) => row.returnId,
+      (page, limit) =>
+        this.loadReturnRequests(days, statusId, reasonId, page, limit).pipe(
+          map(({ requests, totalRecords }) => ({ rows: requests, total: totalRecords })),
+        ),
+      { pageSize: SEARCH_SCAN_PAGE_SIZE, maxPages: SEARCH_SCAN_MAX_PAGES },
     );
   }
 
@@ -788,8 +870,46 @@ export class ReturnRequest {
     return direction === 'asc' ? order : -order;
   }
 
-  // CHANGED: exports the requests shown (searched and sorted); there is no row selection any more.
+  /**
+   * Export. Admin: GET return_request/export with the filters the table shows now (date range, return status and
+   * return reason; DAYS=30&RETURN_STATUS=-1&RETURN_REASON=-1 until they are changed), then saves the file the API sends
+   * under its name. One export at a time; a failed request or download is a toast. The file holds every request of
+   * those filters, not only this page or the search (the API has no parameter for them).
+   * Seller: unchanged, the CSV of the requests shown (exportVisibleRequests).
+   */
+  // CHANGED: the Admin export calls the export API (it was the CSV of the page on screen, as the Seller's still is).
   protected exportRequests(): void {
+    if (this.isSeller) {
+      this.exportVisibleRequests();
+      return;
+    }
+    if (this.exporting()) return;
+    this.exporting.set(true);
+    this.orderService
+      .exportReturnRequests({
+        DAYS: Number(this.range()),
+        RETURN_STATUS: this.statusId(),
+        RETURN_REASON: this.reasonId(),
+      })
+      .pipe(
+        finalize(() => this.exporting.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ file, fileName }) => {
+          try {
+            saveFile(file, fileName, this.document);
+          } catch {
+            this.toast.showError(EXPORT_SAVE_ERROR);
+          }
+        },
+        error: (error: unknown) => this.toast.showError(this.orderService.returnExportErrorMessage(error)),
+      });
+  }
+
+  // CHANGED: exports the requests shown (searched and sorted); there is no row selection any more.
+  // CHANGED: the Seller's export only (the Admin's calls the export API, exportRequests).
+  private exportVisibleRequests(): void {
     const rows = this.visibleRows();
     // CHANGED: with the Return ID, Return Type, Seller and Requested On.
     const header = [

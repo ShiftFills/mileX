@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { EMPTY, catchError, forkJoin, map, of, switchMap, tap } from 'rxjs';
@@ -12,18 +12,21 @@ import {
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { Alert } from '@shared/components/alert/alert';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
+import { Pagination } from '@shared/components/pagination/pagination';
 import { Product } from '@shared/models';
+import { ShortPageTracker } from '@shared/utils/short-pages';
 
 /**
  * Home page products: active products of every category, brand and seller, i.e.
- * `products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&SELLER_ID=-1&STATUS=ACTIVE&LIMIT=10&OFFSET=0`.
+ * `products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&SELLER_ID=-1&STATUS=ACTIVE&LIMIT=10&OFFSET=…`.
  * Omitted category and brand are sent as -1 by loadListingPage. Category shelves send the same
  * request with their own CATEGORY_ID.
  */
 // CHANGED (new): replaces the unfiltered products/get request (productService.load()) on the Home page.
 const HOME_PRODUCT_FILTERS: ProductListingFilters = { sellerId: -1, status: 'ACTIVE' };
-/** How many products the Home page request loads (LIMIT). Page 1 is OFFSET=0. */
-const HOME_PRODUCTS = 10;
+/** Best Deals for You: products per page (LIMIT). Page 1 is OFFSET=0, page 2 OFFSET=10, page 3 OFFSET=20, … */
+// CHANGED: a page size: Best Deals for You is paged by the API (it was the only page loaded).
+const HOME_PAGE_SIZE = 10;
 
 /** Up to `limit` products. STATUS=ACTIVE is filtered by the API; an inactive row is still never shown. */
 // CHANGED (new): shared by the Home products and the category shelves.
@@ -49,7 +52,7 @@ interface CategoryShelf {
 
 @Component({
   selector: 'app-home-showcases',
-  imports: [Alert, LoadingSpinner, ProductCard, RouterLink],
+  imports: [Alert, LoadingSpinner, Pagination, ProductCard, RouterLink],
   // CHANGED (new): each product's own S3 image, handled like the All Products table.
   providers: [ProductImageDisplayService],
   templateUrl: './home-showcases.html',
@@ -63,16 +66,43 @@ export class HomeShowcases {
   // CHANGED (new): the image of each product card and shelf item (signed S3 URL from its PRODUCT_IMAGE).
   protected readonly productImages = inject(ProductImageDisplayService);
   private readonly productService = inject(ProductCatalogService);
-  private readonly destroyRef = inject(DestroyRef);
   // CHANGED: Home keeps its own request state. The shared catalog (load/status/error/products) is still
   // used by cart, checkout and wishlist, so it is no longer touched here.
+  /** The first page's request: until it succeeds, the whole section shows its loading or error state. */
   protected readonly catalogStatus = signal<'loading' | 'success' | 'error'>('loading');
   protected readonly catalogError = signal<string | null>(null);
 
-  /** The Home page products, in API order. */
+  // ---- CHANGED (new): Best Deals for You, paged by the API (LIMIT=10, OFFSET=(page - 1) × 10) ----
+  protected readonly pageSize = HOME_PAGE_SIZE;
+  /** The page asked for. Each page is one request (cached: going back to a page sends none). */
+  protected readonly page = signal(1);
+  private readonly pageRetry = signal(0);
+  protected readonly pageStatus = signal<'loading' | 'success' | 'error'>('loading');
+  protected readonly pageError = signal<string | null>(null);
+  /**
+   * The pages read so far. products/get sends no total, and a page can hold fewer than LIMIT products without being
+   * the last (the API leaves some rows out of a page), so only an empty page ends the list; a product the API sends
+   * again on a later page is shown once.
+   */
+  private readonly pages = new ShortPageTracker<Product>();
+  /** Shown once Next found no more products (until another page is opened). */
+  protected readonly reachedEnd = signal(false);
+
+  /** The Home page products of the current page, in API order. */
   protected readonly bestDeals = signal<readonly Product[]>([]);
+  /** The first page's products: Recommended Items, and the empty state when there are none. */
+  // CHANGED: page 1 (Best Deals for You moves through the pages; Recommended Items stays).
+  protected readonly firstPageProducts = signal<readonly Product[]>([]);
   protected readonly recommended = computed(() =>
-    [...this.bestDeals()].sort((a, b) => a.price - b.price),
+    [...this.firstPageProducts()].sort((a, b) => a.price - b.price),
+  );
+  protected readonly hasNext = computed(() => this.pages.hasNext(this.page()));
+  /** Hidden only when there is nothing to page: page 1 is known to be the last. */
+  protected readonly showPagination = computed(() => !(this.page() === 1 && this.pages.lastPage() === 1));
+  protected readonly lastKnownPage = computed(() => this.pages.lastPage() ?? undefined);
+  /** "Showing 6–7 of 7 products": positions from what each page showed (a page can hold fewer than 10). */
+  protected readonly pageSummary = computed(() =>
+    this.pageStatus() === 'success' ? this.pages.summary(this.page(), 'products') : `Page ${this.page()}`,
   );
 
   /**
@@ -83,7 +113,35 @@ export class HomeShowcases {
   protected readonly shelves = signal<readonly CategoryShelf[]>([]);
 
   constructor() {
-    this.loadProducts();
+    // CHANGED: the page's request (LIMIT=10 and its OFFSET) each time a page is opened, or Try again.
+    toObservable(computed(() => ({ page: this.page(), retry: this.pageRetry() })))
+      .pipe(
+        // switchMap: only the latest page's answer is shown.
+        switchMap(({ page }) => {
+          this.pageStatus.set('loading');
+          this.pageError.set(null);
+          if (this.catalogStatus() !== 'success') {
+            this.catalogStatus.set('loading');
+            this.catalogError.set(null);
+          }
+          // Pages are cached, so revisiting a page (or Home) costs no extra call.
+          return this.productService.loadListingPage(HOME_PRODUCT_FILTERS, page, HOME_PAGE_SIZE).pipe(
+            tap((result) => this.showPage(page, result.items)),
+            catchError((error: unknown) => {
+              const message = this.productService.getErrorMessage(error);
+              this.pageError.set(message);
+              this.pageStatus.set('error');
+              if (this.catalogStatus() !== 'success') {
+                this.catalogError.set(message);
+                this.catalogStatus.set('error');
+              }
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe();
     // CHANGED: the wishlist sync (shopping_cart/get for the hearts) is removed with the Home page hearts.
 
     // CHANGED: each shelf sends the Home products request (HOME_PRODUCT_FILTERS) with its own CATEGORY_ID
@@ -122,35 +180,47 @@ export class HomeShowcases {
         }),
         takeUntilDestroyed(),
       )
-      .subscribe((shelves) => {
-        this.shelves.set(shelves);
-        // CHANGED (new): one URL request per distinct image key (keys already loaded make none).
-        this.productImages.show(shelves.flatMap((shelf) => shelf.products));
-      });
+      .subscribe((shelves) => this.shelves.set(shelves));
+
+    // CHANGED: the images of the products on screen (the current page, Recommended Items and the shelves), again
+    // whenever another page is opened. One URL request per distinct image key (keys already loaded make none).
+    effect(() => {
+      const visible = [...this.bestDeals(), ...this.recommended(), ...this.shelves().flatMap((shelf) => shelf.products)];
+      untracked(() => this.productImages.show(visible));
+    });
   }
 
+  /** Try again: the current page's request (the first page's, or a later page's in Best Deals for You). */
+  // CHANGED: the page request (it reloaded the one Home request).
   protected retryLoad(): void {
-    this.loadProducts();
+    this.pageRetry.update((retry) => retry + 1);
   }
 
-  /** Loads Best Deals / Recommended Items. The page request is cached, so revisiting Home costs no extra call. */
-  // CHANGED (new): one loadListingPage request with HOME_PRODUCT_FILTERS, replacing productService.load().
-  private loadProducts(): void {
-    this.catalogStatus.set('loading');
-    this.catalogError.set(null);
-    this.productService.loadListingPage(HOME_PRODUCT_FILTERS, 1, HOME_PRODUCTS).pipe(
-      tap((page) => {
-        this.bestDeals.set(activeProducts(page.items, HOME_PRODUCTS));
-        // CHANGED (new): Best Deals and Recommended Items show the same products, so one call covers both.
-        this.productImages.show(this.bestDeals());
-        this.catalogStatus.set('success');
-      }),
-      catchError((error: unknown) => {
-        this.catalogError.set(this.productService.getErrorMessage(error));
-        this.catalogStatus.set('error');
-        return EMPTY;
-      }),
-      takeUntilDestroyed(this.destroyRef),
-    ).subscribe();
+  /** Opens a page of Best Deals for You: its request (LIMIT=10, OFFSET=(page - 1) × 10). One page at a time. */
+  // CHANGED (new)
+  protected goToPage(page: number): void {
+    const last = this.pages.lastPage();
+    if (this.pageStatus() === 'loading' || page === this.page() || page < 1 || (last !== null && page > last)) return;
+    this.reachedEnd.set(false);
+    this.page.set(page);
+  }
+
+  /**
+   * Shows a page's products: active ones not already listed on an earlier page. An empty page after page 1 is past the
+   * end: the page before is the last one, and it is shown again (cached, no request) with "No more products".
+   */
+  // CHANGED (new)
+  private showPage(page: number, items: readonly Product[]): void {
+    const shown = this.pages.accept(page, items.slice(0, HOME_PAGE_SIZE), (product) => product.isActive !== false);
+    if (shown === null) {
+      // Pages are opened one after another, so the page before was read: shown again from the cache.
+      this.reachedEnd.set(true);
+      this.page.set(page - 1);
+      return;
+    }
+    this.bestDeals.set(shown);
+    if (page === 1) this.firstPageProducts.set(shown);
+    this.pageStatus.set('success');
+    this.catalogStatus.set('success');
   }
 }

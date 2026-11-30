@@ -3,7 +3,10 @@
     subtitle="Review and verify seller details, documents and approve or reject their requests.">
     <app-date-range-filter inputId="seller-date-range" [value]="range()" [options]="dateRangeOptions()"
       (valueChange)="setRange($event)" />
-    <app-export-button (exported)="exportSellers()" />
+    <!-- CHANGED: the export API with the table's filters (spinner and "Exporting…" meanwhile); waits for the date
+         range and the statuses. -->
+    <app-export-button [label]="exporting() ? 'Exporting…' : 'Export'" [loading]="exporting()"
+      [disabled]="!exportReady()" (exported)="exportSellers()" />
     @if (summaryStatus() === 'loading') {
     <div class="d-flex justify-content-center align-items-center gap-2 mb-2">
       <app-loading-spinner /> Loading summary…
@@ -31,8 +34,9 @@
     <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3 py-2">
       <label class="admin-list-search">
         <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <!-- CHANGED: the global search (every seller of the filters, by the search API; it was this page's). -->
         <app-input class="admin-list-search-control" inputId="admin-seller-search" name="sellerSearch"
-          placeholder="Search by order number, customer name, mobile......" size="compact" [value]="query()"
+          placeholder="Search sellers…" size="compact" [value]="query()"
           (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search sellers</span>
       </label>
@@ -90,9 +94,20 @@
       <p>{{ loadError() }}</p>
       <app-button variant="outline" size="compact" (clicked)="retryLoad()">Try again</app-button>
     </div>
+    } @else if (search.loading()) {
+    <!-- CHANGED (new): the search's states (the table shows only its sellers). -->
+    <div class="seller-verification-state seller-verification-state--loading" role="status">
+      <app-loading-spinner /> Searching sellers…
+    </div>
+    } @else if (search.failed()) {
+    <div class="seller-verification-state seller-verification-state--error" role="alert">
+      <p>{{ searchError() }}</p>
+      <app-button variant="outline" size="compact" (clicked)="search.retry()">Try again</app-button>
+    </div>
     } @else {
     <app-table class="admin-list-table sellers-table" ariaLabel="Sellers" [columns]="tableColumns()"
-      [rows]="visibleRows()" emptyMessage="No sellers are available for verification." />
+      [rows]="visibleRows()"
+      [emptyMessage]="search.active() ? 'No sellers found for “' + search.state().term + '”.' : 'No sellers are available for verification.'" />
     }
 
     <ng-template #selectAllHeader>
@@ -107,8 +122,14 @@
       <app-button variant="outline" size="dense" (clicked)="openDetails(seller)">View Details</app-button>
     </ng-template>
 
+    <!-- CHANGED: the search's sellers are paged here (the listing's by the API). -->
+    @if (search.active()) {
+    <app-pagination ariaLabel="Seller pages" itemLabel="sellers" [page]="searchPage()" [pageSize]="pageSize"
+      [total]="filteredRows().length" (pageChange)="changePage($event)" />
+    } @else {
     <app-pagination ariaLabel="Seller pages" itemLabel="sellers" [page]="page()" [pageSize]="pageSize"
-      [total]="totalCount()" [hasNext]="hasNextPage()" (pageChange)="page.set($event)" />
+      [total]="totalCount()" [hasNext]="hasNextPage()" (pageChange)="changePage($event)" />
+    }
   </section>
 </main>
 

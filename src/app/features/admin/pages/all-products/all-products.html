@@ -18,8 +18,9 @@
     <div class="products-tools">
       <label class="products-search">
         <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
-        <app-input class="admin-list-search-control" inputId="admin-product-search" name="productSearch" placeholder="Search this page by name, SKU, or brand..." size="compact" [value]="query()" (valueInput)="setQuery($event)" />
-        <span class="visually-hidden">Search products on this page</span>
+        <!-- CHANGED: the global search (every product, by the search API; it was the loaded page's products). -->
+        <app-input class="admin-list-search-control" inputId="admin-product-search" name="productSearch" placeholder="Search products..." size="compact" [value]="query()" (valueInput)="setQuery($event)" />
+        <span class="visually-hidden">Search products</span>
       </label>
       <div class="products-filters">
         <label class="visually-hidden" for="admin-product-category">Filter by category</label>
@@ -73,8 +74,8 @@
       <p class="products-filter-note" role="status">No brands available.</p>
     }
 
-    <!-- CHANGED: category, brand and status are API filters now; only search is limited to the loaded page. -->
-    <p class="products-filter-note">Category, brand and status filters apply to all products; search applies to the currently loaded page.</p>
+    <!-- CHANGED: category, brand and status are API filters now; the search covers every product too. -->
+    <p class="products-filter-note">Search, category, brand and status filters apply to all products.</p>
 
     @if (loadStatus() === 'loading') {
       <div class="products-state" role="status"><app-loading-spinner /> Loading products from API…</div>
@@ -82,6 +83,14 @@
       <div class="products-state products-state--error" role="alert">
         <p>{{ loadError() }}</p>
         <app-button variant="outline" size="compact" (clicked)="retryLoad()">Try again</app-button>
+      </div>
+    } @else if (search.loading()) {
+      <!-- CHANGED (new): the search's states (the table shows only its products). -->
+      <div class="products-state" role="status"><app-loading-spinner /> Searching products…</div>
+    } @else if (search.failed()) {
+      <div class="products-state products-state--error" role="alert">
+        <p>{{ searchError() }}</p>
+        <app-button variant="outline" size="compact" (clicked)="search.retry()">Try again</app-button>
       </div>
     } @else {
       @if (paginationNotice(); as notice) {
@@ -91,7 +100,7 @@
         class="products-table-wrap"
         [columns]="tableColumns()"
         [rows]="visibleRows()"
-        emptyMessage="No API products match these filters on this page."
+        [emptyMessage]="search.active() ? 'No products found for “' + search.state().term + '”.' : 'No API products match these filters on this page.'"
       />
 
       <ng-template #selectAllHeader>
@@ -126,6 +135,21 @@
           }
         </div>
       </ng-template>
+      @if (search.active()) {
+        <!-- CHANGED (new): the search's products, a page at a time. -->
+        <footer class="products-footer">
+          <p>Showing {{ searchRangeStart() }}&#8211;{{ searchRangeEnd() }} of {{ filteredRows().length }} products</p>
+          @if (filteredRows().length > pageSize()) {
+            <app-pagination
+              ariaLabel="Admin product pages"
+              [page]="searchPage()"
+              [pageSize]="pageSize()"
+              [total]="filteredRows().length"
+              (pageChange)="searchPage.set($event)"
+            />
+          }
+        </footer>
+      } @else {
       <footer class="products-footer">
         @if (totalProducts() !== undefined) {
           <p>Showing {{ rangeStart() }}&#8211;{{ rangeEnd() }} of {{ totalProducts() }} products</p>
@@ -142,6 +166,7 @@
           />
         }
       </footer>
+      }
     }
   </section>
 </main>

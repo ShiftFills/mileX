@@ -1,6 +1,9 @@
 <footer class="pagination">
   <p class="pagination__summary">
-    @if (total() !== undefined) {
+    <!-- CHANGED (new): a summary the screen gives replaces the computed range. -->
+    @if (summary() !== null) {
+      {{ summary() }}
+    } @else if (total() !== undefined) {
       Showing <strong>{{ rangeStart() }}&#8211;{{ rangeEnd() }}</strong> of <strong>{{ total() }}</strong> {{ itemLabel() }}
     } @else {
       Showing <strong>{{ rangeStart() }}&#8211;{{ rangeEnd() }}</strong> {{ itemLabel() }} on this page

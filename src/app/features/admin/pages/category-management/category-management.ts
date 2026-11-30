@@ -15,9 +15,10 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, catchError, finalize, of, switchMap, throwError } from 'rxjs';
+import { Observable, catchError, finalize, map, of, switchMap, throwError } from 'rxjs';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { CATEGORY_IMAGE_FOLDER, S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
+import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -31,6 +32,7 @@ import { Select } from '@shared/components/select/select';
 import { Table, TableCellContext, TableColumn } from '@shared/components/table/table';
 import { Textarea } from '@shared/components/textarea/textarea';
 import { eventValue } from '@shared/utils/form-events';
+import { applySearchFromUrl, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
   Category,
   CategoryFormValue,
@@ -145,7 +147,7 @@ function descendantIds(categoryId: number, categories: readonly Category[]): Set
 }
 
 /**
- * Admin Category Management: every category (category_management/get, read a page at a time) in a searchable,
+ * Admin Category Management: every category (GET admincat?CATEGORY_ID=-1&STATUS=-1, one request) in a searchable,
  * filterable table in hierarchy order, with Add / Edit in one form (category_management/insert, update) and Delete
  * after a confirmation (category_management/delete).
  *
@@ -165,6 +167,8 @@ function descendantIds(categoryId: number, categories: readonly Category[]): Set
 })
 export class CategoryManagement {
   private readonly categoryService = inject(CategoryManagementService);
+  // CHANGED (new): the global search (GET search, its CATEGORIES).
+  private readonly searchService = inject(SearchService);
   private readonly s3Images = inject(S3ImageService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -201,16 +205,32 @@ export class CategoryManagement {
   protected readonly hasActiveFilters = computed(
     () => this.query().trim() !== '' || this.typeFilter() !== 'all' || this.statusFilter() !== 'all',
   );
+  /**
+   * The search text's categories: the CATEGORY_IDs of the global search's CATEGORIES (GET search?search=…, debounced,
+   * the latest text only). The list holds every category, so the matches are shown from it with all their columns.
+   */
+  // CHANGED (new): replaces the search of the names, IDs, parents and descriptions in the browser.
+  protected readonly search = screenSearch(this.query, (term) =>
+    this.searchService.search(term).pipe(map((results) => new Set(moduleRecordIds(results, 'CATEGORIES')))),
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Categories could not be searched.') : '';
+  });
+  // CHANGED: while a search is shown, only its categories (and none until it answered); the level and status filters
+  // still apply.
   protected readonly filteredRows = computed(() => {
-    const query = normalizedName(this.query());
+    const searching = this.search.active();
+    const matches = this.search.results();
+    if (searching && !matches) return [];
     const type = this.typeFilter();
     const status = this.statusFilter();
     return this.allRows().filter((row) => {
       if (type === 'top' && row.category.parentId !== null) return false;
       if (type === 'sub' && row.category.parentId === null) return false;
       if (status !== 'all' && row.status !== status) return false;
-      if (!query) return true;
-      return `${row.name} ${row.category.description} ${row.id} ${row.parentLabel}`.toLowerCase().includes(query);
+      return !matches || matches.has(row.category.id);
     });
   });
   /** The page on screen, kept within the pages there are (e.g. after the last row of a page was deleted). */
@@ -333,6 +353,8 @@ export class CategoryManagement {
   });
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategories();
     // The S3 image URLs of the categories (one request per distinct key; cached URLs make none).
     effect(() => {
@@ -349,7 +371,12 @@ export class CategoryManagement {
   }
 
   protected setQuery(event: Event): void {
-    this.query.set(eventValue(event) ?? '');
+    this.applyQuery(eventValue(event) ?? '');
+  }
+
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(text: string): void {
+    this.query.set(text);
     this.page.set(1);
   }
 
@@ -478,6 +505,7 @@ export class CategoryManagement {
           this.saving.set(false);
           this.closeForm();
           this.loadCategories({ quiet: true });
+          this.refreshSearch();
         },
         error: (error: unknown) => {
           const message = this.categoryService.getErrorMessage(
@@ -526,6 +554,7 @@ export class CategoryManagement {
           this.deleting.set(false);
           this.closeDelete();
           this.loadCategories({ quiet: true });
+          this.refreshSearch();
         },
         error: (error: unknown) => {
           // E.g. the backend refuses a category that products still use.
@@ -537,6 +566,13 @@ export class CategoryManagement {
   }
 
   // ---- Helpers ----
+
+  /** A category was added, changed or deleted: a search on screen is sent again (its kept answer is out of date). */
+  // CHANGED (new)
+  private refreshSearch(): void {
+    this.searchService.clearCache();
+    this.search.retry();
+  }
 
   /** Reads every category. `quiet` (after a change) keeps the table on screen while it loads. */
   private loadCategories({ quiet = false } = {}): void {

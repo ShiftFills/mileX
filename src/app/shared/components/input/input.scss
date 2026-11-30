@@ -35,6 +35,20 @@ input {
   font-size: 0.9rem;
 }
 
+// CHANGED (new): the Admin header's search field, in the header's small text.
+:host-context(.admin-search-box) input {
+  min-height: 0;
+  padding: 0;
+  color: var(--color-text);
+  font-size: 0.75rem;
+}
+
+:host-context(.admin-search-box) input::placeholder {
+  color: var(--color-placeholder);
+  font-size: 0.75rem;
+  opacity: 1;
+}
+
 :host(.login-field__input) {
   flex: 1 1 auto;
   min-width: 0;

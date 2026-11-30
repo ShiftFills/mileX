@@ -1,10 +1,23 @@
 <div class="admin-page">
   <header class="admin-topbar">
     <a class="admin-brand" routerLink="/" aria-label="MileX home"><span>milex</span></a>
-    <label class="admin-search" aria-label="Search orders, products, sellers, customers">
-      <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
-      <input type="search" placeholder="Search orders, products, sellers, customers..." />
-    </label>
+    <!-- CHANGED: the global search (it was a field with no search behind it): a dropdown of the records found, by
+         module; a record opens its screen with the search applied. -->
+    <app-search-box
+      class="admin-search admin-search-box"
+      name="q"
+      inputId="admin-global-search"
+      [ariaLabel]="searchPlaceholder().replace('...', '')"
+      [placeholder]="searchPlaceholder()"
+      [value]="searchTerm()"
+      buttonVariant="icon"
+      [iconOnly]="true"
+      [suggestions]="searchSuggestions()"
+      (changed)="searchTerm.set($event)"
+      (submitted)="submitSearch($event)"
+      (suggestionSelected)="openSearchResult($event)"
+      (suggestionsRetried)="retrySearch()"
+    />
     <div class="admin-user-actions">
       <button class="admin-icon-button" type="button" aria-label="Notifications">
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M12 6a4 4 0 0 0-8 0c0 4-1.5 4.5-1.5 5.5h11C13.5 10.5 12 10 12 6ZM6.5 13.5h3" /></svg>

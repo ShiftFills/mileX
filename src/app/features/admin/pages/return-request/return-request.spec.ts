@@ -8,10 +8,20 @@ import {
   ShipmentTracking,
   StatusOption,
 } from '@shared/models';
-import { OrderService } from '@features/orders/services/order.service';
+import { SearchResults, SearchService } from '@core/services/search.service';
+import { OrderExportFile, OrderService } from '@features/orders/services/order.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
+import type { MockInstance } from 'vitest';
 import { ReturnRequest } from './return-request';
+
+// CHANGED (new): what OrderService.exportReturnRequests emits.
+const exportedFile: OrderExportFile = {
+  file: new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }),
+  fileName: 'Return_Request_Report.xlsx',
+};
 
 const orderStatuses: StatusOption[] = [
   { id: 24, label: 'PENDING' },
@@ -101,14 +111,27 @@ describe('ReturnRequest', () => {
     getShipmentTracking: ReturnType<typeof vi.fn>;
     reviewReturnRequest: ReturnType<typeof vi.fn>;
     returnReviewErrorMessage: ReturnType<typeof vi.fn>;
+    // CHANGED (new): GET return_request/export.
+    exportReturnRequests: ReturnType<typeof vi.fn>;
+    returnExportErrorMessage: ReturnType<typeof vi.fn>;
   };
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
   // CHANGED (new): the screen picks the Admin or Seller API from the logged-in role (Admin by default).
   let userType: string;
   let sellerOnboarding: { getCurrentSellerId: ReturnType<typeof vi.fn> };
+  // CHANGED (new): the global search (GET search, its RETURNS).
+  let searchApi: ReturnType<typeof vi.fn>;
+  const returnsFound = (ids: number[]): SearchResults => ({
+    modules: [
+      { module: 'RETURNS', records: ids.map((id) => ({ module: 'RETURNS', id, title: `RET-${id}`, price: null })) },
+      // Another module's record with a return's ID: never shown here.
+      { module: 'ORDERS', records: [{ module: 'ORDERS', id: 41, title: 'ORD-41', price: null }] },
+    ],
+  });
 
   beforeEach(async () => {
     const defaultPage: ReturnRequestsPage = { requests: [makeReturnRequest()], totalRecords: 25 };
+    searchApi = vi.fn(() => of(returnsFound([2])));
     orderService = {
       getOrderStatuses: vi.fn(() => of(orderStatuses)),
       getReturnReasons: vi.fn(() => of(returnReasons)),
@@ -118,6 +141,10 @@ describe('ReturnRequest', () => {
       getShipmentTracking: vi.fn(() => of(shipment)),
       reviewReturnRequest: vi.fn(() => of('Return request updated successfully.')),
       returnReviewErrorMessage: vi.fn((error: unknown) => (error instanceof Error ? error.message : 'Failed.')),
+      exportReturnRequests: vi.fn(() => of(exportedFile)),
+      returnExportErrorMessage: vi.fn((error: unknown) =>
+        error instanceof Error ? error.message : 'Return requests could not be exported.',
+      ),
     };
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
     userType = 'ADMIN';
@@ -129,6 +156,7 @@ describe('ReturnRequest', () => {
         { provide: ToastService, useValue: toast },
         { provide: AuthService, useValue: { user: () => ({ userType }) } },
         { provide: SellerOnboardingService, useValue: sellerOnboarding },
+        { provide: SearchService, useValue: { search: searchApi } },
       ],
     }).compileComponents();
   });
@@ -796,6 +824,248 @@ describe('ReturnRequest', () => {
     expect(orders()).toEqual(['ORD0001', 'ORD0005', 'ORD0010']);
     await sortBy('Requested On');
     expect(orders()).toEqual(['ORD0005', 'ORD0001', 'ORD0010']);
+  });
+
+  // CHANGED (new): the search is the global search API's RETURNS (it searched the page on screen in the browser).
+  describe('search', () => {
+    /** The filtered list as the search reads it (LIMIT 100), with these return requests. */
+    const scanPage = (rows: ReturnRequestRow[], totalRecords = rows.length): ReturnRequestsPage => ({ requests: rows, totalRecords });
+    const scanned = (id: number, orderNumber: string): ReturnRequestRow => makeReturnRequest({ returnId: id, orderNumber });
+    const orders = (): string[] => Array.from(root.querySelectorAll('.return-order-link'), (cell) => text(cell));
+    async function typeSearch(value: string): Promise<void> {
+      const input = root.querySelector<HTMLInputElement>('#admin-return-search')!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await settle();
+    }
+    /** Waits past the typing debounce (300 ms). */
+    async function pause(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await settle();
+    }
+    /** The listing's page (LIMIT 5) as usual; the search's reads (LIMIT 100) get `scan`. */
+    function answerScans(scan: (offset: number) => ReturnRequestsPage, method = orderService.getReturnRequests): void {
+      method.mockImplementation((query: { LIMIT: number; OFFSET: number }) =>
+        of(query.LIMIT === 100 ? scan(query.OFFSET) : { requests: [makeReturnRequest()], totalRecords: 25 }),
+      );
+    }
+
+    it('shows every matching request of the filters, found by RETURN_ID, with all its columns and actions', async () => {
+      searchApi.mockReturnValue(of(returnsFound([40, 2])));
+      answerScans(() => scanPage([scanned(2, 'ORD-2'), scanned(40, 'ORD-40'), scanned(41, 'ORD-41')]));
+      await renderScreen();
+      await typeSearch('pooja');
+      await pause();
+
+      expect(searchApi).toHaveBeenCalledWith('pooja');
+      expect(orderService.getReturnRequests).toHaveBeenLastCalledWith({
+        DAYS: 30, RETURN_STATUS: -1, RETURN_REASON: -1, LIMIT: 100, OFFSET: 0,
+      });
+      // In the search's order; return 41 (and order 41) are not matches.
+      expect(orders()).toEqual(['ORD-40', 'ORD-2']);
+      expect(root.querySelector('button[aria-label="Manage return #40"]')).not.toBeNull();
+      expect(root.querySelector('.pagination__summary')?.textContent).toContain('2 requests');
+      expect(root.querySelector('.return-list-note')?.textContent).toContain('matching requests');
+    });
+
+    it('reads the next part of the list until every match is found, and no further', async () => {
+      searchApi.mockReturnValue(of(returnsFound([150])));
+      const all = Array.from({ length: 300 }, (_, index) => scanned(index + 1, `ORD-${index + 1}`));
+      answerScans((offset) => scanPage(all.slice(offset, offset + 100), 300));
+      await renderScreen();
+      await typeSearch('ord-150');
+      await pause();
+
+      const scans = orderService.getReturnRequests.mock.calls.filter(([query]) => query.LIMIT === 100);
+      expect(scans.map(([query]) => query.OFFSET)).toEqual([0, 100]);
+      expect(orders()).toEqual(['ORD-150']);
+    });
+
+    it('shows "No return requests found" without reading the list when RETURNS is empty, and the listing once cleared', async () => {
+      searchApi.mockReturnValue(of(returnsFound([])));
+      await renderScreen();
+      await typeSearch('zzz');
+      await pause();
+
+      expect(orderService.getReturnRequests).toHaveBeenCalledOnce();
+      expect(root.querySelectorAll('tbody tr').length).toBe(1);
+      expect(root.querySelector('tbody')?.textContent).toContain('No return requests found for “zzz”.');
+
+      await typeSearch('');
+      await pause();
+      expect(searchApi).toHaveBeenCalledOnce();
+      expect(orderService.getReturnRequests).toHaveBeenCalledOnce();
+      expect(root.querySelector('tbody')?.textContent).toContain('ORDF0F7C67DDF4611F197100AFFFC1C7849');
+      expect(root.querySelector('.pagination__summary')?.textContent).toContain('25 requests');
+    });
+
+    it('searches again with the new filters when a filter changes', async () => {
+      answerScans(() => scanPage([scanned(2, 'ORD-2')]));
+      await renderScreen();
+      await typeSearch('pooja');
+      await pause();
+
+      const status = root.querySelector<HTMLSelectElement>('#admin-return-status')!;
+      status.value = '25';
+      status.dispatchEvent(new Event('change'));
+      await pause();
+      expect(orderService.getReturnRequests).toHaveBeenCalledWith({
+        DAYS: 30, RETURN_STATUS: 25, RETURN_REASON: -1, LIMIT: 100, OFFSET: 0,
+      });
+      // The same text is looked up again (SearchService answers it from memory, without a request).
+      expect(searchApi.mock.calls).toEqual([['pooja'], ['pooja']]);
+    });
+
+    it('reads a Seller\'s own requests (SELLER_ID) for a search', async () => {
+      userType = 'SELLER';
+      answerScans(() => scanPage([scanned(2, 'ORD-2')]), orderService.getSellerReturnRequests);
+      await renderScreen();
+      await typeSearch('pooja');
+      await pause();
+
+      expect(orderService.getSellerReturnRequests).toHaveBeenLastCalledWith({ SELLER_ID: 24, LIMIT: 100, OFFSET: 0 });
+      expect(orderService.getReturnRequests).not.toHaveBeenCalled();
+      expect(orders()).toEqual(['ORD-2']);
+    });
+
+    it('shows a failed search with Try again', async () => {
+      searchApi.mockReturnValueOnce(throwError(() => new Error('Search is down')));
+      answerScans(() => scanPage([scanned(2, 'ORD-2')]));
+      await renderScreen();
+      await typeSearch('pooja');
+      await pause();
+      const alert = Array.from(root.querySelectorAll('[role="alert"]')).find((element) =>
+        element.textContent?.includes('Search is down'),
+      ) as HTMLElement;
+      expect(alert).toBeTruthy();
+
+      (alert.querySelector('button') as HTMLButtonElement).click();
+      await settle();
+      expect(orders()).toEqual(['ORD-2']);
+    });
+  });
+
+  // CHANGED (new): an Admin's Export calls return_request/export with the table's filters and saves the API's file.
+  describe('Export', () => {
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    let click: MockInstance<HTMLAnchorElement['click']>;
+    const exportButton = (): HTMLButtonElement => root.querySelector('app-export-button button') as HTMLButtonElement;
+
+    beforeEach(() => {
+      URL.createObjectURL = vi.fn(() => 'blob:return-requests-export');
+      URL.revokeObjectURL = vi.fn();
+      click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+      click.mockRestore();
+    });
+
+    async function exportNow(): Promise<void> {
+      exportButton().click();
+      await settle();
+    }
+
+    it('sends DAYS=30, every status and every reason by default and saves the file under the name the API gives', async () => {
+      await renderScreen();
+      await exportNow();
+
+      expect(orderService.exportReturnRequests).toHaveBeenCalledOnce();
+      expect(orderService.exportReturnRequests).toHaveBeenCalledWith({ DAYS: 30, RETURN_STATUS: -1, RETURN_REASON: -1 });
+      expect(URL.createObjectURL).toHaveBeenCalledWith(exportedFile.file);
+      expect(click).toHaveBeenCalledOnce();
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('Return_Request_Report.xlsx');
+      expect(toast.showError).not.toHaveBeenCalled();
+    });
+
+    it('sends the selected date range, status and reason, whatever the search or page', async () => {
+      await renderScreen();
+      const dateRange = root.querySelector<HTMLSelectElement>('#return-date-range')!;
+      dateRange.value = '90';
+      dateRange.dispatchEvent(new Event('change'));
+      await settle();
+      for (const [id, value] of [['admin-return-status', '25'], ['admin-return-reason', '19']]) {
+        const select = root.querySelector<HTMLSelectElement>(`#${id}`)!;
+        select.value = value;
+        select.dispatchEvent(new Event('change'));
+        await settle();
+      }
+      const search = root.querySelector<HTMLInputElement>('#admin-return-search')!;
+      search.value = 'Pooja';
+      search.dispatchEvent(new Event('input'));
+      await settle();
+
+      await exportNow();
+
+      expect(orderService.exportReturnRequests).toHaveBeenCalledWith({ DAYS: 90, RETURN_STATUS: 25, RETURN_REASON: 19 });
+    });
+
+    it('shows the loading state and sends one request however often Export is clicked', async () => {
+      const response = new Subject<OrderExportFile>();
+      orderService.exportReturnRequests.mockReturnValue(response);
+      await renderScreen();
+
+      await exportNow();
+      await exportNow();
+      expect(orderService.exportReturnRequests).toHaveBeenCalledOnce();
+      expect(exportButton().textContent).toContain('Exporting…');
+      expect(exportButton().getAttribute('aria-busy')).toBe('true');
+      expect(exportButton().disabled).toBe(true);
+
+      response.next(exportedFile);
+      response.complete();
+      await settle();
+
+      expect(click).toHaveBeenCalledOnce();
+      expect(exportButton().textContent?.trim()).toBe('Export');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('shows a failed export as a toast, and Export can be used again', async () => {
+      orderService.exportReturnRequests.mockReturnValueOnce(
+        throwError(() => new Error('Export is temporarily unavailable')),
+      );
+      await renderScreen();
+
+      await exportNow();
+
+      expect(toast.showError).toHaveBeenCalledWith('Export is temporarily unavailable');
+      expect(click).not.toHaveBeenCalled();
+      expect(exportButton().disabled).toBe(false);
+      // The table is unaffected.
+      expect(root.querySelectorAll('tbody tr').length).toBe(1);
+
+      await exportNow();
+      expect(click).toHaveBeenCalledOnce();
+    });
+
+    it('shows a toast when the browser cannot save the file', async () => {
+      URL.createObjectURL = vi.fn(() => {
+        throw new Error('Blocked');
+      });
+      await renderScreen();
+
+      await exportNow();
+
+      expect(toast.showError).toHaveBeenCalledWith('The exported file could not be downloaded. Please try again.');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('keeps a Seller\'s export as the CSV of the requests shown, without the export API', async () => {
+      userType = 'SELLER';
+      await renderScreen();
+
+      await exportNow();
+
+      expect(orderService.exportReturnRequests).not.toHaveBeenCalled();
+      expect(click).toHaveBeenCalledOnce();
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('return-requests.csv');
+      const csv = (URL.createObjectURL as unknown as MockInstance<(file: Blob) => string>).mock.calls[0][0];
+      expect(await csv.text()).toContain('ORDF0F7C67DDF4611F197100AFFFC1C7849');
+    });
   });
 
   // CHANGED (new): Seller login uses the SELLER_ID return request API with the same table and pagination.

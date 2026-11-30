@@ -9,7 +9,23 @@
   </section>
 
   <section class="variants-table card border-0" aria-label="Product variants">
-    @if (loadStatus() === 'loading') {
+    <!-- CHANGED (new): the global search (every variant, by the search API). -->
+    <div class="variants-tools">
+      <label class="admin-list-search">
+        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <app-input class="admin-list-search-control" inputId="variant-search" name="variantSearch"
+          placeholder="Search variants by name or SKU…" size="compact" [value]="query()" (valueInput)="setQuery($event)" />
+        <span class="visually-hidden">Search variants</span>
+      </label>
+    </div>
+    @if (search.loading()) {
+      <div class="variants-state" role="status"><app-loading-spinner /> Searching variants…</div>
+    } @else if (search.failed()) {
+      <div class="variants-state variants-state--error" role="alert">
+        <p>{{ searchError() }}</p>
+        <app-button variant="outline" size="compact" (clicked)="search.retry()">Try again</app-button>
+      </div>
+    } @else if (loadStatus() === 'loading') {
       <div class="variants-state" role="status"><app-loading-spinner /> Loading product variants…</div>
     } @else if (loadStatus() === 'error') {
       <div class="variants-state variants-state--error" role="alert">
@@ -23,10 +39,13 @@
              the IDs); a dash when the API sends null. -->
         <thead><tr><th>Variant Image</th><th>Variant Name</th><th>SKU / Product Code</th><th>Color</th><th>Material</th><th>Stock</th><th>Price</th><th>Action</th></tr></thead>
         <tbody>
-          @if (loadStatus() === 'success' && variants().length === 0) {
+          <!-- CHANGED: while a search is shown, only its variants (none while it loads), else the listing's page. -->
+          @if (search.active() && search.results()?.length === 0) {
+            <tr><td class="empty-state" colspan="8">No variants found for “{{ search.state().term }}”.</td></tr>
+          } @else if (!search.active() && loadStatus() === 'success' && variants().length === 0) {
             <tr><td class="empty-state" colspan="8">No product variants found.</td></tr>
           } @else {
-            @for (variant of variants(); track variant.id) {
+            @for (variant of shownVariants(); track variant.id) {
               <tr>
                 <!-- CHANGED: the variant's own image (signed S3 URL / legacy path), or a placeholder. -->
                 <td>
@@ -43,6 +62,17 @@
         </tbody>
       </table>
     </div>
+    <!-- CHANGED: the search's variants are paged here (the listing's by the API). -->
+    @if (search.active()) {
+      <app-pagination
+        [page]="searchPage()"
+        [pageSize]="pageSize()"
+        [total]="search.results()?.length ?? 0"
+        itemLabel="variants"
+        ariaLabel="Product variant pages"
+        (pageChange)="changePage($event)"
+      />
+    } @else {
     <app-pagination
       [page]="page()"
       [pageSize]="pageSize()"
@@ -51,8 +81,9 @@
       [hasNext]="canGoNext()"
       itemLabel="variants"
       ariaLabel="Product variant pages"
-      (pageChange)="setPage($event)"
+      (pageChange)="changePage($event)"
     />
+    }
   </section>
 </main>
 

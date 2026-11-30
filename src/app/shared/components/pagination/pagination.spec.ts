@@ -76,6 +76,20 @@ describe('Pagination', () => {
     expect(emitted).toEqual([2]);
   });
 
+  // CHANGED (new): a summary from the screen (pages that do not all hold pageSize items).
+  it('shows the summary the screen gives instead of the computed range', async () => {
+    fixture.componentRef.setInput('page', 2);
+    fixture.componentRef.setInput('pageSize', 10);
+    fixture.componentRef.setInput('total', undefined);
+    fixture.componentRef.setInput('hasNext', true);
+    fixture.componentRef.setInput('summary', 'Showing 6–6 products');
+    await fixture.whenStable();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.pagination__summary')?.textContent?.trim()).toBe('Showing 6–6 products');
+    expect(root.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.disabled).toBe(false);
+  });
+
   it('keeps Previous available when the reported page count is behind the current page', async () => {
     fixture.componentRef.setInput('page', 2);
     fixture.componentRef.setInput('pageSize', 5);

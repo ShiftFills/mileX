@@ -11,8 +11,9 @@
     <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2 gap-lg-3 py-2">
       <label class="admin-list-search">
         <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <!-- CHANGED: the global search (all categories, by the search API). -->
         <app-input class="admin-list-search-control" inputId="category-search" name="categorySearch"
-          placeholder="Search by name, ID, parent or description…" size="compact" [value]="query()"
+          placeholder="Search categories…" size="compact" [value]="query()"
           (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search categories</span>
       </label>
@@ -108,9 +109,20 @@
         <p>Add a category to start organising your products.</p>
         <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Category</app-button>
       </div>
+    } @else if (search.loading()) {
+      <!-- CHANGED (new): the search's states (the table shows only its categories). -->
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Searching categories…
+      </div>
+    } @else if (search.failed()) {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ searchError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="search.retry()">Try again</button>
+      </div>
     } @else {
       <app-table class="admin-list-table category-table" ariaLabel="Categories" [columns]="tableColumns()"
-        [rows]="visibleRows()" emptyMessage="No categories match these filters." />
+        [rows]="visibleRows()"
+        [emptyMessage]="search.active() ? 'No categories found for “' + search.state().term + '”.' : 'No categories match these filters.'" />
       <app-pagination ariaLabel="Category pages" itemLabel="categories" [page]="currentPage()" [pageSize]="pageSize"
         [total]="filteredRows().length" (pageChange)="page.set($event)" />
     }

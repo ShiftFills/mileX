@@ -15,10 +15,11 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, catchError, finalize, of, switchMap, throwError } from 'rxjs';
+import { Observable, Subscription, catchError, finalize, map, of, switchMap, throwError } from 'rxjs';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { BRAND_LOGO_FOLDER, S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
+import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -32,6 +33,7 @@ import { Select } from '@shared/components/select/select';
 import { Table, TableCellContext, TableColumn } from '@shared/components/table/table';
 import { Textarea } from '@shared/components/textarea/textarea';
 import { eventValue } from '@shared/utils/form-events';
+import { applySearchFromUrl, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import { Brand, BrandFormValue, BrandManagementService, BrandStatus } from '../../services/brand-management.service';
 
 // CHANGED (new): Admin Brand Management.
@@ -97,11 +99,15 @@ function labelFor(options: readonly ProductLookupOption[], id: number | null): s
 }
 
 /**
- * Admin Brand Management: one page of brands at a time (brand_management/get, LIMIT / OFFSET), filtered by category
- * and subcategory on the server, with search and status refining the page on screen. Add / Edit share one form
- * (brand_management/insert, update) with the logo uploaded to S3 first; View shows a brand's details; Delete asks
- * first (brand_management/delete). The category and subcategory lists are the ones the product forms use
- * (ProductCatalogService: all_category/get, sub_category/get).
+ * Admin Brand Management: every brand of the category, subcategory and status filters (GET adminbrand, filtered by the
+ * API), 10 to a page. Add / Edit share one form (brand_management/insert, update) with the logo uploaded to S3 first;
+ * View shows a brand's details; Delete asks first (brand_management/delete). The category and subcategory lists are
+ * the ones the product forms use (ProductCatalogService: all_category/get, sub_category/get).
+ *
+ * CHANGED: the listing is adminbrand, the whole filtered list paged here (it was one brand_management/get page at a
+ * time with LIMIT / OFFSET), and the status is an API filter (it refined the page on screen).
+ * CHANGED: the search is the global search (GET search?search=…): the table shows only its BRANDS, from the list (every
+ * brand of the filters), so every column and action stays.
  */
 @Component({
   selector: 'app-brand-management',
@@ -114,6 +120,8 @@ function labelFor(options: readonly ProductLookupOption[], id: number | null): s
 })
 export class BrandManagement {
   private readonly brandService = inject(BrandManagementService);
+  // CHANGED (new): the global search (GET search, its BRANDS).
+  private readonly searchService = inject(SearchService);
   private readonly catalog = inject(ProductCatalogService);
   private readonly s3Images = inject(S3ImageService);
   private readonly toast = inject(ToastService);
@@ -133,71 +141,61 @@ export class BrandManagement {
   /** Subcategory lists by category ID, shared by the filter, the form and the table's subcategory names. */
   private readonly subcategoryLookups = signal<ReadonlyMap<number, LookupState>>(new Map());
 
-  // ---- The list (one API page) ----
+  // ---- The list (every brand of the filters) ----
+  // CHANGED: the whole filtered list (adminbrand), paged here; it was one LIMIT / OFFSET page with its total_records.
   protected readonly brands = signal<readonly Brand[]>([]);
-  /** total_records of the filtered list; null when the API sends none (paging then follows full pages). */
-  protected readonly total = signal<number | null>(null);
   protected readonly loadStatus = signal<LoadStatus>('loading');
   protected readonly loadError = signal('');
   private loadRequest?: Subscription;
 
   protected readonly page = signal(1);
-  /** Server-side filters: the <select> values ('' for all). */
+  /** Filters the API applies: the <select> values ('' / 'all' for all). */
+  // CHANGED: the status is one of them (it refined the page on screen).
   protected readonly categoryFilter = signal('');
   protected readonly subCategoryFilter = signal('');
-  /** Refine the page on screen. */
-  protected readonly query = signal('');
   protected readonly statusFilter = signal<StatusFilter>('all');
+  protected readonly query = signal('');
 
   protected readonly filterSubcategories = computed(() => this.subcategoriesFor(selectedId(this.categoryFilter())));
-  protected readonly hasServerFilters = computed(() => this.categoryFilter() !== '' || this.subCategoryFilter() !== '');
-  protected readonly hasActiveFilters = computed(
-    () => this.hasServerFilters() || this.query().trim() !== '' || this.statusFilter() !== 'all',
+  // CHANGED: also the status.
+  protected readonly hasServerFilters = computed(
+    () => this.categoryFilter() !== '' || this.subCategoryFilter() !== '' || this.statusFilter() !== 'all',
   );
-  /**
-   * The filtered list's size: total_records, else known once a page comes back short (offset + its rows). Undefined
-   * while a full page without total_records may be followed by another.
-   */
-  protected readonly pageTotal = computed(() => {
-    const total = this.total();
-    if (total !== null) return total;
-    const count = this.brands().length;
-    return count < PAGE_SIZE ? (this.page() - 1) * PAGE_SIZE + count : undefined;
-  });
-  protected readonly hasNextPage = computed(() => (this.pageTotal() === undefined ? true : undefined));
+  protected readonly hasActiveFilters = computed(() => this.hasServerFilters() || this.query().trim() !== '');
 
-  protected readonly rows = computed<readonly BrandRow[]>(() => {
-    const categories = this.categoryLookup().options;
-    return this.brands().map((brand) => {
-      const subcategories = this.subcategoriesFor(brand.categoryId);
-      return {
-        id: brand.id,
-        brand,
-        name: brand.name,
-        description: brand.description || '—',
-        categoryLabel:
-          brand.categoryName ??
-          labelFor(categories, brand.categoryId) ??
-          (brand.categoryId === null ? '—' : `Category #${brand.categoryId}`),
-        subCategoryLabel:
-          brand.subCategoryName ??
-          labelFor(subcategories.options, brand.subCategoryId) ??
-          (brand.subCategoryId === null ? '—' : subcategories.status === 'loading' ? '…' : `Subcategory #${brand.subCategoryId}`),
-        status: brand.status,
-        statusLabel: statusLabel(brand.status),
-      };
-    });
+  /**
+   * The search text's brands: the BRAND_IDs of the global search's BRANDS (debounced, the latest text only). The list
+   * holds every brand of the filters, so the matches are shown from it with all their columns and actions.
+   */
+  // CHANGED (new): replaces the search of the page on screen in the browser.
+  // CHANGED: matched against the list (each match used to be read again with brand_management/get).
+  protected readonly search = screenSearch(this.query, (term) =>
+    this.searchService.search(term).pipe(map((results) => new Set(moduleRecordIds(results, 'BRANDS')))),
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Brands could not be searched.') : '';
   });
+
+  // CHANGED: the rows of the list, in its order.
+  protected readonly rows = computed<readonly BrandRow[]>(() => this.brands().map((brand) => this.toRow(brand)));
+  /** The rows shown: the search's brands while a search is shown (none until it answered), else every brand. */
+  // CHANGED: the status is filtered by the API; no search in the browser.
+  protected readonly filteredRows = computed(() => {
+    if (!this.search.active()) return this.rows();
+    const matches = this.search.results();
+    return matches ? this.rows().filter((row) => matches.has(row.id)) : [];
+  });
+  /** The page on screen, kept within the pages there are (e.g. after the last brand of a page was deleted). */
+  // CHANGED (new)
+  protected readonly currentPage = computed(() =>
+    Math.min(this.page(), Math.max(1, Math.ceil(this.filteredRows().length / PAGE_SIZE))),
+  );
+  // CHANGED: a page of the rows shown.
   protected readonly visibleRows = computed(() => {
-    const query = this.query().trim().replace(/\s+/g, ' ').toLowerCase();
-    const status = this.statusFilter();
-    return this.rows().filter((row) => {
-      if (status !== 'all' && row.status !== status) return false;
-      if (!query) return true;
-      return `${row.name} ${row.brand.description} ${row.id} ${row.categoryLabel} ${row.subCategoryLabel}`
-        .toLowerCase()
-        .includes(query);
-    });
+    const start = (this.currentPage() - 1) * PAGE_SIZE;
+    return this.filteredRows().slice(start, start + PAGE_SIZE);
   });
 
   private readonly logoCell = viewChild<TemplateRef<TableCellContext<BrandRow>>>('logoCell');
@@ -300,6 +298,8 @@ export class BrandManagement {
   });
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategories();
     this.loadBrands();
     // The S3 logo URLs of the brands on screen (one request per distinct key; cached URLs make none).
@@ -332,9 +332,9 @@ export class BrandManagement {
     this.loadBrands();
   }
 
+  // CHANGED: a page of the list on screen (no request).
   protected setPage(page: number): void {
     this.page.set(page);
-    this.loadBrands();
   }
 
   protected setCategoryFilter(event: Event): void {
@@ -354,12 +354,23 @@ export class BrandManagement {
   }
 
   protected setQuery(event: Event): void {
-    this.query.set(eventValue(event) ?? '');
+    this.applyQuery(eventValue(event) ?? '');
   }
 
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(text: string): void {
+    this.query.set(text);
+    this.page.set(1);
+  }
+
+  // CHANGED: the status is an API filter (STATUS), so the list is read again from page 1.
   protected setStatusFilter(event: Event): void {
     const value = eventValue(event);
-    this.statusFilter.set(value === 'ACTIVE' || value === 'INACTIVE' ? value : 'all');
+    const status: StatusFilter = value === 'ACTIVE' || value === 'INACTIVE' ? value : 'all';
+    if (status === this.statusFilter()) return;
+    this.statusFilter.set(status);
+    this.page.set(1);
+    this.loadBrands();
   }
 
   protected clearFilters(): void {
@@ -368,10 +379,8 @@ export class BrandManagement {
     this.subCategoryFilter.set('');
     this.query.set('');
     this.statusFilter.set('all');
-    if (reload) {
-      this.page.set(1);
-      this.loadBrands();
-    }
+    this.page.set(1);
+    if (reload) this.loadBrands();
   }
 
   // ---- View ----
@@ -513,6 +522,7 @@ export class BrandManagement {
           // A new brand is looked for from the first page; an edited one stays on its page.
           if (mode === 'add') this.page.set(1);
           this.loadBrands({ quiet: true });
+          this.refreshSearch();
         },
         error: (error: unknown) => {
           const message = this.brandService.getErrorMessage(
@@ -561,6 +571,7 @@ export class BrandManagement {
           this.deleting.set(false);
           this.closeDelete();
           this.loadBrands({ quiet: true });
+          this.refreshSearch();
         },
         error: (error: unknown) => {
           // E.g. the backend refuses a brand that products still use.
@@ -573,40 +584,71 @@ export class BrandManagement {
 
   // ---- Helpers ----
 
+  /** A brand as a table row, with its category and subcategory named. */
+  // CHANGED (new): moved out of `rows`, so the search's brands get the same rows.
+  private toRow(brand: Brand): BrandRow {
+    const categories = this.categoryLookup().options;
+    const subcategories = this.subcategoriesFor(brand.categoryId);
+    return {
+      id: brand.id,
+      brand,
+      name: brand.name,
+      description: brand.description || '—',
+      categoryLabel:
+        brand.categoryName ??
+        labelFor(categories, brand.categoryId) ??
+        (brand.categoryId === null ? '—' : `Category #${brand.categoryId}`),
+      subCategoryLabel:
+        brand.subCategoryName ??
+        labelFor(subcategories.options, brand.subCategoryId) ??
+        (brand.subCategoryId === null ? '—' : subcategories.status === 'loading' ? '…' : `Subcategory #${brand.subCategoryId}`),
+      status: brand.status,
+      statusLabel: statusLabel(brand.status),
+    };
+  }
+
+  /** Subcategory names the API did not send come from each category's subcategory list. */
+  // CHANGED (new): moved out of loadBrands (unchanged), also for the search's brands.
+  private loadSubcategoryNames(brands: readonly Brand[]): void {
+    const categoryIds = new Set(
+      brands.flatMap((brand) => (brand.subCategoryName === null && brand.categoryId !== null ? [brand.categoryId] : [])),
+    );
+    for (const categoryId of categoryIds) this.loadSubcategories(categoryId);
+  }
+
+  /** A brand was added, changed or deleted: a search on screen is sent again (its kept answer is out of date). */
+  // CHANGED (new)
+  private refreshSearch(): void {
+    this.searchService.clearCache();
+    this.search.retry();
+  }
+
   /**
-   * Reads the current page with the server-side filters. `quiet` (after a change) keeps the table on screen while
-   * it loads. A page left empty (e.g. its last brand was deleted) steps back to the one before.
+   * Reads every brand of the filters (GET adminbrand?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&STATUS=…, -1 for a
+   * filter left at "all"), one request; the in-flight one is dropped when another starts. `quiet` (after a change) keeps
+   * the table on screen while it loads.
    */
+  // CHANGED: the whole filtered list from adminbrand, with the status (it read one brand_management/get page; a page
+  // left empty stepped back). The page on screen stays within the list (currentPage).
   private loadBrands({ quiet = false } = {}): void {
     this.loadRequest?.unsubscribe();
     if (!quiet) {
       this.loadStatus.set('loading');
       this.loadError.set('');
     }
-    const page = this.page();
+    const status = this.statusFilter();
     this.loadRequest = this.brandService
-      .loadPage({
+      .loadAll({
         categoryId: selectedId(this.categoryFilter()),
         subCategoryId: selectedId(this.subCategoryFilter()),
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
+        status: status === 'all' ? null : status,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ brands, total }) => {
-          if (!brands.length && page > 1) {
-            this.page.set(page - 1);
-            this.loadBrands({ quiet });
-            return;
-          }
+        next: (brands) => {
           this.brands.set(brands);
-          this.total.set(total);
           this.loadStatus.set('success');
-          // Subcategory names the API did not send come from each category's subcategory list.
-          const categoryIds = new Set(
-            brands.flatMap((brand) => (brand.subCategoryName === null && brand.categoryId !== null ? [brand.categoryId] : [])),
-          );
-          for (const categoryId of categoryIds) this.loadSubcategories(categoryId);
+          this.loadSubcategoryNames(brands);
         },
         error: (error: unknown) => {
           const message = this.brandService.getErrorMessage(error, 'Brands could not be loaded.');

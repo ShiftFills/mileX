@@ -1,22 +1,78 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, RouterOutlet } from '@angular/router';
+import { Subject, map, tap } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
+import { ProductImageDisplayService } from '@core/services/product-image-display.service';
+import {
+  MIN_SEARCH_LENGTH, SearchModule, SearchRecord, SearchResults, SearchService, moduleRecords,
+} from '@core/services/search.service';
+import {
+  SearchBox, SearchSuggestion, SearchSuggestionGroup, SearchSuggestions,
+} from '@shared/components/search-box/search-box';
 import { ClickOutside } from '@shared/directives/click-outside';
+import { IDLE_SEARCH, SEARCH_QUERY_PARAM, SearchState, searchState } from '@shared/utils/search-state';
 import { Sidebar, SidebarLink } from '../components/sidebar/sidebar';
+
+// ---- CHANGED (new): the header's global search ----
+
+/** A module the header search lists: its dropdown heading and the screen its records open (with `?q=`). */
+interface HeaderSearchTarget {
+  module: SearchModule;
+  label: string;
+  path: string;
+}
+
+/**
+ * The modules each role can open, in dropdown order. A Seller only has the screens roleMatchGuard lets them open
+ * (products, variants, orders, returns, sellers). CUSTOMERS, REFUNDS and SHIPMENTS have no screen in this area, so
+ * they are not listed. Any other session (e.g. a customer on Checkout, which uses this layout) searches products in the store.
+ */
+const ADMIN_TARGETS: readonly HeaderSearchTarget[] = [
+  { module: 'PRODUCTS', label: 'Products', path: '/admin/products/all' },
+  { module: 'VARIANTS', label: 'Product variants', path: '/admin/products/variants' },
+  { module: 'ORDERS', label: 'Orders', path: '/admin/orders' },
+  { module: 'RETURNS', label: 'Return requests', path: '/admin/returns' },
+  { module: 'CATEGORIES', label: 'Categories', path: '/admin/categories' },
+  { module: 'BRANDS', label: 'Brands', path: '/admin/brands' },
+  { module: 'SELLERS', label: 'Sellers', path: '/admin/sellers' },
+];
+// CHANGED: SELLERS too (Sellers may open Seller Verification).
+const SELLER_MODULES: readonly SearchModule[] = ['PRODUCTS', 'VARIANTS', 'ORDERS', 'RETURNS', 'SELLERS'];
+const STORE_TARGETS: readonly HeaderSearchTarget[] = [
+  { module: 'PRODUCTS', label: 'Products', path: APP_ROUTES.products },
+];
+
+/** One dropdown record and the screen it opens. */
+interface HeaderSearchResult {
+  target: HeaderSearchTarget;
+  record: SearchRecord;
+}
+
+function resultKey({ record }: HeaderSearchResult): string {
+  return `${record.module}:${record.id}`;
+}
 
 @Component({
   selector: 'app-admin-layout',
   // CHANGED: ClickOutside closes the toolbar account menu (same pattern as the storefront header).
-  imports: [ClickOutside, RouterLink, RouterOutlet, Sidebar],
+  // CHANGED: SearchBox, the header's global search.
+  imports: [ClickOutside, RouterLink, RouterOutlet, SearchBox, Sidebar],
   templateUrl: './admin-layout.html',
   styleUrl: './admin-layout.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // CHANGED (new): product and variant thumbnails in the search dropdown (signed S3 URLs).
+  providers: [ProductImageDisplayService],
 })
 export class AdminLayout {
   // CHANGED (new): AuthService is injected so the sidebar menu can depend on the user's role.
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  // CHANGED (new)
+  private readonly searchService = inject(SearchService);
+  private readonly productImages = inject(ProductImageDisplayService);
+  private readonly destroyRef = inject(DestroyRef);
 
   // CHANGED (new): toolbar account details come from the signed-in user (was hard-coded "Sujan Saha / Admin").
   protected readonly isAuthenticated = this.auth.isAuthenticated;
@@ -70,34 +126,142 @@ export class AdminLayout {
     icon: 'returns',
   };
 
+  // CHANGED (new): shared by the Admin and Seller menus.
+  private readonly sellerVerificationLink: SidebarLink = {
+    label: 'Seller Verification',
+    path: '/admin/sellers',
+    icon: 'sellers',
+  };
+
   private readonly adminLinks: SidebarLink[] = [
     { label: 'Dashboard', path: '/admin/dashboard', icon: 'dashboard' },
     this.productLinks,
     // CHANGED (new): Admin only (not in the Seller menu).
     { label: 'Categories', path: '/admin/categories', icon: 'categories' },
     // CHANGED (new): Admin only (not in the Seller menu).
+    { label: 'Subcategories', path: '/admin/subcategories', icon: 'categories' },
+    // CHANGED (new): Admin only (not in the Seller menu).
     { label: 'Brands', path: '/admin/brands', icon: 'brands' },
     // { label: 'Shopping Cart', path: '/cart', icon: 'cart' },/
     this.orderManagementLink,
     this.returnRequestLink,
-    { label: 'Seller Verification', path: '/admin/sellers', icon: 'sellers' },
+    this.sellerVerificationLink,
     // CHANGED: My Orders is removed: it is a customer screen (/orders, customer login only). Admins manage
     // orders in Order Management.
   ];
 
-  // CHANGED: Sellers may use product management, order management and return requests in this area
-  // (see roleMatchGuard), so only those menus are shown to them, in the same order as the Admin menu;
+  // CHANGED: Sellers may use product management, order management, return requests and seller verification in
+  // this area (see roleMatchGuard), so only those menus are shown to them, in the same order as the Admin menu;
   // every other entry would just bounce them back out. Admins keep the full menu. Admin menu items are unchanged.
   private readonly sellerLinks: SidebarLink[] = [
     this.productLinks,
     this.orderManagementLink,
     this.returnRequestLink,
+    this.sellerVerificationLink,
   ];
 
   protected readonly links: SidebarLink[] =
     this.auth.user()?.userType?.trim().toUpperCase() === 'SELLER'
       ? this.sellerLinks
       : this.adminLinks;
+
+  // ---- CHANGED (new): the header's global search (GET search) ----
+
+  /** The modules this session can open, in dropdown order. */
+  private readonly searchTargets = computed<readonly HeaderSearchTarget[]>(() => {
+    const role = this.auth.userType()?.trim().toUpperCase();
+    if (role === 'ADMIN') return ADMIN_TARGETS;
+    if (role === 'SELLER') return ADMIN_TARGETS.filter((target) => SELLER_MODULES.includes(target.module));
+    return STORE_TARGETS;
+  });
+  protected readonly searchPlaceholder = computed(() => {
+    const role = this.auth.userType()?.trim().toUpperCase();
+    if (role === 'ADMIN') return 'Search products, orders, returns, sellers...';
+    if (role === 'SELLER') return 'Search products, variants, orders, returns, sellers...';
+    return 'Search products...';
+  });
+  protected readonly searchTerm = signal('');
+  private readonly searchRetries = new Subject<void>();
+  private readonly headerSearch = signal<SearchState<readonly HeaderSearchResult[]>>(IDLE_SEARCH);
+  private readonly searchResults = computed(() => {
+    const state = this.headerSearch();
+    return state.status === 'success' ? state.results : [];
+  });
+  /** The dropdown: a section per module with records, each record opening its screen. */
+  protected readonly searchSuggestions = computed<SearchSuggestions>(() => {
+    const state = this.headerSearch();
+    const groups = this.searchTargets().flatMap((target): SearchSuggestionGroup[] => {
+      const items = this.searchResults()
+        .filter((result) => result.target === target)
+        .map((result) => this.suggestion(result));
+      return items.length ? [{ id: target.module, label: target.label, items }] : [];
+    });
+    return {
+      term: state.term,
+      status: state.status,
+      groups,
+      hasMore: false,
+      ...(state.status === 'error' ? { error: 'Search is not available right now.' } : {}),
+    };
+  });
+
+  constructor() {
+    // The shared search stream (debounce, distinct text, switchMap cancelling the older request, per-request errors);
+    // text shorter than MIN_SEARCH_LENGTH sends no request. Ends with the layout (takeUntilDestroyed).
+    toObservable(this.searchTerm)
+      .pipe(
+        map((term) => (term.trim().length >= MIN_SEARCH_LENGTH ? term : '')),
+        searchState((term) => this.searchService.search(term).pipe(
+          map((results) => this.headerResults(results)),
+          tap((results) => this.productImages.show(results.map(({ record }) => record))),
+        ), { refresh: this.searchRetries }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((state) => this.headerSearch.set(state));
+  }
+
+  /** A record chosen in the dropdown: its screen, searching its title (that screen shows the matching records). */
+  protected openSearchResult(suggestion: SearchSuggestion): void {
+    const result = this.searchResults().find((candidate) => resultKey(candidate) === suggestion.id);
+    if (result) this.openTarget(result.target, result.record.title);
+  }
+
+  /** Enter: the first module with results (else the first this session can open), searching the typed text. */
+  protected submitSearch(text: string): void {
+    const term = text.trim();
+    if (!term) return;
+    const target = this.searchResults()[0]?.target ?? this.searchTargets()[0];
+    if (target) this.openTarget(target, term);
+  }
+
+  protected retrySearch(): void {
+    if (this.headerSearch().status === 'error') this.searchRetries.next();
+  }
+
+  private openTarget(target: HeaderSearchTarget, text: string): void {
+    this.searchTerm.set('');
+    void this.router.navigate([target.path], { queryParams: { [SEARCH_QUERY_PARAM]: text } });
+  }
+
+  /** The records of the modules this session can open, in dropdown order. */
+  private headerResults(results: SearchResults): HeaderSearchResult[] {
+    return this.searchTargets().flatMap((target) =>
+      moduleRecords(results, target.module).map((record) => ({ target, record })),
+    );
+  }
+
+  private suggestion(result: HeaderSearchResult): SearchSuggestion {
+    const { record } = result;
+    const detail = [record.brandName, record.categoryName].filter(Boolean).join(' · ');
+    const showsImage = record.module === 'PRODUCTS' || record.module === 'VARIANTS';
+    return {
+      id: resultKey(result),
+      label: record.title,
+      ...(detail ? { detail } : {}),
+      ...(record.sku ? { caption: `SKU: ${record.sku}` } : {}),
+      imageSrc: showsImage ? this.productImages.src(record) : null,
+    };
+  }
 
   protected toggleAccountMenu(): void {
     this.accountMenuOpen.update((isOpen) => !isOpen);

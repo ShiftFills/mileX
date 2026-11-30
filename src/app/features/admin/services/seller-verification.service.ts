@@ -1,11 +1,13 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map, throwError } from 'rxjs';
+import { Observable, defer, map, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 import type { StatusOption } from '@shared/models/api.model';
+// CHANGED (new): the file handling shared with the Order Management and Return Request exports.
+import { ExportFileOptions, ExportedFile, downloadExport, exportErrorMessage } from '@shared/utils/file-export';
 
 export type { StatusOption } from '@shared/models/api.model';
 
@@ -572,6 +574,28 @@ function mapDateFilters(response: unknown): DateFilterOption[] {
   return options;
 }
 
+/**
+ * The Export button's filters (seller_verification/export), the ones the listing shows: BUSINESS_TYPE_ID and SELLER_ID
+ * (-1: all), DOCUMENT_VERIFICATION_STATUS (e.g. PENDING) and DAYS.
+ */
+// CHANGED (new)
+export interface SellerExportQuery {
+  BUSINESS_TYPE_ID: number;
+  SELLER_ID: number;
+  DOCUMENT_VERIFICATION_STATUS: string;
+  DAYS: number;
+}
+
+// CHANGED (new): the export's messages and default file name (see downloadExport).
+const SELLER_EXPORT_DEFAULT_ERROR = 'Sellers could not be exported.';
+const SELLER_EXPORT_OPTIONS: ExportFileOptions = {
+  api: 'seller export',
+  defaultError: SELLER_EXPORT_DEFAULT_ERROR,
+  emptyError: 'The seller export API returned an empty file.',
+  noFileError: 'The seller export API returned no file to download.',
+  fileNamePrefix: 'sellers-export',
+};
+
 function requestErrorMessage(error: unknown, subject: string): string {
   if (error instanceof HttpErrorResponse) {
     const body = error.error;
@@ -769,5 +793,44 @@ export class SellerVerificationService {
         : `${entity} ${action} failed. Check your connection and try again.`;
     }
     return error instanceof Error ? error.message : `${entity} ${action} failed. Please try again.`;
+  }
+
+  /**
+   * The Export button: GET seller_verification/export
+   * `?BUSINESS_TYPE_ID=…&SELLER_ID=…&DOCUMENT_VERIFICATION_STATUS=…&DAYS=…` with the listing's filters (-1: every
+   * business type / seller). Emits the file to save (its format from the file, its name from Content-Disposition, else
+   * sellers-export-<yyyy-MM-dd>). Invalid filters fail without a request.
+   */
+  // CHANGED (new): replaces the CSV the screen built from the sellers on screen.
+  exportSellers(query: SellerExportQuery, exportedOn = new Date()): Observable<ExportedFile> {
+    return downloadExport(
+      defer(() => {
+        if (!Number.isSafeInteger(query.BUSINESS_TYPE_ID) || (query.BUSINESS_TYPE_ID !== -1 && query.BUSINESS_TYPE_ID <= 0)) {
+          throw new RangeError('BUSINESS_TYPE_ID must be -1 or a positive safe integer.');
+        }
+        if (!Number.isSafeInteger(query.SELLER_ID) || (query.SELLER_ID !== -1 && query.SELLER_ID <= 0)) {
+          throw new RangeError('SELLER_ID must be -1 or a positive safe integer.');
+        }
+        const status = query.DOCUMENT_VERIFICATION_STATUS.trim().toUpperCase();
+        if (!status) throw new RangeError('A document verification status is required.');
+        if (!Number.isSafeInteger(query.DAYS) || query.DAYS < 1) {
+          throw new RangeError('The date filter must be a positive number of days.');
+        }
+        return this.api.getFile(API_ENDPOINTS.sellerVerification.export, {
+          BUSINESS_TYPE_ID: query.BUSINESS_TYPE_ID,
+          SELLER_ID: query.SELLER_ID,
+          DOCUMENT_VERIFICATION_STATUS: status,
+          DAYS: query.DAYS,
+        });
+      }),
+      SELLER_EXPORT_OPTIONS,
+      exportedOn,
+    );
+  }
+
+  /** A readable message for a failed export (the API's message when it sends one). */
+  // CHANGED (new)
+  getExportErrorMessage(error: unknown): string {
+    return exportErrorMessage(error, SELLER_EXPORT_DEFAULT_ERROR);
   }
 }

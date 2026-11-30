@@ -1,16 +1,16 @@
 {
   "/api/s3/**": {
-    "target": "http://10.148.24.41:81",
+    "target": "http://13.204.86.56:81",
     "secure": false,
     "changeOrigin": true
   },
   "/api/**": {
-    "target": "http://10.148.24.41:81",
+    "target": "http://13.204.86.56:81",
     "secure": false,
     "changeOrigin": true
   },
   "/uploads/**": {
-    "target": "http://10.148.24.41:81",
+    "target": "http://13.204.86.56:81",
     "secure": false,
     "changeOrigin": true
   }

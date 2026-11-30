@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { AuthService } from '@core/services/auth.service';
+import { SearchResults, SearchService } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { StatusOption } from '@shared/models/api.model';
 import { SellerVerificationService } from '@features/admin/services/seller-verification.service';
@@ -83,6 +84,15 @@ describe('OrderManagement', () => {
   // CHANGED (new): the screen picks the Admin or Seller request from the logged-in role (Admin by default).
   let userType: string;
   let sellerOnboarding: { getCurrentSellerId: ReturnType<typeof vi.fn> };
+  // CHANGED (new): the Admin search is the global search (GET search, its ORDERS).
+  let search: ReturnType<typeof vi.fn>;
+  const ordersFound = (records: { id: number; title: string }[]): SearchResults => ({
+    modules: [
+      { module: 'ORDERS', records: records.map(({ id, title }) => ({ module: 'ORDERS', id, title, price: null })) },
+      // Another module's record with an ID that is also an order's: never shown here.
+      { module: 'PRODUCTS', records: [{ module: 'PRODUCTS', id: 5, title: 'Wireless Mouse', price: 2000 }] },
+    ],
+  });
 
   async function render(): Promise<void> {
     fixture = TestBed.createComponent(OrderManagement);
@@ -130,6 +140,7 @@ describe('OrderManagement', () => {
       ),
     };
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
+    search = vi.fn(() => of(ordersFound([{ id: 1, title: 'ORD-1' }])));
     await TestBed.configureTestingModule({
       imports: [OrderManagement],
       providers: [
@@ -138,6 +149,7 @@ describe('OrderManagement', () => {
         { provide: ToastService, useValue: toast },
         { provide: AuthService, useValue: { user: () => ({ userType }) } },
         { provide: SellerOnboardingService, useValue: sellerOnboarding },
+        { provide: SearchService, useValue: { search } },
       ],
     }).compileComponents();
     await render();
@@ -198,15 +210,80 @@ describe('OrderManagement', () => {
     expect(orderService.getManagementCounts).toHaveBeenCalledWith(7);
   });
 
-  it('filters API rows by search text', async () => {
-    const input = root.querySelector('#admin-order-search') as HTMLInputElement;
-    input.value = 'Ravi';
-    input.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(root.querySelectorAll('tbody tr').length).toBe(1);
-    expect(root.querySelector('tbody')?.textContent).toContain('Ravi Kumar');
+  // CHANGED: the Admin search is the global search API's ORDERS (it searched the loaded rows in the browser).
+  describe('search (Admin)', () => {
+    async function typeSearch(value: string): Promise<void> {
+      const input = root.querySelector('#admin-order-search') as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await settle();
+    }
+    /** Waits past the typing debounce (300 ms). */
+    async function pause(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      await settle();
+    }
+    const orderNumbers = (): string[] =>
+      Array.from(root.querySelectorAll('tbody .order-no-link')).map((cell) => cell.textContent?.trim() ?? '');
+
+    it('shows only the orders of the API\'s ORDERS, by ORDER_ID or order number, with all their columns', async () => {
+      search.mockReturnValueOnce(of(ordersFound([{ id: 1, title: 'ORD-1' }, { id: 999, title: 'ord-4' }])));
+      await typeSearch('Ravi');
+      expect(search).not.toHaveBeenCalled();
+      await pause();
+
+      expect(search).toHaveBeenCalledOnce();
+      expect(search).toHaveBeenCalledWith('Ravi');
+      // ORD-1 by its ORDER_ID, ORD-4 by its order number; product 5 (PRODUCTS) is not order 5.
+      expect(orderNumbers()).toEqual(['ORD-1', 'ORD-4']);
+      expect(root.querySelector('tbody')?.textContent).toContain('Ravi Kumar');
+      expect(root.querySelector('.pagination__summary')?.textContent).toContain('2 orders');
+      // Each row keeps its Manage action.
+      expect(root.querySelector('tbody button[aria-label="Manage order ORD-4"]')).not.toBeNull();
+    });
+
+    it('shows "No orders found" when ORDERS is empty, never the whole list', async () => {
+      search.mockReturnValueOnce(of(ordersFound([])));
+      await typeSearch('zzz');
+      await pause();
+
+      expect(orderNumbers()).toEqual([]);
+      expect(root.querySelector('tbody')?.textContent).toContain('No orders found for “zzz”.');
+    });
+
+    it('sends one request for quick typing, and shows the whole list again (page 1) without one when cleared', async () => {
+      (root.querySelector('nav[aria-label="Order pages"] button[aria-label="Next page"]') as HTMLButtonElement).click();
+      await settle();
+      await typeSearch('R');
+      await typeSearch('Ra');
+      await typeSearch('Rav');
+      await pause();
+      expect(search).toHaveBeenCalledOnce();
+      expect(search).toHaveBeenCalledWith('Rav');
+
+      await typeSearch('');
+      await pause();
+      expect(search).toHaveBeenCalledOnce();
+      expect(root.querySelectorAll('tbody tr').length).toBe(6);
+      expect(orderNumbers()[0]).toBe('ORD-1');
+      // The listing is not read again: it holds every order already.
+      expect(orderService.getManagementOrders).toHaveBeenCalledOnce();
+    });
+
+    it('shows a failed search with Try again', async () => {
+      search.mockReturnValueOnce(throwError(() => new Error('Search is down')));
+      await typeSearch('Ravi');
+      await pause();
+      const alert = Array.from(root.querySelectorAll('[role="alert"]')).find((element) =>
+        element.textContent?.includes('Search is down'),
+      ) as HTMLElement;
+      expect(alert).toBeTruthy();
+
+      (alert.querySelector('button') as HTMLButtonElement).click();
+      await settle();
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(orderNumbers()).toEqual(['ORD-1']);
+    });
   });
 
   it('sends selected lookup IDs while retaining the other filter values', async () => {
@@ -720,6 +797,8 @@ describe('OrderManagement', () => {
       });
       // The API already searched, so its rows are not filtered again in the browser.
       expect(root.querySelectorAll('tbody tr').length).toBe(10);
+      // CHANGED (new): a Seller's search stays the listing API's SEARCH: the global search is not called.
+      expect(search).not.toHaveBeenCalled();
 
       // Clearing the search sends SEARCH= again.
       input.value = '';
@@ -731,21 +810,42 @@ describe('OrderManagement', () => {
       expect(orderService.getSellerManagementOrders).toHaveBeenLastCalledWith(firstRequest);
     });
 
-    // CHANGED (new): Sellers see an order's details, but cannot change its statuses.
-    it('shows an order\'s details read-only, without the status update form', async () => {
-      const view = root.querySelector('tbody tr .order-action') as HTMLButtonElement;
-      expect(view.getAttribute('aria-label')).toBe('View order ORD-1');
-      view.click();
+    // CHANGED: Sellers update their orders' statuses like Admins (they could only view an order's details).
+    it('lets the seller manage an order: PUT place_order/update with its statuses, then reads the page again', async () => {
+      const manage = root.querySelector('tbody tr .order-action') as HTMLButtonElement;
+      expect(manage.getAttribute('aria-label')).toBe('Manage order ORD-1');
+      expect(manage.textContent?.trim()).toBe('Manage');
+      manage.click();
       await settle();
 
-      const dialog = root.querySelector('.order-dialog');
-      expect(dialog?.querySelector('h2')?.textContent).toContain('Order ORD-1');
-      expect(dialog?.textContent).toContain('Seller product 1');
-      expect(dialog?.querySelector('form')).toBeNull();
-      expect(dialog?.querySelector('select')).toBeNull();
+      const dialog = (): HTMLElement | null => root.querySelector('.order-dialog');
+      expect(dialog()?.querySelector('h2')?.textContent).toContain('Order ORD-1');
+      expect(dialog()?.textContent).toContain('Seller product 1');
       // No sortable headers: the API pages the seller's orders.
       expect(root.querySelector('th button.order-sort')).toBeNull();
-      expect(orderService.updateOrderStatus).not.toHaveBeenCalled();
+
+      const shipping = root.querySelector('#update-shipping-status') as HTMLSelectElement;
+      expect(shipping.disabled).toBe(false);
+      shipping.value = '2';
+      shipping.dispatchEvent(new Event('change'));
+      await settle();
+      const listCalls = orderService.getSellerManagementOrders.mock.calls.length;
+      const update = Array.from(dialog()!.querySelectorAll<HTMLButtonElement>('.order-dialog__actions button'))
+        .find((button) => button.textContent?.includes('Update Order'))!;
+      expect(update.disabled).toBe(false);
+      update.click();
+      await settle();
+
+      // ORD-1: order status 1, payment status 1 and the chosen shipping status 2.
+      expect(orderService.updateOrderStatus).toHaveBeenCalledExactlyOnceWith({
+        ORDER_ID: 1, ORDER_STATUS: 1, PAYMENT_STATUS: 1, SHIPPING_STATUS: 2,
+      });
+      expect(toast.showSuccess).toHaveBeenCalledWith('Order updated successfully');
+      expect(dialog()).toBeNull();
+      // The seller's page is read again (with SELLER_ID); the Admin counts are not.
+      expect(orderService.getSellerManagementOrders).toHaveBeenCalledTimes(listCalls + 1);
+      expect(orderService.getSellerManagementOrders).toHaveBeenLastCalledWith(firstRequest);
+      expect(orderService.getManagementCounts).not.toHaveBeenCalled();
     });
 
     it('shows the error with retry when the seller account cannot be resolved', async () => {

@@ -169,6 +169,86 @@ describe('ProductVariants edit action', () => {
 
   afterEach(() => http.verify());
 
+  // CHANGED (new): the search (the global search API's VARIANTS).
+  describe('search', () => {
+    const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
+    const names = (): string[] =>
+      Array.from(root().querySelectorAll('tbody tr td:nth-child(2)'), (cell) => cell.textContent?.trim() ?? '');
+    async function type(text: string): Promise<void> {
+      const input = root().querySelector('#variant-search') as HTMLInputElement;
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      fixture.detectChanges();
+    }
+    /** The search API's answer: these VARIANTS (and a PRODUCTS record, which this screen must not show). */
+    const searchAnswer = (variants: { id: number; title: string; productId?: number }[]) => ({
+      status: 'SUCCESS',
+      data: {
+        PRODUCTS: [{ MODULE: 'PRODUCTS', RECORD_ID: 21, TITLE: 'Lenovo 110' }],
+        VARIANTS: variants.map(({ id, title, productId }) => ({
+          MODULE: 'VARIANTS', RECORD_ID: id, TITLE: title, ...(productId ? { PRODUCT_ID: productId } : {}),
+        })),
+      },
+    });
+
+    it('shows only the variants it found, read with their product\'s variants, with every column and action', async () => {
+      await type('black');
+      http.expectOne((req) => req.url.endsWith('/search') && req.params.get('search') === 'black').flush(
+        searchAnswer([{ id: 21, title: 'Black - Regular', productId: 4 }, { id: 99, title: 'Gone', productId: 4 }]),
+      );
+      const productVariants = http.expectOne((req) =>
+        req.url.endsWith('/product_variant/get') && req.params.get('PRODUCT_ID') === '4' &&
+        req.params.get('VARIANT_ID') === '-1',
+      );
+      productVariants.flush({
+        status: 'SUCCESS',
+        data: [
+          { VARIANT_ID: 21, VARIANT_NAME: 'Black - Regular', PRODUCT_ID: 4, STATUS: 'ACTIVE', STOCK_QUANTITY: 120, SELLING_PRICE: 2500, COLOUR_NAME: 'Black' },
+          { VARIANT_ID: 22, VARIANT_NAME: 'White - Regular', PRODUCT_ID: 4, STATUS: 'ACTIVE', STOCK_QUANTITY: 3, SELLING_PRICE: 2500 },
+        ],
+      });
+      fixture.detectChanges();
+
+      // Variant 22 is not a match; variant 99 is not among the product's variants any more.
+      expect(names()).toEqual(['Black - Regular']);
+      const row = root().querySelector('tbody tr') as HTMLElement;
+      expect(row.textContent).toContain('Black');
+      expect(row.textContent).toContain('120');
+      expect(row.querySelector('button[aria-label="Actions for Black - Regular"]')).not.toBeNull();
+      expect(root().querySelector('.pagination__summary')?.textContent).toContain('1 variants');
+    });
+
+    it('shows "No variants found" without reading variants when VARIANTS is empty, and the listing once cleared', async () => {
+      await type('zzz');
+      http.expectOne((req) => req.url.endsWith('/search')).flush(searchAnswer([]));
+      fixture.detectChanges();
+
+      http.expectNone((req) => req.url.endsWith('/product_variant/get'));
+      expect(root().querySelector('tbody')?.textContent).toContain('No variants found for “zzz”.');
+
+      await type('');
+      http.expectNone((req) => req.url.endsWith('/product_variant/get') || req.url.endsWith('/search'));
+      expect(names()).toEqual(['Black - Regular']);
+      expect(component.totalCount()).toBe(22);
+    });
+
+    it('shows a failed search with Try again', async () => {
+      await type('black');
+      http.expectOne((req) => req.url.endsWith('/search')).flush('', { status: 503, statusText: 'Unavailable' });
+      fixture.detectChanges();
+      const alert = root().querySelector('.variants-state--error');
+      expect(alert?.textContent).toContain('Variants could not be searched. (HTTP 503)');
+
+      (alert?.querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/search')).flush(searchAnswer([]));
+      fixture.detectChanges();
+      expect(root().querySelector('tbody')?.textContent).toContain('No variants found for “black”.');
+    });
+  });
+
   // CHANGED (new): variant images on S3.
   describe('variant images', () => {
     const page = () => component as unknown as {

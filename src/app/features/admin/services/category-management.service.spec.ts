@@ -1,4 +1,4 @@
-// CHANGED (new): Admin Category Management API (category_management/get, insert, update, delete).
+// CHANGED (new): Admin Category Management API (the listing from admincat; category_management/insert, update, delete).
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
@@ -7,14 +7,14 @@ import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { Category, CategoryFormValue, CategoryManagementService } from './category-management.service';
 
 const ADMIN_USER_ID = 3;
-const GET_URL = '/api/category_management/get';
-const getUrl = (limit: number, offset: number): string => `${GET_URL}?CATEGORY_ID=-1&LIMIT=${limit}&OFFSET=${offset}`;
+// CHANGED: the Admin listing (it was category_management/get with LIMIT and OFFSET).
+const LIST_URL = '/api/admincat?CATEGORY_ID=-1&STATUS=-1';
 
 function tokenWithClaims(claims: Record<string, unknown>): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
 }
 
-/** A category_management/get row (the fields of the documented request, plus CREATED_AT). */
+/** A listing row (the fields of the documented request, plus CREATED_AT). */
 function categoryRow(id: number, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     CATEGORY_ID: id, CATEGORY_NAME: `Category ${id}`, PARENT_CATEGORY_ID: null, CATEGORY_IMAGE: null,
@@ -50,16 +50,30 @@ describe('CategoryManagementService', () => {
     localStorage.clear();
   });
 
-  describe('loadPage', () => {
-    it('sends CATEGORY_ID=-1 with LIMIT and OFFSET and maps parents, subcategories, images and statuses', () => {
-      let page: { categories: Category[]; total: number | null } | undefined;
-      service.loadPage(10, 0).subscribe((result) => (page = result));
+  // CHANGED: the listing is GET admincat?CATEGORY_ID=-1&STATUS=-1, one request (it was category_management/get, read
+  // 100 at a time with LIMIT / OFFSET).
+  describe('loadAll', () => {
+    function load(body: object): { categories: Category[]; error: unknown } {
+      const result: { categories: Category[]; error: unknown } = { categories: [], error: null };
+      service.loadAll().subscribe({
+        next: (categories) => (result.categories = categories),
+        error: (error: unknown) => (result.error = error),
+      });
+      http.expectOne(LIST_URL).flush(body);
+      return result;
+    }
 
-      const request = http.expectOne(getUrl(10, 0));
+    it('sends CATEGORY_ID=-1 and STATUS=-1 once, with no LIMIT or OFFSET', () => {
+      service.loadAll().subscribe();
+      const request = http.expectOne(LIST_URL);
       expect(request.request.method).toBe('GET');
-      request.flush({
-        status: true,
-        total_records: 3,
+      expect(request.request.urlWithParams).toBe(LIST_URL);
+      request.flush({ status: true, data: [categoryRow(1)] });
+    });
+
+    it('maps parents, subcategories, images and statuses (Active and Inactive)', () => {
+      const { categories } = load({
+        status: 'SUCCESS',
         data: [
           categoryRow(7, { CATEGORY_NAME: 'Fashion', CATEGORY_IMAGE: 'categories/fashion.png' }),
           categoryRow(12, {
@@ -70,55 +84,51 @@ describe('CategoryManagementService', () => {
         ],
       });
 
-      expect(page?.total).toBe(3);
-      expect(page?.categories[0]).toEqual({
+      expect(categories[0]).toEqual({
         id: 7, name: 'Fashion', parentId: null, parentName: null, description: 'About 7',
         image: 'categories/fashion.png', imageKey: 'categories/fashion.png', status: 'Active',
         createdAt: '2026-11-11T02:03:22.000Z', updatedAt: null,
       });
-      expect(page?.categories[1]).toMatchObject({
+      expect(categories[1]).toMatchObject({
         id: 12, name: 'Bags', parentId: 7, parentName: 'Fashion', description: '', status: 'Inactive',
         imagePath: 'uploads/categories/bags.png',
       });
       // A category is never its own parent; without a STATUS it counts as active.
-      expect(page?.categories[2]).toMatchObject({ parentId: null, status: 'Active' });
+      expect(categories[2]).toMatchObject({ parentId: null, status: 'Active' });
     });
 
-    it('reports a failed response and a category without an ID or name', () => {
-      const errors: unknown[] = [];
-      for (const body of [
-        { status: false, message: 'Unauthorized access' },
-        { status: true, data: [{ CATEGORY_NAME: 'No ID' }] },
-      ]) {
-        service.loadPage(10, 0).subscribe({ error: (error: unknown) => errors.push(error) });
-        http.expectOne(getUrl(10, 0)).flush(body);
-      }
-      expect(errors).toEqual([
-        new Error('Unauthorized access'),
-        new Error('The category API returned a category without a valid ID or name.'),
+    it('also reads subcategories listed under their parent, and keeps a category listed twice once', () => {
+      const { categories } = load({
+        status: true,
+        data: [
+          {
+            ...categoryRow(7, { CATEGORY_NAME: 'Fashion' }),
+            SUB_CATEGORIES: [
+              { SUB_CATEGORY_ID: 12, SUB_CATEGORY_NAME: 'Bags', STATUS: 'Active' },
+              categoryRow(13, { CATEGORY_NAME: 'Shoes', PARENT_CATEGORY_ID: 7 }),
+            ],
+          },
+          categoryRow(12, { CATEGORY_NAME: 'Bags', PARENT_CATEGORY_ID: 7 }),
+        ],
+      });
+
+      expect(categories.map(({ id, name, parentId }) => [id, name, parentId])).toEqual([
+        [7, 'Fashion', null], [12, 'Bags', 7], [13, 'Shoes', 7],
       ]);
     });
-  });
 
-  describe('loadAll', () => {
-    it('reads every page, moving OFFSET by the rows returned, until total_records', () => {
-      let all: Category[] = [];
-      service.loadAll().subscribe((categories) => (all = categories));
-
-      // The API returns fewer rows than asked (a capped LIMIT): the next OFFSET follows the rows returned.
-      http.expectOne(getUrl(100, 0)).flush({
-        status: true, total_records: 3, data: [categoryRow(1), categoryRow(2)],
-      });
-      http.expectOne(getUrl(100, 2)).flush({ status: true, total_records: 3, data: [categoryRow(3)] });
-
-      expect(all.map((category) => category.id)).toEqual([1, 2, 3]);
-    });
-
-    it('stops on a page shorter than LIMIT when there is no total_records', () => {
-      let all: Category[] = [];
-      service.loadAll().subscribe((categories) => (all = categories));
-      http.expectOne(getUrl(100, 0)).flush({ status: true, data: [categoryRow(1)] });
-      expect(all).toHaveLength(1);
+    it('is an empty list for no data, and reports a failed answer or a category without an ID or name', () => {
+      expect(load({ status: true, data: [] }).categories).toEqual([]);
+      expect(load({ status: true, data: null }).categories).toEqual([]);
+      expect(load({ status: 'FAILED', message: 'Access token is required' }).error).toEqual(
+        new Error('Access token is required'),
+      );
+      expect(load({ status: true, data: [{ CATEGORY_NAME: 'No ID' }] }).error).toEqual(
+        new Error('The category API returned a category without a valid ID or name.'),
+      );
+      expect(load({ status: true, data: { CATEGORY_ID: 1 } }).error).toEqual(
+        new Error('The category API returned an invalid category list.'),
+      );
     });
   });
 

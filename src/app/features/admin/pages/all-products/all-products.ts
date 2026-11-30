@@ -1,10 +1,11 @@
 import {
-  ChangeDetectionStrategy, Component, DestroyRef, TemplateRef, WritableSignal, computed, inject, signal, viewChild,
+  ChangeDetectionStrategy, Component, DestroyRef, TemplateRef, WritableSignal, computed, inject, linkedSignal, signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import {
-  EMPTY, Observable, Subject, catchError, defer, distinctUntilChanged, map, shareReplay, switchMap, tap, throwError,
+  EMPTY, Observable, Subject, catchError, defer, distinctUntilChanged, map, of, shareReplay, switchMap, tap, throwError,
 } from 'rxjs';
 import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -25,7 +26,9 @@ import {
   ProductLookupOption,
 } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
+import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
+import { applySearchFromUrl, loadEach, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
   VARIANT_OPTIONS,
   variantImageSource,
@@ -169,6 +172,8 @@ function mapAdminProduct(product: Product): AdminProductRow {
 export class AllProducts {
   private readonly router = inject(Router);
   private readonly catalog = inject(ProductCatalogService);
+  // CHANGED (new): the global search (GET search, its PRODUCTS).
+  private readonly searchService = inject(SearchService);
   private readonly auth = inject(AuthService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
   private readonly variantService = inject(ProductVariantService);
@@ -287,16 +292,61 @@ export class AllProducts {
   protected readonly inactiveOnPage = computed(
     () => this.products().filter((product) => product.status === 'Inactive').length,
   );
-  // CHANGED: category, brand and status are filtered by the API; search still applies to the loaded page.
-  protected readonly filteredRows = computed(() => {
-    const query = this.query().trim().toLowerCase();
-    return this.products().filter(
-      (row) => !query || `${row.name} ${row.sku} ${row.category} ${row.brand}`.toLowerCase().includes(query),
-    );
+  /**
+   * The search text's products: the global search's PRODUCTS (debounced, the latest text only), each read as the
+   * listing reads it (products/get with its PRODUCT_ID and the category, brand and status filters; a Seller's with
+   * SELLER_ID), so a row has every column and action. A product outside the filters is left out. Searched again when a
+   * filter changes.
+   */
+  // CHANGED (new): replaces the search of the loaded page in the browser.
+  protected readonly search = screenSearch(
+    this.query,
+    (term) => {
+      const filters = this.listingFilters(this.category(), this.brand(), this.statusTab());
+      const filters$ = this.isSeller()
+        ? this.sellerOnboarding.getCurrentSellerId().pipe(map((sellerId) => ({ ...filters, sellerId })))
+        : of(filters);
+      return this.searchService.search(term).pipe(
+        switchMap((results) =>
+          filters$.pipe(
+            switchMap((scope) =>
+              loadEach(moduleRecordIds(results, 'PRODUCTS'), (id) => this.catalog.loadListingProduct(id, scope)),
+            ),
+          ),
+        ),
+        map((products) => products.map(mapAdminProduct)),
+        tap((rows) => this.productImages.show(rows)),
+      );
+    },
+    { refreshOn: computed(() => `${this.category()}:${this.brand()}:${this.statusTab()}`) },
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Products could not be searched.') : '';
   });
+  /** The search's rows (an edit made here updates them until the next search). */
+  // CHANGED (new)
+  private readonly searchRows = linkedSignal<AdminProductRow[]>(() => this.search.results() ?? []);
+  /** The page of search results on screen (back to 1 for each new text). */
+  // CHANGED (new)
+  protected readonly searchPage = linkedSignal({ source: () => this.search.state().term, computation: () => 1 });
+  // CHANGED: the search's products while a search is shown, else the loaded page (no search in the browser).
+  protected readonly filteredRows = computed(() => (this.search.active() ? this.searchRows() : this.products()));
+  // CHANGED: a page of the search's products while a search is shown (the listing's page is one API page).
   protected readonly visibleRows = computed(() => {
-    return this.filteredRows();
+    const rows = this.filteredRows();
+    if (!this.search.active()) return rows;
+    const start = (this.searchPage() - 1) * this.pageSize();
+    return rows.slice(start, start + this.pageSize());
   });
+  // CHANGED (new): the footer's range while a search is shown.
+  protected readonly searchRangeStart = computed(() =>
+    this.filteredRows().length ? (this.searchPage() - 1) * this.pageSize() + 1 : 0,
+  );
+  protected readonly searchRangeEnd = computed(() =>
+    Math.min(this.searchPage() * this.pageSize(), this.filteredRows().length),
+  );
 
   protected statusTone(status: AdminProductRow['status']): 'success' | 'warning' | 'neutral' {
     if (status === 'Active') return 'success';
@@ -316,6 +366,8 @@ export class AllProducts {
   }
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategoryLookup();
     this.loadBrandLookup();
     toObservable(this.pageRequest)
@@ -447,15 +499,21 @@ export class AllProducts {
    */
   // CHANGED: both roles use loadListingPage with the selected filters; only a Seller adds SELLER_ID.
   private loadProductPage({ page, pageSize, category, brand, status }: ProductPageRequest): Observable<PaginatedResponse<Product>> {
-    const filters: ProductListingFilters = {
-      ...(category ? { categoryId: Number(category) } : {}),
-      ...(brand ? { brandId: Number(brand) } : {}),
-      ...(status !== 'All' ? { status: LISTING_STATUS[status] } : {}),
-    };
+    const filters = this.listingFilters(category, brand, status);
     if (!this.isSeller()) return this.catalog.loadListingPage(filters, page, pageSize);
     return this.sellerOnboarding.getCurrentSellerId().pipe(
       switchMap((sellerId) => this.catalog.loadListingPage({ ...filters, sellerId }, page, pageSize)),
     );
+  }
+
+  /** The category, brand and status selects as API filters ("All" / none chosen sends nothing). */
+  // CHANGED (new): moved out of loadProductPage (unchanged), shared with the search.
+  private listingFilters(category: string, brand: string, status: ProductStatusTab): ProductListingFilters {
+    return {
+      ...(category ? { categoryId: Number(category) } : {}),
+      ...(brand ? { brandId: Number(brand) } : {}),
+      ...(status !== 'All' ? { status: LISTING_STATUS[status] } : {}),
+    };
   }
 
   protected retryCategoryLookup(): void {
@@ -504,11 +562,14 @@ export class AllProducts {
 
   protected setQuery(event: Event): void {
     const input = event.target;
-    if (input instanceof HTMLInputElement) {
-      this.query.set(input.value);
-      this.paginationNotice.set(null);
-      this.page.set(1);
-    }
+    if (input instanceof HTMLInputElement) this.applyQuery(input.value);
+  }
+
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(text: string): void {
+    this.query.set(text);
+    this.paginationNotice.set(null);
+    this.page.set(1);
   }
 
   protected setCategory(event: Event): void {
@@ -708,7 +769,7 @@ export class AllProducts {
       return;
     }
 
-    this.products.update((rows) => rows.map((row) => row.id === selected.id ? {
+    const edited = (row: AdminProductRow): AdminProductRow => row.id === selected.id ? {
       ...row,
       name: form.name.trim(),
       sku: form.sku.trim(),
@@ -717,7 +778,10 @@ export class AllProducts {
       price: `₹${price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`,
       stock,
       status: form.status,
-    } : row));
+    } : row;
+    this.products.update((rows) => rows.map(edited));
+    // CHANGED (new): the row may be a search result.
+    this.searchRows.update((rows) => rows.map(edited));
     this.closeEdit();
   }
 

@@ -32,10 +32,19 @@ export interface RefundDetail {
   returnStatusName: string | null;
 }
 
-export interface ReturnRequestsQuery {
+/**
+ * The Admin Return Request filters (-1: every status / reason), shared by the listing and the export
+ * (`return_request/export?DAYS=…&RETURN_STATUS=…&RETURN_REASON=…`).
+ */
+// CHANGED (new): split out of ReturnRequestsQuery for the export.
+export interface ReturnRequestFilters {
   DAYS: number;
   RETURN_STATUS: number;
   RETURN_REASON: number;
+}
+
+// CHANGED: the filters are ReturnRequestFilters (same fields).
+export interface ReturnRequestsQuery extends ReturnRequestFilters {
   LIMIT: number;
   OFFSET: number;
 }

@@ -59,6 +59,32 @@ form {
   font-size: 0.9rem;
 }
 
+// CHANGED (new): the Admin header's search: the pill (drawn by the header) holds the field, with the search icon
+// (the submit button) before it, as the header's plain search box looked.
+:host(.admin-search-box) form {
+  height: 100%;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+:host(.admin-search-box) app-button {
+  order: -1;
+  display: flex;
+  flex: 0 0 auto;
+  width: auto;
+  height: 100%;
+}
+
+:host(.admin-search-box) app-button img {
+  width: 0.55rem;
+  height: 0.55rem;
+  opacity: 0.55;
+}
+
+:host(.admin-search-box) .search-box__panel {
+  min-width: 18rem;
+}
+
 // ---- CHANGED (new): suggestion dropdown ----
 .search-box__panel {
   position: absolute;

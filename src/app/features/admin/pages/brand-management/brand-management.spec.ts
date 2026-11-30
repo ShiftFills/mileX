@@ -8,8 +8,10 @@ import { ToastService } from '@core/services/toast.service';
 import { BrandManagement } from './brand-management';
 
 const ADMIN_USER_ID = 3;
-const listUrl = (categoryId = -1, subCategoryId = -1, offset = 0): string =>
-  `/api/brand_management/get?BRAND_ID=-1&CATEGORY_ID=${categoryId}&SUB_CATEGORY_ID=${subCategoryId}&LIMIT=10&OFFSET=${offset}`;
+// CHANGED: the listing is adminbrand, every brand of the filters (status included) in one request; it was
+// brand_management/get with LIMIT=10 and an OFFSET.
+const listUrl = (categoryId = -1, subCategoryId = -1, status: string | number = -1): string =>
+  `/api/adminbrand?BRAND_ID=-1&CATEGORY_ID=${categoryId}&SUB_CATEGORY_ID=${subCategoryId}&STATUS=${status}`;
 
 function tokenWithClaims(claims: Record<string, unknown>): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
@@ -174,53 +176,129 @@ describe('BrandManagement', () => {
       expect(root().querySelector('.brand-clear-filters')).toBeNull();
     });
 
-    it('searches and filters the page on screen by status without another request', async () => {
+    // CHANGED: the status is an API filter (it refined the page on screen).
+    it('sends the status to the API (STATUS=ACTIVE / INACTIVE) and reads the list again, -1 once cleared', async () => {
       await open();
-      await type('#brand-search', 'sofa');
-      expect(names()).toEqual(['IKEA']);
-      await type('#brand-search', 'ELECTRONICS');
-      expect(names()).toEqual(['Samsung', 'Dell']);
       await choose('#brand-status-filter', 'INACTIVE');
+      expect(root().querySelector('[role="status"]')?.textContent).toContain('Loading brands');
+      await flushList([BRANDS[1]], listUrl(-1, -1, 'INACTIVE'));
       expect(names()).toEqual(['Dell']);
-      await type('#brand-search', 'zzz');
-      expect(text(root().querySelector('tbody'))).toContain('No brands on this page match the search or status.');
+
+      await choose('#brand-category-filter', '3');
+      await flushList([BRANDS[1]], listUrl(3, -1, 'INACTIVE'));
 
       buttonIn(root(), 'Clear filters').click();
       await settle();
+      await flushList(BRANDS);
       expect(rows()).toHaveLength(3);
-      http.expectNone((request) => request.url.endsWith('/brand_management/get'));
+      expect(select('#brand-status-filter').value).toBe('all');
     });
 
-    it('pages through the brands with LIMIT and OFFSET, using total_records', async () => {
-      const page = (start: number, count: number): unknown[] =>
-        Array.from({ length: count }, (_, index) => brand(start + index, `Brand ${start + index}`));
-      await open(page(1, 10), 25);
+    it('shows an empty filtered list as "No brands match these filters", not as no brands at all', async () => {
+      await open();
+      await choose('#brand-status-filter', 'ACTIVE');
+      await flushList([], listUrl(-1, -1, 'ACTIVE'));
+
+      expect(root().querySelector('.brand-empty')).toBeNull();
+      expect(text(root().querySelector('tbody'))).toContain('No brands match these filters.');
+    });
+
+    // CHANGED (new): the search is the global search API's BRANDS (it searched the page on screen in the browser).
+    // CHANGED: matched against the list (every brand of the filters), with no request per brand.
+    describe('search', () => {
+      const searchUrl = (term: string): string => `/api/search?search=${encodeURIComponent(term)}`;
+      /** The search API's answer: these BRANDS (and a PRODUCTS record, which this screen must not show). */
+      const searchAnswer = (ids: number[]) => ({
+        status: 'SUCCESS',
+        userType: 'ADMIN',
+        data: {
+          PRODUCTS: [{ MODULE: 'PRODUCTS', RECORD_ID: 7, TITLE: 'Dell Inspiron' }],
+          BRANDS: ids.map((id) => ({ MODULE: 'BRANDS', RECORD_ID: id, TITLE: `Brand ${id}` })),
+        },
+      });
+      const pause = async (): Promise<void> => {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await settle();
+      };
+      const many = Array.from({ length: 12 }, (_, index) => brand(index + 1, `Brand ${index + 1}`));
+
+      it('shows only the matching brands of the list, from every page, with all their columns and no other request', async () => {
+        await open(many);
+        await type('#brand-search', 'br');
+        await pause();
+        // Brand 12 is on page 2 of the list; brand 99 is not in the filters' list.
+        http.expectOne(searchUrl('br')).flush(searchAnswer([12, 3, 99]));
+        await settle();
+
+        expect(names()).toEqual(['Brand 3', 'Brand 12']);
+        expect(cells(rows()[1]).slice(2, 6)).toEqual(['Brand 12 products', 'Electronics', 'Mobiles', 'Active']);
+        expect(actionButton('Brand 12', 'Edit')).toBeTruthy();
+        expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–2 of 2 brands');
+        http.expectNone((request) => request.url.includes('adminbrand') || request.url.includes('brand_management'));
+      });
+
+      it('keeps the search when a filter changes: the new list\'s brands that match', async () => {
+        await open();
+        await type('#brand-search', 's');
+        await pause();
+        http.expectOne(searchUrl('s')).flush(searchAnswer([4, 9]));
+        await settle();
+        expect(names()).toEqual(['Samsung', 'IKEA']);
+
+        await choose('#brand-category-filter', '8');
+        await flushList([BRANDS[2]], listUrl(8, -1));
+        http.expectNone((request) => request.url.endsWith('/search'));
+        expect(names()).toEqual(['IKEA']);
+      });
+
+      it('shows "No brands found" when BRANDS is empty, and the list again without a request once cleared', async () => {
+        await open();
+        await type('#brand-search', 'zzz');
+        await pause();
+        http.expectOne(searchUrl('zzz')).flush(searchAnswer([]));
+        await settle();
+        expect(rows()).toHaveLength(1);
+        expect(text(root().querySelector('tbody'))).toContain('No brands found for “zzz”.');
+
+        await type('#brand-search', '');
+        await pause();
+        http.expectNone((request) => request.url.includes('adminbrand') || request.url.endsWith('/search'));
+        expect(names()).toEqual(['Samsung', 'Dell', 'IKEA']);
+        expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–3 of 3 brands');
+      });
+
+      it('shows a failed search with Try again', async () => {
+        await open();
+        await type('#brand-search', 'sam');
+        await pause();
+        http.expectOne(searchUrl('sam')).flush({ status: 'FAILED', message: 'Search is down' });
+        await settle();
+        expect(text(root().querySelector('[role="alert"]'))).toContain('Search is down');
+
+        buttonIn(root().querySelector('[role="alert"]'), 'Try again').click();
+        await settle();
+        http.expectOne(searchUrl('sam')).flush(searchAnswer([4]));
+        await settle();
+        expect(names()).toEqual(['Samsung']);
+      });
+    });
+
+    // CHANGED: the whole list comes in one request and is paged here (it was one LIMIT / OFFSET request per page).
+    it('pages through the list 10 at a time without another request', async () => {
+      const list = Array.from({ length: 25 }, (_, index) => brand(index + 1, `Brand ${index + 1}`));
+      await open(list);
+      expect(names()).toHaveLength(10);
       expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–10 of 25 brands');
 
       (root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement).click();
       await settle();
-      await flushList(page(11, 10), listUrl(-1, -1, 10), 25);
       expect(names()[0]).toBe('Brand 11');
 
       Array.from(root().querySelectorAll<HTMLButtonElement>('app-pagination button')).find((button) => text(button) === '3')!.click();
       await settle();
-      await flushList(page(21, 5), listUrl(-1, -1, 20), 25);
       expect(names()).toHaveLength(5);
       expect((root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement).disabled).toBe(true);
-    });
-
-    it('offers another page after a full page when the API sends no total, and stops at a short one', async () => {
-      const page = (start: number, count: number): unknown[] =>
-        Array.from({ length: count }, (_, index) => brand(start + index, `Brand ${start + index}`));
-      await open(page(1, 10), null);
-      const next = (): HTMLButtonElement => root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement;
-      expect(next().disabled).toBe(false);
-
-      next().click();
-      await settle();
-      await flushList(page(11, 4), listUrl(-1, -1, 10), null);
-      expect(next().disabled).toBe(true);
-      expect(text(root().querySelector('app-pagination'))).toContain('Showing 11–14 of 14 brands');
+      http.expectNone((request) => request.url.includes('adminbrand'));
     });
 
     it('shows the empty state, and an error with Try again', async () => {
@@ -489,13 +567,13 @@ describe('BrandManagement', () => {
       await flushList([BRANDS[0], BRANDS[2]]);
     });
 
+    // CHANGED: the list is read again in one request; the page on screen stays within it.
     it('steps back a page when the last brand of a page was deleted', async () => {
-      const page = (start: number, count: number): unknown[] =>
-        Array.from({ length: count }, (_, index) => brand(start + index, `Brand ${start + index}`));
-      await open(page(1, 10), 11);
+      const list = Array.from({ length: 11 }, (_, index) => brand(index + 1, `Brand ${index + 1}`));
+      await open(list);
       (root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement).click();
       await settle();
-      await flushList(page(11, 1), listUrl(-1, -1, 10), 11);
+      expect(names()).toEqual(['Brand 11']);
 
       actionButton('Brand 11', 'Delete').click();
       await settle();
@@ -503,10 +581,9 @@ describe('BrandManagement', () => {
       await settle();
       http.expectOne('/api/brand_management/delete').flush({ status: 'SUCCESS' });
       await settle();
-      http.expectOne(listUrl(-1, -1, 10)).flush({ status: 'SUCCESS', total_records: 10, data: [] });
-      await settle();
-      await flushList(page(1, 10), listUrl(), 10);
+      await flushList(list.slice(0, 10));
       expect(names()[0]).toBe('Brand 1');
+      expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–10 of 10 brands');
     });
 
     it('keeps the brand and shows why the backend refused the delete', async () => {

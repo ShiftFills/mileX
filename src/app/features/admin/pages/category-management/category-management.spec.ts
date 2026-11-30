@@ -8,7 +8,9 @@ import { ToastService } from '@core/services/toast.service';
 import { CategoryManagement } from './category-management';
 
 const ADMIN_USER_ID = 3;
-const LIST_URL = '/api/category_management/get?CATEGORY_ID=-1&LIMIT=100&OFFSET=0';
+// CHANGED: the listing is admincat, every category of every status in one request (it was category_management/get,
+// LIMIT=100 a page).
+const LIST_URL = '/api/admincat?CATEGORY_ID=-1&STATUS=-1';
 
 function tokenWithClaims(claims: Record<string, unknown>): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
@@ -120,16 +122,111 @@ describe('CategoryManagement', () => {
       expect(text(root().querySelector('.category-summary'))).toBe('4 categories · 2 top-level · 2 subcategories · 1 inactive');
     });
 
-    it('searches and filters by level and status, and clears the filters', async () => {
+    // CHANGED: the search is the global search API's CATEGORIES (it was a search of the names in the browser).
+    describe('search', () => {
+      const searchUrl = (term: string): string => `/api/search?search=${encodeURIComponent(term)}`;
+      /** The search API's answer: these CATEGORIES (and a PRODUCTS record, which this screen must not show). */
+      const searchAnswer = (ids: number[]) => ({
+        status: 'SUCCESS',
+        message: 'Global search completed successfully',
+        userType: 'ADMIN',
+        data: {
+          PRODUCTS: [{ MODULE: 'PRODUCTS', RECORD_ID: 7, TITLE: 'Fashion Tee' }],
+          CATEGORIES: ids.map((id) => ({ MODULE: 'CATEGORIES', RECORD_ID: id, TITLE: `Category ${id}` })),
+          BRANDS: [],
+        },
+      });
+      /** Waits past the typing debounce (300 ms). */
+      const pause = async (): Promise<void> => {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await settle();
+      };
+
+      it('shows only the API\'s CATEGORIES, with all their columns, and keeps the level and status filters', async () => {
+        await open();
+        await type('#category-search', 'fa');
+        await pause();
+
+        http.expectOne(searchUrl('fa')).flush(searchAnswer([12, 7]));
+        await settle();
+        // In hierarchy order; product 7 (PRODUCTS) is not category 7's match, the CATEGORIES record is.
+        expect(names()).toEqual(['Fashion', 'Bags (subcategory)']);
+        expect(text(rows()[1])).toContain('Fashion');
+        expect(text(root().querySelector('app-pagination'))).toContain('2 categories');
+
+        await choose('#category-level-filter', 'sub');
+        expect(names()).toEqual(['Bags (subcategory)']);
+        await choose('#category-status-filter', 'Inactive');
+        expect(text(root().querySelector('tbody'))).toContain('No categories found for “fa”.');
+      });
+
+      it('shows "No categories found", never the whole list, when CATEGORIES is empty', async () => {
+        await open();
+        await type('#category-search', 'zzz');
+        await pause();
+        http.expectOne(searchUrl('zzz')).flush(searchAnswer([]));
+        await settle();
+
+        expect(rows()).toHaveLength(1);
+        expect(text(root().querySelector('tbody'))).toContain('No categories found for “zzz”.');
+      });
+
+      it('shows the whole list again without a request when the search is cleared, from page 1', async () => {
+        await open(Array.from({ length: 12 }, (_, index) => row(index + 1, `Category ${String(index + 1).padStart(2, '0')}`)));
+        (root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement).click();
+        await settle();
+        await type('#category-search', 'cat');
+        await pause();
+        http.expectOne(searchUrl('cat')).flush(searchAnswer([11, 1]));
+        await settle();
+        expect(names()).toEqual(['Category 01', 'Category 11']);
+
+        await type('#category-search', '');
+        await pause();
+        http.expectNone((request) => request.url.endsWith('/search'));
+        expect(rows()).toHaveLength(10);
+        expect(names()[0]).toBe('Category 01');
+      });
+
+      it('sends one request once typing pauses, and only the latest text\'s answer is shown', async () => {
+        await open();
+        await type('#category-search', 'b');
+        await type('#category-search', 'ba');
+        await type('#category-search', 'bag');
+        await pause();
+        const first = http.expectOne(searchUrl('bag'));
+
+        await type('#category-search', 'shoe');
+        await pause();
+        // The older request is cancelled: its answer can never replace the newer one.
+        expect(first.cancelled).toBe(true);
+        http.expectOne(searchUrl('shoe')).flush(searchAnswer([13]));
+        await settle();
+        expect(names()).toEqual(['Shoes (subcategory)']);
+      });
+
+      it('shows a failed search with Try again, which sends it again', async () => {
+        await open();
+        await type('#category-search', 'fa');
+        await pause();
+        http.expectOne(searchUrl('fa')).flush({ message: 'Search is temporarily unavailable' }, { status: 500, statusText: 'Error' });
+        await settle();
+
+        const alert = root().querySelector('[role="alert"]');
+        expect(text(alert)).toContain('Search is temporarily unavailable');
+        expect(rows()).toHaveLength(0);
+
+        buttonIn(alert, 'Try again').click();
+        await settle();
+        http.expectOne(searchUrl('fa')).flush(searchAnswer([7]));
+        await settle();
+        expect(names()).toEqual(['Fashion']);
+      });
+    });
+
+    it('filters by level and status, and clears the filters', async () => {
       await open();
 
-      await type('#category-search', 'bag');
-      expect(names()).toEqual(['Bags (subcategory)']);
-      // The parent's name finds its subcategories too.
-      await type('#category-search', 'fashion');
-      expect(names()).toEqual(['Fashion', 'Bags (subcategory)', 'Shoes (subcategory)']);
-
-      await type('#category-search', '');
       await choose('#category-level-filter', 'sub');
       expect(names()).toEqual(['Bags (subcategory)', 'Shoes (subcategory)']);
       await choose('#category-level-filter', 'all');
@@ -138,8 +235,7 @@ describe('CategoryManagement', () => {
 
       await choose('#category-level-filter', 'top');
       await choose('#category-status-filter', 'Active');
-      await type('#category-search', 'zzz');
-      expect(text(root().querySelector('tbody'))).toContain('No categories match these filters.');
+      expect(names()).toEqual(['Fashion']);
 
       buttonIn(root(), 'Clear filters').click();
       await settle();

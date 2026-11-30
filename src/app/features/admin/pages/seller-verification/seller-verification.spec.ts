@@ -2,13 +2,25 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { provideRouter } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import type { MockInstance } from 'vitest';
 import { SellerVerification } from './seller-verification';
+import { SearchResults, SearchService } from '@core/services/search.service';
+import { ToastService } from '@core/services/toast.service';
+import type { ExportedFile } from '@shared/utils/file-export';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import {
   REQUIRED_SELLER_DOCUMENT_TYPES,
   SellerVerificationRecord,
   SellerVerificationService,
 } from '../../services/seller-verification.service';
+
+// CHANGED (new): what SellerVerificationService.exportSellers emits.
+const exportedFile: ExportedFile = {
+  file: new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }),
+  fileName: 'Seller_Verification_Report.xlsx',
+};
 
 const REQUIRED_DOCUMENT_NAMES: Record<string, string> = {
   GST_CERTIFICATE: 'GST Certificate',
@@ -124,11 +136,23 @@ describe('SellerVerification', () => {
       root.querySelectorAll<HTMLButtonElement>('.seller-dialog__actions app-button button'),
     ).some((button) => button.textContent?.trim() === label);
 
+  // CHANGED (new): the global search (GET search, its SELLERS: SELLER_IDs).
+  let searchApi: ReturnType<typeof vi.fn>;
+  const sellersFound = (ids: number[]): SearchResults => ({
+    modules: [
+      { module: 'SELLERS', records: ids.map((id) => ({ module: 'SELLERS', id, title: `Seller #${id}`, price: null })) },
+      // Another module's record with a seller row's ID (1): never shown here.
+      { module: 'PRODUCTS', records: [{ module: 'PRODUCTS', id: 1, title: 'Wireless Mouse', price: 2000 }] },
+    ],
+  });
+
   beforeEach(async () => {
+    searchApi = vi.fn(() => of(sellersFound([104])));
     await TestBed.configureTestingModule({
       imports: [SellerVerification],
       providers: [
         provideRouter([]),
+        { provide: SearchService, useValue: { search: searchApi } },
         {
           provide: SellerVerificationService,
           useValue: {
@@ -166,6 +190,11 @@ describe('SellerVerification', () => {
             updateSellerDecision: () => of('Seller decision updated successfully.'),
             getActionErrorMessage: (error: unknown) =>
               error instanceof Error ? error.message : 'Document action failed.',
+            // CHANGED (new): GET seller_verification/export.
+            exportSellers: vi.fn(() => of(exportedFile)),
+            getExportErrorMessage: vi.fn((error: unknown) =>
+              error instanceof Error ? error.message : 'Sellers could not be exported.',
+            ),
           },
         },
         {
@@ -191,6 +220,218 @@ describe('SellerVerification', () => {
     expect(root.querySelector('h1')?.textContent).toContain('Seller Verification');
     expect(root.querySelectorAll('app-stat-card').length).toBe(4);
     expect(root.querySelectorAll('tbody tr').length).toBe(6);
+  });
+
+  // CHANGED (new): the search is the global search API's SELLERS (it searched the page on screen in the browser).
+  describe('search', () => {
+    const businessNames = (): string[] =>
+      Array.from(root.querySelectorAll('tbody tr'), (row) => row.querySelectorAll('td')[2]?.textContent?.trim() ?? '');
+    async function typeSearch(value: string): Promise<void> {
+      const input = root.querySelector('#admin-seller-search') as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+    /** Waits past the typing debounce (300 ms). */
+    async function pause(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('shows only the matching sellers, found by SELLER_ID in the list under the filters, with their actions', async () => {
+      searchApi.mockReturnValue(of(sellersFound([104, 101])));
+      const service = TestBed.inject(SellerVerificationService);
+      await typeSearch('green');
+      await pause();
+
+      expect(searchApi).toHaveBeenCalledWith('green');
+      // The list is read with the screen's filters (30 days, every business type, PENDING), 100 at a time.
+      expect(service.getSellers).toHaveBeenLastCalledWith(1, 100, 30, -1, 'PENDING');
+      // In the search's order; product 1 (PRODUCTS) is not seller row 1.
+      expect(businessNames()).toEqual(['Business 4', 'GreenMart Supplies']);
+      expect(root.querySelector('.pagination__summary')?.textContent).toContain('2 sellers');
+
+      // A search row opens its details as before.
+      (root.querySelectorAll('tbody app-button button')[1] as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(root.querySelector('.seller-dialog')?.textContent).toContain('GreenMart Supplies');
+    });
+
+    it('shows "No sellers found" without reading the list when SELLERS is empty, and the page again once cleared', async () => {
+      searchApi.mockReturnValue(of(sellersFound([])));
+      const service = TestBed.inject(SellerVerificationService);
+      const listReads = vi.mocked(service.getSellers).mock.calls.length;
+      await typeSearch('zzz');
+      await pause();
+
+      expect(service.getSellers).toHaveBeenCalledTimes(listReads);
+      expect(root.querySelector('tbody')?.textContent).toContain('No sellers found for “zzz”.');
+
+      await typeSearch('');
+      await pause();
+      expect(searchApi).toHaveBeenCalledOnce();
+      expect(root.querySelectorAll('tbody tr').length).toBe(6);
+    });
+
+    it('shows a failed search with Try again', async () => {
+      searchApi.mockReturnValueOnce(throwError(() => new Error('Search is down')));
+      await typeSearch('green');
+      await pause();
+      const alert = root.querySelector('.seller-verification-state--error');
+      expect(alert?.textContent).toContain('Search is down');
+
+      (alert?.querySelector('button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(businessNames()).toEqual(['Business 4']);
+    });
+  });
+
+  // CHANGED (new): Export calls seller_verification/export with the filters the table shows and saves the API's file.
+  describe('Export', () => {
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    let click: MockInstance<HTMLAnchorElement['click']>;
+    let showError: MockInstance<ToastService['showError']>;
+    const exportButton = (): HTMLButtonElement => root.querySelector('app-export-button button') as HTMLButtonElement;
+    const service = () => TestBed.inject(SellerVerificationService) as unknown as {
+      exportSellers: ReturnType<typeof vi.fn>;
+    };
+
+    beforeEach(() => {
+      URL.createObjectURL = vi.fn(() => 'blob:sellers-export');
+      URL.revokeObjectURL = vi.fn();
+      click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      showError = vi.spyOn(TestBed.inject(ToastService), 'showError');
+    });
+
+    afterEach(() => {
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+      click.mockRestore();
+      TestBed.inject(ToastService).dismiss();
+    });
+
+    async function settle(): Promise<void> {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    async function exportNow(): Promise<void> {
+      exportButton().click();
+      await settle();
+    }
+
+    it('sends the filters the table starts on and saves the file under the name the API gives', async () => {
+      await exportNow();
+
+      // The screen starts on its 30-day range, every business type and every seller, PENDING.
+      expect(service().exportSellers).toHaveBeenCalledOnce();
+      expect(service().exportSellers).toHaveBeenCalledWith({
+        BUSINESS_TYPE_ID: -1, SELLER_ID: -1, DOCUMENT_VERIFICATION_STATUS: 'PENDING', DAYS: 30,
+      });
+      expect(URL.createObjectURL).toHaveBeenCalledWith(exportedFile.file);
+      expect(click).toHaveBeenCalledOnce();
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('Seller_Verification_Report.xlsx');
+      expect(showError).not.toHaveBeenCalled();
+    });
+
+    it('sends the selected date range, status, business type and the one ticked seller', async () => {
+      const dateSelect = root.querySelector('#seller-date-range') as HTMLSelectElement;
+      dateSelect.value = '2';
+      dateSelect.dispatchEvent(new Event('change'));
+      const statusSelect = root.querySelector('#admin-seller-status') as HTMLSelectElement;
+      statusSelect.value = '12';
+      statusSelect.dispatchEvent(new Event('change'));
+      await settle();
+      (root.querySelector('#admin-seller-business-type') as HTMLButtonElement).click();
+      await settle();
+      Array.from(root.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((option) => option.textContent?.trim() === 'Retail Business')!
+        .click();
+      await settle();
+      (root.querySelectorAll<HTMLInputElement>('tbody app-checkbox input')[3]).click();
+      await settle();
+
+      await exportNow();
+
+      // Row 4 is seller 104.
+      expect(service().exportSellers).toHaveBeenLastCalledWith({
+        BUSINESS_TYPE_ID: 55, SELLER_ID: 104, DOCUMENT_VERIFICATION_STATUS: 'APPROVED', DAYS: 7,
+      });
+
+      // With two sellers ticked there is no one seller to send: every seller of the filters.
+      (root.querySelectorAll<HTMLInputElement>('tbody app-checkbox input')[0]).click();
+      await settle();
+      await exportNow();
+      expect(service().exportSellers).toHaveBeenLastCalledWith(expect.objectContaining({ SELLER_ID: -1 }));
+    });
+
+    it('shows the loading state and sends one request however often Export is clicked', async () => {
+      const response = new Subject<ExportedFile>();
+      service().exportSellers.mockReturnValue(response);
+
+      await exportNow();
+      await exportNow();
+      expect(service().exportSellers).toHaveBeenCalledOnce();
+      expect(exportButton().textContent).toContain('Exporting…');
+      expect(exportButton().getAttribute('aria-busy')).toBe('true');
+      expect(exportButton().disabled).toBe(true);
+
+      response.next(exportedFile);
+      response.complete();
+      await settle();
+
+      expect(click).toHaveBeenCalledOnce();
+      expect(exportButton().textContent?.trim()).toBe('Export');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('shows a failed export as a toast, and Export can be used again', async () => {
+      service().exportSellers.mockReturnValueOnce(throwError(() => new Error('Access token is required')));
+
+      await exportNow();
+
+      expect(showError).toHaveBeenCalledWith('Access token is required');
+      expect(click).not.toHaveBeenCalled();
+      expect(exportButton().disabled).toBe(false);
+      // The listing is unaffected.
+      expect(root.querySelectorAll('tbody tr').length).toBe(6);
+
+      await exportNow();
+      expect(click).toHaveBeenCalledOnce();
+    });
+
+    it('shows a toast when the browser cannot save the file', async () => {
+      URL.createObjectURL = vi.fn(() => {
+        throw new Error('Blocked');
+      });
+
+      await exportNow();
+
+      expect(showError).toHaveBeenCalledWith('The exported file could not be downloaded. Please try again.');
+      expect(exportButton().disabled).toBe(false);
+    });
+
+    it('sends DAYS=7 when no date range can be selected (the date filters could not be loaded)', async () => {
+      fixture.destroy();
+      Object.assign(TestBed.inject(SellerVerificationService), {
+        getDateFilters: () => throwError(() => new Error('Date filters unavailable')),
+      });
+      fixture = TestBed.createComponent(SellerVerification);
+      await fixture.whenStable();
+      root = fixture.nativeElement as HTMLElement;
+      expect(exportButton().disabled).toBe(false);
+
+      await exportNow();
+      expect(service().exportSellers).toHaveBeenLastCalledWith({
+        BUSINESS_TYPE_ID: -1, SELLER_ID: -1, DOCUMENT_VERIFICATION_STATUS: 'PENDING', DAYS: 7,
+      });
+    });
   });
 
   it('loads status options dynamically and sends the selected status to the listing API', async () => {

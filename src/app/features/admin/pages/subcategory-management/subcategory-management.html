@@ -1,0 +1,190 @@
+<!-- CHANGED (new): Admin Subcategory Management. -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Subcategory Management" subtitle="Manage the subcategories products and brands are listed under.">
+    <app-button class="subcategory-add" variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Add Subcategory
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel" aria-label="Subcategories">
+    <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-end gap-2 gap-lg-3 py-2">
+      <div class="admin-list-filters">
+        <label class="visually-hidden" for="subcategory-category-filter">Filter by category</label>
+        <app-select class="admin-list-filter admin-list-filter--wide" inputId="subcategory-category-filter"
+          name="subcategoryCategoryFilter" size="compact" [value]="categoryFilter()"
+          [disabled]="categoryStatus() !== 'success'" (valueChange)="setCategoryFilter($event)">
+          <option value="" [selected]="!categoryFilter()">
+            {{ categoryStatus() === 'loading' ? 'Loading categories…' : 'All categories' }}
+          </option>
+          @for (option of categoryOptions(); track option.id) {
+            <option [value]="option.id" [selected]="option.id === categoryFilter()">{{ option.label }}</option>
+          }
+        </app-select>
+        <label class="visually-hidden" for="subcategory-status-filter">Filter by status</label>
+        <app-select class="admin-list-filter" inputId="subcategory-status-filter" name="subcategoryStatusFilter"
+          size="compact" [value]="statusFilter()" (valueChange)="setStatusFilter($event)">
+          <!-- CHANGED: All statuses (STATUS=-1) first, the default. -->
+          <option value="all">All statuses</option>
+          <option value="ACTIVE">Active</option>
+          <option value="INACTIVE">Inactive</option>
+        </app-select>
+        @if (hasActiveFilters()) {
+          <button type="button" class="subcategory-clear-filters" (click)="clearFilters()">Clear filters</button>
+        }
+      </div>
+    </div>
+    @if (categoryStatus() === 'error') {
+      <div class="admin-list-filter-error" role="alert">
+        <span>{{ categoryError() }}</span>
+        <button type="button" class="btn btn-link btn-sm" (click)="retryCategories()">Retry</button>
+      </div>
+    }
+
+    <ng-template #nameCell let-row>
+      <div class="subcategory-name">
+        <span>{{ row.name }}</span>
+        <small>ID {{ row.id }}</small>
+      </div>
+    </ng-template>
+    <ng-template #statusCell let-row>
+      <app-badge [tone]="row.status === 'Active' ? 'success' : 'neutral'" size="compact">{{ row.status }}</app-badge>
+    </ng-template>
+    <ng-template #actionsCell let-row>
+      <div class="subcategory-actions">
+        <button type="button" class="subcategory-icon-button" [attr.aria-label]="'Edit ' + row.name" title="Edit"
+          (click)="openEdit(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+        </button>
+        <button type="button" class="subcategory-icon-button subcategory-icon-button--danger"
+          [attr.aria-label]="'Delete ' + row.name" title="Delete" (click)="openDelete(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+        </button>
+      </div>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading subcategories…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
+      </div>
+    } @else if (!subcategories().length && !hasActiveFilters()) {
+      <div class="subcategory-empty">
+        <h2>No subcategories yet</h2>
+        <p>Add a subcategory so brands and products can be listed under it.</p>
+        <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Subcategory</app-button>
+      </div>
+    } @else {
+      <app-table class="admin-list-table subcategory-table" ariaLabel="Subcategories" [columns]="tableColumns()"
+        [rows]="visibleRows()" emptyMessage="No subcategories match these filters." />
+      <app-pagination ariaLabel="Subcategory pages" itemLabel="subcategories" [page]="currentPage()"
+        [pageSize]="pageSize" [total]="rows().length" (pageChange)="page.set($event)" />
+    }
+  </section>
+</main>
+
+<!-- Add / Edit (one form). -->
+@if (dialogMode(); as mode) {
+  <app-dialog (closed)="closeForm()">
+    <section #formDialog class="subcategory-dialog" role="dialog" aria-modal="true" aria-labelledby="subcategory-form-title"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeForm()">
+      <header class="subcategory-dialog__heading">
+        <div>
+          <h2 id="subcategory-form-title">{{ mode === 'add' ? 'Add Subcategory' : 'Edit Subcategory' }}</h2>
+          <p>{{ mode === 'add' ? 'Create a subcategory under a category.' : 'Update the details of “' + (editing()?.name ?? '') + '”.' }}</p>
+        </div>
+        <button type="button" class="subcategory-dialog__close" aria-label="Close" [disabled]="saving()" (click)="closeForm()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      <form class="subcategory-form" novalidate (submit)="$event.preventDefault(); save()">
+        <div class="subcategory-field">
+          <label class="subcategory-field__label" for="subcategory-name">Subcategory name <b aria-hidden="true">*</b></label>
+          <app-input inputId="subcategory-name" name="subcategoryName" size="compact" placeholder="e.g. Smartphones"
+            [value]="form().name" [required]="true" [disabled]="saving()"
+            [ariaInvalid]="submitted() && nameError() ? true : null" ariaDescribedBy="subcategory-name-error"
+            (valueInput)="setField('name', $event)" />
+          @if (submitted() && nameError()) {
+            <p id="subcategory-name-error" class="subcategory-field__error" role="alert">{{ nameError() }}</p>
+          }
+        </div>
+
+        <div class="subcategory-field">
+          <label class="subcategory-field__label" for="subcategory-category">Category <b aria-hidden="true">*</b></label>
+          <app-select inputId="subcategory-category" name="subcategoryCategory" size="compact" [value]="form().categoryId"
+            [disabled]="saving() || categoryStatus() !== 'success'"
+            [ariaInvalid]="submitted() && categoryFieldError() ? true : null" (valueChange)="setField('categoryId', $event)">
+            <option value="" [selected]="!form().categoryId">
+              {{ categoryStatus() === 'loading' ? 'Loading categories…' : 'Choose a category' }}
+            </option>
+            @for (option of formCategoryOptions(); track option.id) {
+              <option [value]="option.id" [selected]="option.id === form().categoryId">{{ option.label }}</option>
+            }
+          </app-select>
+          @if (categoryStatus() === 'error') {
+            <p class="subcategory-field__error" role="alert">
+              {{ categoryError() }}
+              <button type="button" class="btn btn-link btn-sm" (click)="retryCategories()">Retry</button>
+            </p>
+          } @else if (submitted() && categoryFieldError()) {
+            <p class="subcategory-field__error" role="alert">{{ categoryFieldError() }}</p>
+          }
+        </div>
+
+        <div class="subcategory-field">
+          <label class="subcategory-field__label" for="subcategory-status">Status</label>
+          <app-select inputId="subcategory-status" name="subcategoryStatus" size="compact" [value]="form().status"
+            [disabled]="saving()" (valueChange)="setField('status', $event)">
+            <option value="Active">Active</option>
+            <option value="Inactive">Inactive</option>
+          </app-select>
+        </div>
+
+        @if (saveError()) {
+          <p class="subcategory-dialog__error" role="alert">{{ saveError() }}</p>
+        }
+
+        <footer class="subcategory-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeForm()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [loading]="saving()">
+            {{ saving() ? 'Saving…' : mode === 'add' ? 'Add Subcategory' : 'Update Subcategory' }}
+          </app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+<!-- Delete confirmation. -->
+@if (deleteTarget(); as row) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="subcategory-dialog subcategory-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="subcategory-delete-title" aria-describedby="subcategory-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="subcategory-dialog__heading">
+        <h2 id="subcategory-delete-title">Delete Subcategory</h2>
+        <button type="button" class="subcategory-dialog__close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <p id="subcategory-delete-text" class="subcategory-dialog__text">
+        Delete “{{ row.name }}” (in {{ row.categoryLabel }})? This cannot be undone.
+      </p>
+      <p class="subcategory-dialog__note">A subcategory that brands or products still use cannot be deleted.</p>
+      @if (deleteError()) {
+        <p class="subcategory-dialog__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="subcategory-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

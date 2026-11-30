@@ -204,7 +204,16 @@ describe('roleMatchGuard', () => {
     expect(runGuard('ADMIN', 'orders')).toBe(true);
   });
 
-  // CHANGED: `/admin/orders` and `/admin/returns` moved to the allowed lists above; deeper paths stay blocked.
+  // CHANGED (new): Sellers can open Seller Verification.
+  it('allows a seller to open seller verification', () => {
+    userType = 'SELLER';
+
+    expect(runGuard('ADMIN', '/admin/sellers')).toBe(true);
+    expect(runGuard('ADMIN', 'sellers')).toBe(true);
+  });
+
+  // CHANGED: `/admin/orders`, `/admin/returns` and `/admin/sellers` moved to the allowed lists above; deeper paths
+  // stay blocked.
   it('continues to block sellers from the other Admin routes', () => {
     userType = 'SELLER';
 
@@ -213,13 +222,15 @@ describe('roleMatchGuard', () => {
       '/admin/dashboard',
       '/admin/orders/42',
       '/admin/returns/42',
-      '/admin/sellers',
+      '/admin/sellers/42',
       '/admin/my-orders',
       '/admin/products/new/extra',
       // CHANGED (new): Category Management is Admin only.
       '/admin/categories',
       // CHANGED (new): Brand Management is Admin only.
       '/admin/brands',
+      // CHANGED (new): Subcategory Management is Admin only.
+      '/admin/subcategories',
     ]) {
       const result = runGuard('ADMIN', path) as UrlTree;
       expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/seller/dashboard');

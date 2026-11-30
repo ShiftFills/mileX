@@ -4,13 +4,16 @@ import {
   DestroyRef,
   computed,
   inject,
+  linkedSignal,
   signal,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService, ProductDetails } from '@core/services/product-catalog.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
+import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { Alert } from '@shared/components/alert/alert';
@@ -18,18 +21,33 @@ import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinn
 import { OrderCard } from '@shared/components/order-card/order-card';
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Pagination } from '@shared/components/pagination/pagination';
+import { SearchBox } from '@shared/components/search-box/search-box';
 import { CustomerOrdersPage, OrderSummary } from '@shared/models';
 import { productImageUrl } from '@shared/utils/product-image-url';
-import { Observable, Subscription, catchError, forkJoin, map, of, switchMap } from 'rxjs';
+import { findInPages, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
+import { Observable, Subscription, catchError, defer, forkJoin, map, of, switchMap, throwError } from 'rxjs';
 import { OrderService } from '../../services/order.service';
 
 const PAGE_SIZE = 10;
+/** CHANGED (new): a search reads the customer's orders this many at a time to find the ones it matched. */
+const SEARCH_SCAN_PAGE_SIZE = 100;
 
 type OrderListStatus = 'idle' | 'loading' | 'success' | 'error';
 
+/** CHANGED (new): an order card's search keys: its ORDER_ID and its order number (a search record matches either). */
+function orderKeys(order: OrderSummary): string[] {
+  return [`no:${order.id.trim().toUpperCase()}`, ...(order.orderId !== undefined ? [`id:${order.orderId}`] : [])];
+}
+
+/** CHANGED (new): the keys an ORDERS record of the global search matches: its RECORD_ID (ORDER_ID) and TITLE. */
+function recordKeys(record: SearchRecord): string[] {
+  return [`id:${record.id}`, `no:${record.title.trim().toUpperCase()}`];
+}
+
 @Component({
   selector: 'app-order-list',
-  imports: [Alert, LoadingSpinner, OrderCard, PageHeading, Pagination, RouterLink],
+  // CHANGED: SearchBox (search your orders) and NgTemplateOutlet (the order grid, for the listing and a search).
+  imports: [Alert, LoadingSpinner, NgTemplateOutlet, OrderCard, PageHeading, Pagination, RouterLink, SearchBox],
   templateUrl: './order-list.html',
   styleUrl: './order-list.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -52,8 +70,37 @@ export class OrderList {
   private readonly products = inject(ProductCatalogService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  // CHANGED (new): the global search (GET search, its ORDERS).
+  private readonly searchService = inject(SearchService);
   private readonly productDetails = new Map<number, ProductDetails | null>();
   private request?: Subscription;
+
+  // ---- CHANGED (new): search your orders ----
+  protected readonly query = signal('');
+  /**
+   * The search text's orders: the global search's ORDERS (debounced, the latest text only), found among the signed-in
+   * customer's own orders (customer_orders/get) by ORDER_ID or order number, so a card shows only the customer's
+   * orders, with their products as in the listing.
+   */
+  protected readonly search = screenSearch(this.query, (term) =>
+    this.searchService.search(term).pipe(switchMap((results) => this.findOrders(moduleRecords(results, 'ORDERS')))),
+  );
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Your orders could not be searched.') : '';
+  });
+  /** The page of search results on screen (back to 1 for each new text). */
+  protected readonly searchPage = linkedSignal({ source: () => this.search.state().term, computation: () => 1 });
+  /** The cards shown: a page of the search's orders while a search is shown, else the listing's page. */
+  protected readonly shownOrders = computed(() => {
+    if (!this.search.active()) return this.orders();
+    const start = (this.searchPage() - 1) * this.pageSize;
+    return (this.search.results() ?? []).slice(start, start + this.pageSize);
+  });
+  /** The search field: once the listing loaded and the customer has orders (or a search is shown). */
+  protected readonly canSearch = computed(
+    () => this.status() === 'success' && (this.totalRecords() > 0 || this.search.active()),
+  );
 
   constructor() {
     if (this.auth.customerId() === undefined) {
@@ -110,6 +157,32 @@ export class OrderList {
           this.toast.showError(message);
         },
       });
+  }
+
+  /**
+   * The signed-in customer's orders these ORDERS records name, in their order: customer_orders/get read
+   * SEARCH_SCAN_PAGE_SIZE at a time until every record is found or the orders end (findInPages), each with its
+   * products' names and images. No records: no request.
+   */
+  // CHANGED (new)
+  private findOrders(records: readonly SearchRecord[]): Observable<OrderSummary[]> {
+    if (!records.length) return of([]);
+    const customerId = this.auth.customerId();
+    if (customerId === undefined) {
+      return throwError(() => new Error('Sign in with a customer account to search your orders.'));
+    }
+    return findInPages<OrderSummary, string>(
+      records.flatMap(recordKeys),
+      orderKeys,
+      (page, limit) =>
+        defer(() => this.orderService.getCustomerOrders(customerId, limit, (page - 1) * limit)).pipe(
+          map(({ orders, totalRecords }) => ({ rows: orders, total: totalRecords })),
+        ),
+      { pageSize: SEARCH_SCAN_PAGE_SIZE },
+    ).pipe(
+      switchMap((orders) => this.loadProductDetails({ orders, totalRecords: orders.length })),
+      map(({ orders }) => orders),
+    );
   }
 
   private loadProductDetails(page: CustomerOrdersPage): Observable<CustomerOrdersPage> {

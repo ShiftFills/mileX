@@ -1,9 +1,10 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
 import { API_BASE_URL } from '@core/config/api.config';
 import { AuthService } from '@core/services/auth.service';
-import { SellerVerificationRecord, SellerVerificationService } from './seller-verification.service';
+import { SellerExportQuery, SellerVerificationRecord, SellerVerificationService } from './seller-verification.service';
 
 function tokenFor(userId: number): string {
   return `header.${btoa(JSON.stringify({ USER_ID: userId })).replace(/=/g, '')}.signature`;
@@ -544,6 +545,94 @@ describe('SellerVerificationService', () => {
       accountHolderName: 'Ocean Electronics', bankName: 'State Bank of India', branchName: 'T Nagar',
       accountNumber: '123456789012', ifscCode: 'SBIN0001234', accountType: '2',
       documentStatus: 'SUBMITTED', rejectionReason: '',
+    });
+  });
+
+  // CHANGED (new): the Export button (GET seller_verification/export), answered with a file.
+  describe('exportSellers', () => {
+    const EXPORT_URL = 'https://api.example.test/api/seller_verification/export';
+    const EXPORTED_ON = new Date(2026, 10, 30, 10, 0);
+    const defaults: SellerExportQuery = {
+      BUSINESS_TYPE_ID: -1, SELLER_ID: -1, DOCUMENT_VERIFICATION_STATUS: 'PENDING', DAYS: 7,
+    };
+    const XLSX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+    const jsonBlob = (body: unknown): Blob => new Blob([JSON.stringify(body)], { type: 'application/json' });
+
+    it('sends the default filters as documented and asks for a file', () => {
+      service.exportSellers(defaults, EXPORTED_ON).subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.method).toBe('GET');
+      expect(request.request.responseType).toBe('blob');
+      expect(request.request.urlWithParams).toBe(
+        `${EXPORT_URL}?BUSINESS_TYPE_ID=-1&SELLER_ID=-1&DOCUMENT_VERIFICATION_STATUS=PENDING&DAYS=7`,
+      );
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('sends the selected business type, seller, status (upper case) and days', () => {
+      service
+        .exportSellers({ BUSINESS_TYPE_ID: 55, SELLER_ID: 104, DOCUMENT_VERIFICATION_STATUS: ' approved ', DAYS: 30 }, EXPORTED_ON)
+        .subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.urlWithParams).toBe(
+        `${EXPORT_URL}?BUSINESS_TYPE_ID=55&SELLER_ID=104&DOCUMENT_VERIFICATION_STATUS=APPROVED&DAYS=30`,
+      );
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('saves the file under the name Content-Disposition gives, else sellers-export-<date>', async () => {
+      const named = firstValueFrom(service.exportSellers(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob([XLSX_BYTES]), {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="Seller_Verification_Report.xlsx"',
+        },
+      });
+      const file = await named;
+      expect(file.fileName).toBe('Seller_Verification_Report.xlsx');
+      expect(file.file.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
+      const unnamed = firstValueFrom(service.exportSellers(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob(['Seller,Status\nGreenMart,PENDING']), {
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+      });
+      expect((await unnamed).fileName).toBe('sellers-export-2026-11-30.csv');
+    });
+
+    it('reports a FAILED answer sent instead of a file, and the API message of a failed request', async () => {
+      const failed = firstValueFrom(service.exportSellers(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'FAILED', message: 'No sellers found for the selected filters' }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+      await expect(failed).rejects.toThrow('No sellers found for the selected filters');
+
+      const unauthorized = firstValueFrom(service.exportSellers(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'FAILED', message: 'Access token is required' }),
+        { status: 401, statusText: 'Unauthorized' },
+      );
+      const error = await unauthorized.catch((caught: unknown) => caught);
+      expect(service.getExportErrorMessage(error)).toBe('Access token is required');
+
+      const bare = firstValueFrom(service.exportSellers(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(null, { status: 502, statusText: 'Bad Gateway' });
+      expect(service.getExportErrorMessage(await bare.catch((caught: unknown) => caught)))
+        .toBe('Sellers could not be exported. (HTTP 502)');
+    });
+
+    it('rejects invalid filters without a request', async () => {
+      for (const [query, message] of [
+        [{ ...defaults, BUSINESS_TYPE_ID: 0 }, 'BUSINESS_TYPE_ID must be -1 or a positive safe integer.'],
+        [{ ...defaults, SELLER_ID: Number.NaN }, 'SELLER_ID must be -1 or a positive safe integer.'],
+        [{ ...defaults, DOCUMENT_VERIFICATION_STATUS: ' ' }, 'A document verification status is required.'],
+        [{ ...defaults, DAYS: 0 }, 'The date filter must be a positive number of days.'],
+      ] as const) {
+        await expect(firstValueFrom(service.exportSellers(query))).rejects.toThrow(message);
+      }
+      http.expectNone((candidate) => candidate.url === EXPORT_URL);
     });
   });
 });

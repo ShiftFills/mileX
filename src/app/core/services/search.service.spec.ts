@@ -4,9 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { API_BASE_URL } from '../config/api.config';
 import { AuthService } from './auth.service';
-import { SearchService } from './search.service';
+import { SearchService, moduleRecordIds, moduleRecords } from './search.service';
 
-// CHANGED (new): GET search?search=…&LIMIT=…&OFFSET=… (the storefront header's global search).
+// CHANGED (new): GET search?search=… (the global search).
 const SEARCH_URL = 'https://api.example.test/api/search';
 
 /** A PRODUCTS record as the API sends it. */
@@ -65,12 +65,13 @@ describe('SearchService', () => {
 
   const expectSearch = () => http.expectOne((candidate) => candidate.url === SEARCH_URL);
 
-  it('sends the trimmed text as search with LIMIT and OFFSET', () => {
-    service.search('  wi ', 10, 20).subscribe();
+  // CHANGED: only the text. The API ignores LIMIT / OFFSET (every request answered the same records), so they are not sent.
+  it('sends the trimmed text as search, without LIMIT or OFFSET', () => {
+    service.search('  wi ').subscribe();
 
     const request = expectSearch();
     expect(request.request.method).toBe('GET');
-    expect(request.request.urlWithParams).toBe(`${SEARCH_URL}?search=wi&LIMIT=10&OFFSET=20`);
+    expect(request.request.urlWithParams).toBe(`${SEARCH_URL}?search=wi`);
     request.flush(response());
   });
 
@@ -82,7 +83,6 @@ describe('SearchService', () => {
       modules: [
         {
           module: 'PRODUCTS',
-          hasMore: false,
           records: [
             {
               module: 'PRODUCTS',
@@ -97,7 +97,6 @@ describe('SearchService', () => {
           ],
         },
       ],
-      nextOffset: 10,
     });
   });
 
@@ -149,32 +148,43 @@ describe('SearchService', () => {
     expect((await page).modules[0].records.map((record) => record.id)).toEqual([17, 19]);
   });
 
-  it('marks a module with a full page as having more, and moves OFFSET by LIMIT', async () => {
-    const page = firstValueFrom(service.search('wi', 2, 4));
+  // CHANGED (new): what the listing screens read.
+  it('gives one module\'s records or RECORD_IDs, all from one request per text', async () => {
+    const first = firstValueFrom(service.search('wi'));
     expectSearch().flush(
       response({
         PRODUCTS: [productRow(17), productRow(18)],
         CATEGORIES: [{ MODULE: 'CATEGORIES', RECORD_ID: 3, TITLE: 'Wireless Audio' }],
       }),
     );
+    expect(moduleRecords(await first, 'PRODUCTS').map((record) => record.title)).toEqual([
+      'Wireless Mouse 17', 'Wireless Mouse 18',
+    ]);
 
-    const { modules, nextOffset } = await page;
-    expect(modules.map(({ module, hasMore }) => [module, hasMore])).toEqual([['PRODUCTS', true], ['CATEGORIES', false]]);
-    expect(nextOffset).toBe(6);
+    // Another screen's module comes from the same (kept) answer; a module that found nothing has no IDs.
+    const again = await firstValueFrom(service.search('wi'));
+    expect(moduleRecordIds(again, 'CATEGORIES')).toEqual([3]);
+    expect(moduleRecordIds(again, 'BRANDS')).toEqual([]);
+    http.expectNone((candidate) => candidate.url === SEARCH_URL);
+
+    // clearCache: the next search asks again.
+    service.clearCache();
+    service.search('wi').subscribe();
+    expectSearch().flush(response());
   });
 
   it('treats "nothing found" answers as no results', async () => {
     const failedEnvelope = firstValueFrom(service.search('zzz'));
     expectSearch().flush({ status: 'FAILED', message: 'No records found' });
-    expect(await failedEnvelope).toEqual({ modules: [], nextOffset: 10 });
+    expect(await failedEnvelope).toEqual({ modules: [] });
 
     const notFound = firstValueFrom(service.search('zzzz'));
     expectSearch().flush({ status: 'FAILED', message: 'No data found' }, { status: 404, statusText: 'Not Found' });
-    expect(await notFound).toEqual({ modules: [], nextOffset: 10 });
+    expect(await notFound).toEqual({ modules: [] });
 
     const empty = firstValueFrom(service.search('zzzzz'));
     expectSearch().flush(response());
-    expect(await empty).toEqual({ modules: [], nextOffset: 10 });
+    expect(await empty).toEqual({ modules: [] });
   });
 
   it('fails on a FAILED answer, a missing route or an HTTP error', async () => {
@@ -200,13 +210,11 @@ describe('SearchService', () => {
     expectSearch().flush(response({ PRODUCTS: [productRow(17)] }));
     await first;
 
-    // Same text, LIMIT and OFFSET: no request.
+    // Same text: no request.
     expect((await firstValueFrom(service.search(' wi '))).modules[0].records[0].id).toBe(17);
     http.expectNone((candidate) => candidate.url === SEARCH_URL);
 
-    // Another page, or after a minute: a request.
-    service.search('wi', 10, 10).subscribe();
-    expectSearch().flush(response());
+    // After a minute: a request.
     now.mockReturnValue(1_000_000 + 60_001);
     service.search('wi').subscribe();
     expectSearch().flush(response({ PRODUCTS: [productRow(18)] }));
@@ -226,14 +234,9 @@ describe('SearchService', () => {
     expectSearch().flush(response());
   });
 
-  it('rejects an empty text and invalid paging without a request', async () => {
+  it('rejects an empty text without a request', async () => {
     await expect(firstValueFrom(service.search('   '))).rejects.toThrow('A search text is required.');
-    await expect(firstValueFrom(service.search('wi', 0))).rejects.toThrow(
-      'Search page size must be a positive safe integer.',
-    );
-    await expect(firstValueFrom(service.search('wi', 10, -1))).rejects.toThrow(
-      'Search page offset must be a non-negative safe integer.',
-    );
+    await expect(firstValueFrom(service.search(''))).rejects.toThrow('A search text is required.');
     http.expectNone((candidate) => candidate.url === SEARCH_URL);
   });
 });

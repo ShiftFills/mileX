@@ -12,6 +12,8 @@
 .product-summary button { display:grid; width:1.5rem; height:1.5rem; flex:0 0 1.5rem; place-items:center; margin-left:auto; padding:0; border:0; background:transparent; color:var(--color-text-muted); }
 .product-summary button svg { display:block; width:.75rem; height:.75rem; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
 .variants-table { min-width:0; margin-top:var(--space-4); padding:var(--space-3); --table-font-size:.56rem; --table-header-font-size:var(--text-xs); --table-cell-padding:.38rem .3rem; --table-border-color:#edf0f4; --table-row-height:1.6rem; --table-responsive-min-width:56rem; }
+// CHANGED (new): the search field above the table.
+.variants-tools { display:flex; margin-bottom:var(--space-2); }
 .variants-state { display:flex; min-height:4rem; align-items:center; justify-content:center; gap:var(--space-2); color:var(--color-text-muted); font-size:.7rem; }
 .variants-state p { margin:0; }
 .variants-state--error { flex-wrap:wrap; color:var(--color-danger); }

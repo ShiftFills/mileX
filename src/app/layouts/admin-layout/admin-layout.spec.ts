@@ -2,7 +2,9 @@
 import { provideHttpClient } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { of, throwError } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
+import { SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
 import { AdminLayout } from './admin-layout';
 
 /** Access token whose claims carry the given USER_ID (decoded by AuthService.userId()). */
@@ -56,16 +58,19 @@ describe('AdminLayout toolbar', () => {
     expect(root.querySelector('.admin-user__name')?.textContent).toContain('Sujan Saha');
     expect(root.querySelector('.admin-user__name small')?.textContent?.trim()).toBe('Admin');
     expect(userButton().getAttribute('aria-label')).toBe('Account menu for Sujan Saha, Admin');
+    // CHANGED: the global search names what it finds (customers have no screen to open).
     expect(root.querySelector('.admin-search input')?.getAttribute('placeholder')).toBe(
-      'Search orders, products, sellers, customers...',
+      'Search products, orders, returns, sellers...',
     );
     expect(root.querySelector('.admin-icon-button[aria-label="Notifications"]')).toBeTruthy();
     expect(root.querySelector('.admin-sidebar')?.textContent).toContain('Seller Verification');
     // CHANGED (new): the Admin menu, without My Orders (a customer screen); Order Management stays.
     const topLevel = Array.from(root.querySelectorAll('.admin-sidebar nav > ul > li > a span'), (label) => label.textContent?.trim());
     // CHANGED: Brands (Brand Management) follows Categories.
+    // CHANGED: Subcategories (Subcategory Management) between them.
     expect(topLevel).toEqual([
-      'Dashboard', 'Products', 'Categories', 'Brands', 'Order Management', 'Return Request', 'Seller Verification',
+      'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Order Management', 'Return Request',
+      'Seller Verification',
     ]);
     expect(root.querySelector('a[href="/admin/my-orders"]')).toBeNull();
   });
@@ -80,7 +85,9 @@ describe('AdminLayout toolbar', () => {
     expect(root.textContent).not.toContain('Sujan Saha');
     const sidebar = root.querySelector('.admin-sidebar')?.textContent ?? '';
     expect(sidebar).toContain('Order Management');
-    expect(sidebar).not.toContain('Seller Verification');
+    // CHANGED: Seller Verification is in the Seller menu too.
+    const topLevel = Array.from(root.querySelectorAll('.admin-sidebar nav > ul > li > a span'), (label) => label.textContent?.trim());
+    expect(topLevel).toEqual(['Products', 'Order Management', 'Return Request', 'Seller Verification']);
     // CHANGED (new): Brand Management is Admin only.
     expect(sidebar).not.toContain('Brands');
   });
@@ -157,5 +164,128 @@ describe('AdminLayout toolbar', () => {
     expect(root.querySelector('#admin-account-menu')).toBeNull();
     expect(root.textContent).not.toContain('Sujan Saha');
     expect(root.querySelector('.admin-icon-button[aria-label="Notifications"]')).toBeTruthy();
+  });
+});
+
+// CHANGED (new): the header's global search (it was a field with no search behind it).
+describe('AdminLayout global search', () => {
+  let fixture: ComponentFixture<AdminLayout>;
+  let root: HTMLElement;
+  let auth: AuthService;
+  let search: ReturnType<typeof vi.fn>;
+
+  const record = (module: string, id: number, title: string, extra: Partial<SearchRecord> = {}): SearchRecord =>
+    ({ module, id, title, price: null, ...extra });
+  /** Every module found something, CUSTOMERS / REFUNDS / SHIPMENTS included (they have no screen here). */
+  const everyModule: SearchResults = {
+    modules: [
+      { module: 'PRODUCTS', records: [record('PRODUCTS', 29, 'LG Smart LED TV', { sku: 'SKU0029', price: 2000 })] },
+      { module: 'VARIANTS', records: [record('VARIANTS', 23, 'Black Leather Strong', { productId: 16 })] },
+      { module: 'ORDERS', records: [record('ORDERS', 37, 'ORD0028')] },
+      { module: 'SELLERS', records: [record('SELLERS', 24, 'GreenMart Supplies')] },
+      { module: 'CUSTOMERS', records: [record('CUSTOMERS', 5, 'Pooja Sree')] },
+      { module: 'CATEGORIES', records: [record('CATEGORIES', 7, 'Fashion')] },
+      { module: 'BRANDS', records: [record('BRANDS', 4, 'Samsung Electronics')] },
+      { module: 'RETURNS', records: [record('RETURNS', 2, 'RET0002')] },
+      { module: 'REFUNDS', records: [record('REFUNDS', 3, 'REF0003')] },
+      { module: 'SHIPMENTS', records: [record('SHIPMENTS', 9, 'SHP0009')] },
+    ],
+  };
+
+  beforeEach(async () => {
+    search = vi.fn(() => of(everyModule));
+    await TestBed.configureTestingModule({
+      imports: [AdminLayout],
+      providers: [provideRouter([]), provideHttpClient(), { provide: SearchService, useValue: { search } }],
+    }).compileComponents();
+    auth = TestBed.inject(AuthService);
+  });
+
+  afterEach(() => auth.clearSession());
+
+  async function render(userType: string): Promise<void> {
+    auth.setSession(
+      { id: '60', email: '', firstName: 'Staff', lastName: '', userName: 'Staff', userType, userTypeId: 1 },
+      tokenFor(60),
+    );
+    fixture = TestBed.createComponent(AdminLayout);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    root = fixture.nativeElement as HTMLElement;
+  }
+
+  const field = (): HTMLInputElement => root.querySelector('#admin-global-search') as HTMLInputElement;
+  const groups = (): string[] =>
+    Array.from(root.querySelectorAll('.search-box__group'), (group) => group.textContent?.trim() ?? '');
+  async function type(text: string): Promise<void> {
+    field().value = text;
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  it('lists an Admin\'s results by module, only the modules with a screen to open', async () => {
+    await render('ADMIN');
+    await type('le');
+
+    expect(search).toHaveBeenCalledOnce();
+    expect(search).toHaveBeenCalledWith('le');
+    expect(groups()).toEqual([
+      'Products', 'Product variants', 'Orders', 'Return requests', 'Categories', 'Brands', 'Sellers',
+    ]);
+    expect(root.querySelector('.search-box__panel')?.textContent).not.toContain('Pooja Sree');
+    expect(root.querySelector('.search-box__panel')?.textContent).not.toContain('REF0003');
+  });
+
+  it('lists only the screens a Seller may open', async () => {
+    await render('SELLER');
+    await type('le');
+
+    // CHANGED: Sellers too (Sellers may open Seller Verification).
+    expect(groups()).toEqual(['Products', 'Product variants', 'Orders', 'Return requests', 'Sellers']);
+    expect(field().getAttribute('placeholder')).toBe('Search products, variants, orders, returns, sellers...');
+  });
+
+  it('opens a chosen record\'s screen with its title as the search (?q=)', async () => {
+    await render('ADMIN');
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    await type('ord');
+
+    const order = Array.from(root.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
+      option.textContent?.includes('ORD0028'),
+    )!;
+    order.click();
+    fixture.detectChanges();
+
+    expect(navigate).toHaveBeenCalledWith(['/admin/orders'], { queryParams: { q: 'ORD0028' } });
+    expect(field().value).toBe('');
+  });
+
+  it('opens the first module with results for Enter, with the typed text', async () => {
+    await render('ADMIN');
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    await type('lg tv');
+
+    root.querySelector('.admin-search form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    fixture.detectChanges();
+    expect(navigate).toHaveBeenCalledWith(['/admin/products/all'], { queryParams: { q: 'lg tv' } });
+  });
+
+  it('sends nothing for one character, and offers Try again after a failure', async () => {
+    await render('ADMIN');
+    await type('l');
+    expect(search).not.toHaveBeenCalled();
+
+    search.mockReturnValueOnce(throwError(() => new Error('down')));
+    await type('lg');
+    const alert = root.querySelector('.search-box__state--error');
+    expect(alert?.textContent).toContain('Search is not available right now.');
+
+    (alert?.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(groups()[0]).toBe('Products');
   });
 });

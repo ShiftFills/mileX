@@ -211,6 +211,116 @@ describe('AllProducts', () => {
     fixture.detectChanges();
   }
 
+  // CHANGED (new): the global search (GET search) and the typing debounce (300 ms).
+  /** The search API's answer: these PRODUCTS (and a CATEGORIES record, which this screen must not show). */
+  function searchAnswer(ids: number[]) {
+    return {
+      status: 'SUCCESS',
+      userType: 'ADMIN',
+      data: {
+        PRODUCTS: ids.map((id) => ({ MODULE: 'PRODUCTS', RECORD_ID: id, TITLE: `Product ${id}` })),
+        CATEGORIES: [{ MODULE: 'CATEGORIES', RECORD_ID: 3, TITLE: 'Mouse pads' }],
+      },
+    };
+  }
+
+  async function pause(): Promise<void> {
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    fixture.detectChanges();
+  }
+
+  /** The products/get read of one product the search found (Admin: no SELLER_ID). */
+  function productById(id: number, status: string | null = 'ACTIVE') {
+    return http.expectOne((req) =>
+      req.url.endsWith('/products/get') &&
+      req.params.get('PRODUCT_ID') === String(id) &&
+      req.params.get('CATEGORY_ID') === '-1' &&
+      req.params.get('BRAND_ID') === '-1' &&
+      req.params.get('SELLER_ID') === null &&
+      req.params.get('STATUS') === status &&
+      req.params.get('LIMIT') === '1' &&
+      req.params.get('OFFSET') === '0',
+    );
+  }
+
+  const text = (): string => (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+
+  // CHANGED (new): the search is the global search API's PRODUCTS (it searched the loaded page in the browser).
+  describe('search', () => {
+    it('shows every matching product, each read by its PRODUCT_ID with the filters, and never the page\'s others', async () => {
+      loadFirstPage();
+      component.setQuery(inputEvent('mouse'));
+      await pause();
+
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([4, 30]));
+      fixture.detectChanges();
+      productById(4).flush(response([{ ...API_PRODUCTS[1], IS_ACTIVE: 'ACTIVE' }], 1, 1, 1));
+      // Product 30 is not in the Active filter: no row.
+      productById(30).flush(response([], 0, 1, 1));
+      fixture.detectChanges();
+
+      expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
+      expect(component.visibleRows()[0]).toEqual(expect.objectContaining({ name: 'Wireless Mouse', stock: 0, status: 'Active' }));
+      expect(text()).toContain('Showing 1–1 of 1 products');
+      expect(text()).not.toContain('Samsung Galaxy S25');
+    });
+
+    it('searches again with the new filters when a filter changes', async () => {
+      loadFirstPage();
+      component.setQuery(inputEvent('mouse'));
+      await pause();
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([4]));
+      fixture.detectChanges();
+      productById(4).flush(response([{ ...API_PRODUCTS[1], IS_ACTIVE: 'ACTIVE' }], 1, 1, 1));
+      fixture.detectChanges();
+
+      component.setStatus('Inactive');
+      await pause();
+      http.expectOne((req) => req.url.endsWith('/products/get') && req.params.get('PRODUCT_ID') === '-1')
+        .flush(response([API_PRODUCTS[1]], 1));
+      // The kept search answer is reused; the product is read again with STATUS=INACTIVE.
+      http.expectNone((req) => req.url.endsWith('/search'));
+      productById(4, 'INACTIVE').flush(response([API_PRODUCTS[1]], 1, 1, 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.status)).toEqual(['Inactive']);
+    });
+
+    it('shows "No products found" without reading any product when PRODUCTS is empty, and the page again once cleared', async () => {
+      loadFirstPage();
+      component.setQuery(inputEvent('zzz'));
+      await pause();
+      http.expectOne('/api/search?search=zzz').flush(searchAnswer([]));
+      fixture.detectChanges();
+
+      http.expectNone((req) => req.url.endsWith('/products/get'));
+      expect(component.visibleRows()).toEqual([]);
+      expect(text()).toContain('No products found for “zzz”.');
+
+      component.setQuery(inputEvent(''));
+      await pause();
+      http.expectNone((req) => req.url.endsWith('/products/get') || req.url.endsWith('/search'));
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
+      expect(text()).toContain('of 12 products');
+    });
+
+    it('shows a failed search with Try again', async () => {
+      loadFirstPage();
+      component.setQuery(inputEvent('mouse'));
+      await pause();
+      http.expectOne('/api/search?search=mouse').flush('', { status: 503, statusText: 'Unavailable' });
+      fixture.detectChanges();
+      expect(text()).toContain('Products could not be searched. (HTTP 503)');
+
+      (Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find((button) => button.textContent?.includes('Try again')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([]));
+      fixture.detectChanges();
+      expect(text()).toContain('No products found for “mouse”.');
+    });
+  });
+
   /** Status tab labels with whitespace collapsed, e.g. "All Products (12)". */
   function tabLabels(): (string | undefined)[] {
     return Array.from(
@@ -332,8 +442,8 @@ describe('AllProducts', () => {
       http.expectNone((req) => req.url.endsWith('/seller_onboarding/get'));
     });
 
-    // CHANGED: category, brand and status go to the API with SELLER_ID; search filters the returned page.
-    it('sends the category, brand and status filters with SELLER_ID and searches the returned page', () => {
+    // CHANGED: category, brand and status go to the API with SELLER_ID (the search is the global search API, below).
+    it('sends the category, brand and status filters with SELLER_ID', () => {
       loadLookups();
       resolveSeller(44);
       expectSellerPage(44, 5, 0).flush(response(API_PRODUCTS, 2));
@@ -349,12 +459,32 @@ describe('AllProducts', () => {
 
       expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
       expect(tabLabels()).toEqual(['All Products', 'Active (1)', 'Inactive']);
+      http.expectNone((req) => req.url.endsWith('/seller_onboarding/get'));
+    });
 
-      component.setQuery(inputEvent('Galaxy'));
+    // CHANGED (new): a Seller's search shows only their own products: each match is read with SELLER_ID.
+    it('searches with the global search API and reads each match with the seller\'s SELLER_ID', async () => {
+      loadLookups();
+      resolveSeller(44);
+      expectSellerPage(44, 5, 0).flush(response(API_PRODUCTS, 2));
       fixture.detectChanges();
-      expect(component.visibleRows()).toEqual([]);
-      // Search is client-side and the seller lookup is cached, so neither triggers another request.
-      http.expectNone((req) => req.url.endsWith('/products/get') || req.url.endsWith('/seller_onboarding/get'));
+
+      component.setQuery(inputEvent('mouse'));
+      await pause();
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([4, 30]));
+      fixture.detectChanges();
+      const byId = (id: number) => (req: { url: string; params: { get(name: string): string | null } }) =>
+        req.url.endsWith('/products/get') && req.params.get('PRODUCT_ID') === String(id);
+      const four = http.expectOne(byId(4));
+      expect(four.request.urlWithParams).toBe(
+        '/api/products/get?PRODUCT_ID=4&CATEGORY_ID=-1&BRAND_ID=-1&SELLER_ID=44&STATUS=ACTIVE&LIMIT=1&OFFSET=0',
+      );
+      four.flush(response([{ ...API_PRODUCTS[1], IS_ACTIVE: 'ACTIVE' }], 1, 1, 1));
+      // Product 30 is another seller's: the API answers no row for this SELLER_ID.
+      http.expectOne(byId(30)).flush(response([], 0, 1, 1));
+      fixture.detectChanges();
+
+      expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
     });
 
     it('shows an error and loads no products when the user has no seller account', () => {
@@ -471,14 +601,6 @@ describe('AllProducts', () => {
     expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
     expect(tabLabels()).toEqual(['All Products', 'Active', 'Inactive (1)']);
     expect(fixture.nativeElement.textContent).toContain('Showing 1–1 of 1 products');
-
-    component.setQuery(inputEvent('Wireless'));
-    fixture.detectChanges();
-    expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
-    component.setQuery(inputEvent('Galaxy'));
-    fixture.detectChanges();
-    expect(component.visibleRows()).toEqual([]);
-    http.expectNone((req) => req.url.endsWith('/products/get'));
 
     component.setCategory(selectEvent(''));
     component.setBrand(selectEvent(''));

@@ -214,4 +214,76 @@ describe('OrderList', () => {
     expect(fixture.nativeElement.textContent).toContain('Sign in with a customer account');
     http.expectNone((request) => request.url.includes('customer_orders/get'));
   });
+
+  // CHANGED (new): search your orders (the global search's ORDERS, among the customer's own orders).
+  describe('search', () => {
+    const orderNumbers = (): string[] =>
+      Array.from(root.querySelectorAll('.my-order__id'), (id) => id.textContent?.trim() ?? '');
+    /** The search API's answer: these ORDERS (RECORD_ID: ORDER_ID, TITLE: order number). */
+    const searchAnswer = (orders: { id: number; number: string }[]) => ({
+      status: 'SUCCESS',
+      userType: 'CUSTOMER',
+      data: {
+        PRODUCTS: [{ MODULE: 'PRODUCTS', RECORD_ID: 15, TITLE: 'Head Set' }],
+        ORDERS: orders.map(({ id, number }) => ({ MODULE: 'ORDERS', RECORD_ID: id, TITLE: number })),
+      },
+    });
+    async function type(text: string): Promise<void> {
+      const input = root.querySelector('#order-search') as HTMLInputElement;
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      fixture.detectChanges();
+    }
+    async function settle(): Promise<void> {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('shows only the customer\'s orders the search found, every line of an order number', async () => {
+      await render(ordersResponse(2, [orderRow(15, 'ORD0005'), orderRow(16, 'ORD0006')]));
+      expect(orderNumbers()).toEqual(['#ORD0005', '#ORD0006']);
+
+      await type('ord0006');
+      http.expectOne('/api/search?search=ord0006').flush(searchAnswer([{ id: 16, number: 'ORD0006' }]));
+      // The customer's own orders are read to find it (with its second line, 17).
+      http.expectOne('/api/customer_orders/get?LIMIT=100&OFFSET=0').flush(
+        ordersResponse(3, [orderRow(15, 'ORD0005'), orderRow(16, 'ORD0006'), orderRow(17, 'ORD0006')]),
+      );
+      await settle();
+
+      expect(orderNumbers()).toEqual(['#ORD0006', '#ORD0006']);
+      expect(root.querySelector('.my-order__items strong')?.textContent).toContain('Head Settttt');
+    });
+
+    it('never shows an order that is not the customer\'s, and says "No orders found"', async () => {
+      await render(ordersResponse(1, [orderRow(15, 'ORD0005')]));
+      await type('ord0099');
+      http.expectOne('/api/search?search=ord0099').flush(searchAnswer([{ id: 99, number: 'ORD0099' }]));
+      http.expectOne('/api/customer_orders/get?LIMIT=100&OFFSET=0').flush(ordersResponse(1, [orderRow(15, 'ORD0005')]));
+      await settle();
+
+      expect(root.querySelector('app-order-card')).toBeNull();
+      expect(root.textContent).toContain('No orders found for “ord0099”.');
+    });
+
+    it('reads no orders when ORDERS is empty, and shows the history again without a request once cleared', async () => {
+      await render(ordersResponse(1, [orderRow(15, 'ORD0005')]));
+      await type('zzz');
+      http.expectOne('/api/search?search=zzz').flush(searchAnswer([]));
+      await settle();
+      http.expectNone((request) => request.url.includes('customer_orders/get'));
+      expect(root.textContent).toContain('No orders found for “zzz”.');
+
+      await type('');
+      http.expectNone((request) => request.url.includes('customer_orders/get') || request.url.endsWith('/search'));
+      expect(orderNumbers()).toEqual(['#ORD0005']);
+    });
+
+    it('offers no search to a customer without orders', async () => {
+      await render(ordersResponse(0, []));
+      expect(root.querySelector('#order-search')).toBeNull();
+    });
+  });
 });

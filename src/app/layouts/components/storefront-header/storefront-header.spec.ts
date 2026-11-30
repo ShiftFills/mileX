@@ -7,7 +7,7 @@ import { routes as appRoutes } from '../../../app.routes';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
-import { SearchModuleResults, SearchRecord, SearchResultsPage, SearchService } from '@core/services/search.service';
+import { SearchModuleResults, SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
 import { Product } from '@shared/models';
 import { StorefrontHeader } from './storefront-header';
 
@@ -226,14 +226,14 @@ describe('StorefrontHeader search suggestions', () => {
     categoryName: 'Electronics', price: 2000, ...overrides,
   });
   /** A search answer: PRODUCTS records with these RECORD_IDs, then any other modules. */
-  const page = (ids: number[], hasMore: boolean, nextOffset: number, others: SearchModuleResults[] = []): SearchResultsPage => ({
-    modules: [{ module: 'PRODUCTS', records: ids.map((id) => record(id)), hasMore }, ...others],
-    nextOffset,
+  // CHANGED: every result of the text (the API has no LIMIT / OFFSET pages).
+  const page = (ids: number[], others: SearchModuleResults[] = []): SearchResults => ({
+    modules: [{ module: 'PRODUCTS', records: ids.map((id) => record(id)) }, ...others],
   });
 
   beforeEach(async () => {
     localStorage.clear();
-    search = vi.fn(() => of(page([18, 19], true, 10)));
+    search = vi.fn(() => of(page([18, 19])));
     await TestBed.configureTestingModule({
       imports: [StorefrontHeader],
       providers: [
@@ -268,7 +268,8 @@ describe('StorefrontHeader search suggestions', () => {
     await fixture.whenStable();
   }
 
-  it('searches once typing pauses, with search, LIMIT and OFFSET, and lists the products', async () => {
+  // CHANGED: the text only (no LIMIT / OFFSET).
+  it('searches once typing pauses, with the text, and lists the products', async () => {
     await type('w');
     await type('wi');
     await type('wir');
@@ -277,7 +278,7 @@ describe('StorefrontHeader search suggestions', () => {
     await pause();
 
     expect(search).toHaveBeenCalledOnce();
-    expect(search).toHaveBeenCalledWith('wir', 10, 0);
+    expect(search).toHaveBeenCalledWith('wir');
     expect(field().getAttribute('role')).toBe('combobox');
     expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
     const first = root.querySelector('[role="option"]') as HTMLElement;
@@ -315,11 +316,11 @@ describe('StorefrontHeader search suggestions', () => {
   it('shows a section per module it can open, and leaves out the others', async () => {
     search.mockReturnValueOnce(
       of(
-        page([17], false, 10, [
-          { module: 'ORDERS', records: [record(37, { module: 'ORDERS', title: 'ORD0020' })], hasMore: true },
-          { module: 'CATEGORIES', records: [record(3, { module: 'CATEGORIES', title: 'Wireless Audio', price: null })], hasMore: false },
-          { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })], hasMore: false },
-          { module: 'VARIANTS', records: [record(6, { module: 'VARIANTS', title: 'No product ID' })], hasMore: false },
+        page([17], [
+          { module: 'ORDERS', records: [record(37, { module: 'ORDERS', title: 'ORD0020' })] },
+          { module: 'CATEGORIES', records: [record(3, { module: 'CATEGORIES', title: 'Wireless Audio', price: null })] },
+          { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })] },
+          { module: 'VARIANTS', records: [record(6, { module: 'VARIANTS', title: 'No product ID' })] },
         ]),
       ),
     );
@@ -330,8 +331,6 @@ describe('StorefrontHeader search suggestions', () => {
       'Products', 'Product variants', 'Categories',
     ]);
     expect(labels()).toEqual(['Wireless Mouse 17', 'Mouse - Black', 'Wireless Audio']);
-    // ORDERS had a full page, but it is not shown, so there is nothing more to show.
-    expect(panel()?.querySelector('.search-box__more')).toBeNull();
 
     (root.querySelectorAll('[role="option"]')[2] as HTMLElement).click();
     await fixture.whenStable();
@@ -340,8 +339,8 @@ describe('StorefrontHeader search suggestions', () => {
 
   it('opens a variant\'s product page', async () => {
     search.mockReturnValueOnce(
-      of(page([], false, 10, [
-        { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })], hasMore: false },
+      of(page([], [
+        { module: 'VARIANTS', records: [record(5, { module: 'VARIANTS', title: 'Mouse - Black', productId: 17 })] },
       ])),
     );
     await type('wi');
@@ -353,7 +352,7 @@ describe('StorefrontHeader search suggestions', () => {
   });
 
   it('shows no results for an answer with nothing it can show', async () => {
-    search.mockReturnValueOnce(of({ modules: [], nextOffset: 10 }));
+    search.mockReturnValueOnce(of({ modules: [] }));
     await type('zz');
     await pause();
 
@@ -361,8 +360,8 @@ describe('StorefrontHeader search suggestions', () => {
   });
 
   it('clears the results and cancels the search in flight when the field is emptied', async () => {
-    const answer = new Subject<SearchResultsPage>();
-    search.mockReturnValueOnce(of(page([18], false, 10))).mockReturnValueOnce(answer);
+    const answer = new Subject<SearchResults>();
+    search.mockReturnValueOnce(of(page([18]))).mockReturnValueOnce(answer);
     await type('wi');
     await pause();
     await type('wir');
@@ -381,18 +380,16 @@ describe('StorefrontHeader search suggestions', () => {
     expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
   });
 
-  it('adds the next page (OFFSET + LIMIT) with Show more results', async () => {
-    search.mockReturnValueOnce(of(page([18, 19], true, 10))).mockReturnValueOnce(of(page([19, 20], false, 20)));
+  // CHANGED: was "Show more results" (OFFSET + LIMIT). The API ignores OFFSET and answers every record at once, so
+  // a "more" request only repeated the same records.
+  it('shows every record of the text from one request, without Show more results', async () => {
+    search.mockReturnValueOnce(of(page([18, 19, 20, 21, 22, 23, 24, 25, 26, 27])));
     await type('wi');
     await pause();
 
-    (panel()?.querySelector('.search-box__more button') as HTMLButtonElement).click();
-    await fixture.whenStable();
-
-    expect(search).toHaveBeenLastCalledWith('wi', 10, 10);
-    // Product 19 came back on both pages: listed once.
-    expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19', 'Wireless Mouse 20']);
+    expect(labels().length).toBe(10);
     expect(panel()?.querySelector('.search-box__more')).toBeNull();
+    expect(search).toHaveBeenCalledOnce();
   });
 
   it('shows a plain message for a failed search, never the API text, and Try again repeats it', async () => {
@@ -410,7 +407,7 @@ describe('StorefrontHeader search suggestions', () => {
     await fixture.whenStable();
 
     expect(search).toHaveBeenCalledTimes(2);
-    expect(search).toHaveBeenLastCalledWith('wi', 10, 0);
+    expect(search).toHaveBeenLastCalledWith('wi');
     expect(labels()).toEqual(['Wireless Mouse 18', 'Wireless Mouse 19']);
   });
 

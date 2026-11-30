@@ -81,7 +81,8 @@ export class SearchBox {
   readonly value = input('');
   readonly submitLabel = input('Search');
   readonly buttonSize = input<'normal' | 'small'>('small');
-  readonly buttonVariant = input<'primary' | 'accent'>('primary');
+  // CHANGED: also 'icon' (a plain icon button, e.g. in the Admin header's search).
+  readonly buttonVariant = input<'primary' | 'accent' | 'icon'>('primary');
   readonly iconOnly = input(false);
   /** The suggestion dropdown under the field (a combobox list); null, the default, leaves it out. */
   // CHANGED (new)

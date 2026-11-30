@@ -18,8 +18,12 @@ export const API_ENDPOINTS = {
   },
   // CHANGED (new): Admin Category Management (requires an Admin access token).
   categoryManagement: {
-    /** GET `?CATEGORY_ID=-1&LIMIT=…&OFFSET=…` (-1: every category, parents and subcategories). */
-    get: 'category_management/get',
+    /**
+     * The Admin listing: GET `?CATEGORY_ID=-1&STATUS=-1` (-1: every category, parents and subcategories, of every
+     * status), the whole list in one answer (no LIMIT / OFFSET).
+     */
+    // CHANGED: admincat (it was category_management/get, read 100 at a time with LIMIT / OFFSET).
+    get: 'admincat',
     /** POST `{ CATEGORY_NAME, PARENT_CATEGORY_ID, CATEGORY_IMAGE, DESCRIPTION, STATUS, CREATED_BY }`. */
     insert: 'category_management/insert',
     /** PUT `{ CATEGORY_ID, CATEGORY_NAME, PARENT_CATEGORY_ID, CATEGORY_IMAGE, DESCRIPTION, STATUS, UPDATED_BY }`. */
@@ -27,10 +31,28 @@ export const API_ENDPOINTS = {
     /** DELETE with body `{ CATEGORY_ID }`. */
     delete: 'category_management/delete',
   },
+  // CHANGED (new): Admin Subcategory Management (requires an Admin access token): the sub_category records the product
+  // and brand forms list under a category (productLookups.subCategories).
+  subCategoryManagement: {
+    /** GET `?CATEGORY_ID=…&SUB_CATEGORY_ID=-1&STATUS=…` (-1: every category / subcategory / status; STATUS -1 by default). */
+    get: 'adminsubcat',
+    /** POST `{ SUB_CATEGORY_NAME, CATEGORY_ID, STATUS, CREATED_BY }` (STATUS "YES" for an active subcategory). */
+    insert: 'sub_category/insert',
+    /** PUT `{ SUB_CATEGORY_ID, CATEGORY_ID, SUB_CATEGORY_NAME, STATUS, UPDATED_BY }`. */
+    update: 'sub_category/update',
+    /** DELETE with body `{ SUB_CATEGORY_ID, CATEGORY_ID }`. */
+    delete: 'sub_category/delete',
+  },
   // CHANGED (new): Admin Brand Management (requires an Admin access token). STATUS is "ACTIVE" / "INACTIVE".
   brandManagement: {
-    /** GET `?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&LIMIT=…&OFFSET=…` (-1: every brand / category / subcategory). */
-    get: 'brand_management/get',
+    /**
+     * The Admin listing: GET `?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&STATUS=…` (-1: every brand / category /
+     * subcategory / status; STATUS otherwise ACTIVE or INACTIVE), the whole filtered list in one answer (no LIMIT /
+     * OFFSET).
+     */
+    // CHANGED: adminbrand (it was brand_management/get, a LIMIT / OFFSET page; the brand dropdowns of the product
+    // forms still read brand_management/get through productLookups.brands).
+    get: 'adminbrand',
     /** POST `{ BRAND_NAME, BRAND_LOGO, DESCRIPTION, STATUS, CATEGORY_ID, SUB_CATEGORY_ID, CREATED_BY }`. */
     insert: 'brand_management/insert',
     /** PUT `{ BRAND_ID, BRAND_NAME, BRAND_LOGO, DESCRIPTION, STATUS, CATEGORY_ID, SUB_CATEGORY_ID, UPDATED_BY }`. */
@@ -72,6 +94,10 @@ export const API_ENDPOINTS = {
   sellerVerification: {
     get: 'seller_verification/get',
     updateDecision: 'seller_approve_reject/update',
+    // CHANGED (new): the Admin Export button. GET `?BUSINESS_TYPE_ID=…&SELLER_ID=…&DOCUMENT_VERIFICATION_STATUS=…&DAYS=…`
+    // (-1: every business type / seller), the listing's filters; it answers with the file to download (an error is the
+    // usual JSON envelope).
+    export: 'seller_verification/export',
   },
   user: {
     login: 'user/login',
@@ -146,6 +172,9 @@ export const API_ENDPOINTS = {
   returnRequests: {
     get: 'return_request/get',
     update: 'return_request/update',
+    // CHANGED (new): the Admin Export button. GET `?DAYS=…&RETURN_STATUS=…&RETURN_REASON=…` (-1: every status / reason),
+    // the listing's filters; it answers with the file to download (an error is the usual JSON envelope).
+    export: 'return_request/export',
     // CHANGED (new): the customer's Cancel / Return Item request. POST `{ ORDER_NUMBER, REASON_ID, RETURN_DESCRIPTION }`
     // (the access token identifies the customer); REASON_ID from return_reason/get.
     insert: 'return_request',
@@ -181,8 +210,9 @@ export const API_ENDPOINTS = {
      */
     get: 'offer_discount/get',
   },
-  // CHANGED (new): the storefront header search (guests and customers). GET `?search=…&LIMIT=…&OFFSET=…`: one page of
-  // matching products. Read by SearchService; the row fields it maps are listed there.
+  // CHANGED (new): the global search (every login type; guests need no access token). GET `?search=…`: up to 10 records
+  // per module (PRODUCTS, VARIANTS, ORDERS, SELLERS, CUSTOMERS, CATEGORIES, BRANDS, RETURNS, REFUNDS, SHIPMENTS).
+  // CHANGED: no LIMIT / OFFSET: the API ignores them. Read by SearchService; the row fields it maps are listed there.
   search: {
     get: 'search',
   },

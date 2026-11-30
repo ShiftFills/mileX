@@ -1794,6 +1794,111 @@ describe('OrderService', () => {
     });
   });
 
+  // CHANGED (new): the Admin Return Request Export button (GET return_request/export), answered with a file.
+  describe('exportReturnRequests', () => {
+    const EXPORT_URL = 'https://api.example.test/api/return_request/export';
+    const EXPORTED_ON = new Date(2026, 10, 30, 10, 0);
+    const defaults = { DAYS: 30, RETURN_STATUS: -1, RETURN_REASON: -1 };
+    const XLSX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+    const jsonBlob = (body: unknown): Blob => new Blob([JSON.stringify(body)], { type: 'application/json' });
+    const bytes = async (blob: Blob): Promise<number[]> => Array.from(new Uint8Array(await blob.arrayBuffer()));
+
+    it('sends DAYS=30&RETURN_STATUS=-1&RETURN_REASON=-1 by default and asks for a file', () => {
+      service.exportReturnRequests(defaults, EXPORTED_ON).subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.method).toBe('GET');
+      expect(request.request.responseType).toBe('blob');
+      expect(request.request.urlWithParams).toBe(`${EXPORT_URL}?DAYS=30&RETURN_STATUS=-1&RETURN_REASON=-1`);
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('sends the selected date range, status and reason', () => {
+      service.exportReturnRequests({ DAYS: 90, RETURN_STATUS: 25, RETURN_REASON: 19 }, EXPORTED_ON).subscribe();
+
+      const request = http.expectOne((candidate) => candidate.url === EXPORT_URL);
+      expect(request.request.urlWithParams).toBe(`${EXPORT_URL}?DAYS=90&RETURN_STATUS=25&RETURN_REASON=19`);
+      request.flush(new Blob(['a,b'], { type: 'text/csv' }));
+    });
+
+    it('saves the file under the name Content-Disposition gives, in the format of its content', async () => {
+      const result = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob([XLSX_BYTES]), {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="Return_Request_Report_30_days.xlsx"',
+        },
+      });
+
+      const exported = await result;
+      expect(exported.fileName).toBe('Return_Request_Report_30_days.xlsx');
+      expect(exported.file.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      expect(await bytes(exported.file)).toEqual(Array.from(XLSX_BYTES));
+    });
+
+    it('names a file without Content-Disposition return-requests-export-<date>, and starts a CSV with a byte order mark', async () => {
+      const result = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob(['Return ID,Order No\n2,ORD0020']), {
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+      });
+
+      const exported = await result;
+      expect(exported.fileName).toBe('return-requests-export-2026-11-30.csv');
+      expect(exported.file.type).toBe('text/csv;charset=utf-8');
+      expect((await bytes(exported.file)).slice(0, 3)).toEqual([0xef, 0xbb, 0xbf]);
+    });
+
+    it('reports a FAILED envelope sent instead of a file with its message', async () => {
+      const result = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ STATUS: 'FAILED', MESSAGE: 'No return requests found for the selected filters' }),
+        { headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+      );
+
+      await expect(result).rejects.toThrow('No return requests found for the selected filters');
+    });
+
+    it('reports JSON data or an empty body as no file to download', async () => {
+      const rows = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'SUCCESS', data: [{ RETURN_ID: 2 }] }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+      await expect(rows).rejects.toThrow('The return request export API returned no file to download.');
+
+      const empty = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(new Blob([]));
+      await expect(empty).rejects.toThrow('The return request export API returned an empty file.');
+    });
+
+    it('reads the API message from a failed request\'s Blob body', async () => {
+      const failed = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(
+        jsonBlob({ status: 'FAILED', message: 'Export is temporarily unavailable' }),
+        { status: 500, statusText: 'Server Error' },
+      );
+      const error = await failed.catch((caught: unknown) => caught);
+      expect(service.returnExportErrorMessage(error)).toBe('Export is temporarily unavailable');
+
+      const bare = firstValueFrom(service.exportReturnRequests(defaults, EXPORTED_ON));
+      http.expectOne((candidate) => candidate.url === EXPORT_URL).flush(null, { status: 502, statusText: 'Bad Gateway' });
+      expect(service.returnExportErrorMessage(await bare.catch((caught: unknown) => caught)))
+        .toBe('Return requests could not be exported. (HTTP 502)');
+    });
+
+    it('rejects invalid filters without a request', async () => {
+      await expect(firstValueFrom(service.exportReturnRequests({ ...defaults, DAYS: 0 }))).rejects.toThrow(
+        'The return request date filter must be a positive number of days.',
+      );
+      await expect(firstValueFrom(service.exportReturnRequests({ ...defaults, RETURN_STATUS: 0 }))).rejects.toThrow(
+        'RETURN_STATUS must be -1 or a positive safe integer.',
+      );
+      await expect(firstValueFrom(service.exportReturnRequests({ ...defaults, RETURN_REASON: Number.NaN })))
+        .rejects.toThrow('RETURN_REASON must be -1 or a positive safe integer.');
+      http.expectNone((candidate) => candidate.url === EXPORT_URL);
+    });
+  });
+
   it('loads order counts for the selected date range and maps the response', () => {
     let result: unknown;
     service.getManagementCounts(30).subscribe((counts) => (result = counts));

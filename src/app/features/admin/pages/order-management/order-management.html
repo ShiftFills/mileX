@@ -39,8 +39,9 @@
     <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2 gap-lg-3 py-2">
       <label class="admin-list-search">
         <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <!-- CHANGED: an Admin's search is the global search (every order of the filters, by the search API). -->
         <app-input class="admin-list-search-control" inputId="admin-order-search" name="orderSearch"
-          [placeholder]="isSeller ? 'Search by order number, customer name, mobile…' : 'Search by order number, customer, mobile, product…'"
+          [placeholder]="isSeller ? 'Search by order number, customer name, mobile…' : 'Search orders…'"
           size="compact" [value]="query()" (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search orders</span>
       </label>
@@ -102,18 +103,14 @@
     <ng-template #paymentCell let-order><app-badge [tone]="paymentTone(order.paymentStatus)" size="compact">{{ order.paymentStatus }}</app-badge></ng-template>
     <ng-template #orderStatusCell let-order><app-badge [tone]="orderTone(order.orderStatus)" size="compact">{{ order.orderStatus }}</app-badge></ng-template>
     <ng-template #shippingCell let-order><app-badge [tone]="shippingTone(order.shippingStatus)" size="compact">{{ order.shippingStatus }}</app-badge></ng-template>
-    <!-- CHANGED (new): Admin: Manage (details and status update); Seller: View (details only). -->
+    <!-- CHANGED: Manage (details and status update) for Admins and Sellers (Sellers had View, details only). -->
     <ng-template #actionsCell let-order>
-      <button type="button" class="order-action" [attr.aria-label]="(canUpdate ? 'Manage order ' : 'View order ') + order.orderNo"
+      <button type="button" class="order-action" [attr.aria-label]="'Manage order ' + order.orderNo"
         (click)="openDetails(order.id, $event.currentTarget)">
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          @if (canUpdate) {
-            <path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" />
-          } @else {
-            <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z" /><circle cx="8" cy="8" r="2" />
-          }
+          <path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" />
         </svg>
-        <span>{{ canUpdate ? 'Manage' : 'View' }}</span>
+        <span>Manage</span>
       </button>
     </ng-template>
 
@@ -145,13 +142,24 @@
         <span>{{ loadError() }}</span>
         <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
       </div>
+    } @else if (search.loading()) {
+      <!-- CHANGED (new): the Admin search's states (the table shows only its orders). -->
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Searching orders…
+      </div>
+    } @else if (search.failed()) {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ searchError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="search.retry()">Try again</button>
+      </div>
     } @else {
+      <!-- CHANGED: a search with no match says "No orders found" (Admin and Seller). -->
       <app-table
         class="admin-list-table orders-table"
         ariaLabel="Orders"
         [columns]="tableColumns()"
         [rows]="visibleRows()"
-        [emptyMessage]="hasActiveFilters() ? 'No orders match these filters.' : 'No orders were placed in this date range.'"
+        [emptyMessage]="searchedText() ? 'No orders found for “' + searchedText() + '”.' : hasActiveFilters() ? 'No orders match these filters.' : 'No orders were placed in this date range.'"
       />
       <!-- Total: total_records for a Seller (API paging), the filtered list length for an Admin. -->
       <app-pagination ariaLabel="Order pages" itemLabel="orders" [page]="currentPage()" [pageSize]="pageSize"
@@ -160,7 +168,7 @@
   </section>
 </main>
 
-<!-- CHANGED (new): the order's details; Admins update its order, payment and shipping statuses here. -->
+<!-- CHANGED (new): the order's details; Admins and Sellers update its order, payment and shipping statuses here. -->
 @if (activeRow(); as order) {
   <app-dialog (closed)="closeDetails()">
     <section #detailsDialog class="order-dialog" role="dialog" aria-modal="true" aria-labelledby="order-dialog-title"
@@ -192,71 +200,66 @@
         }
       </dl>
 
-      @if (canUpdate) {
-        <form class="order-dialog__form" novalidate (submit)="$event.preventDefault(); saveStatuses()">
-          <h3 class="order-dialog__section">Update status</h3>
-          @if (statusLookupFailed()) {
-            <div class="order-dialog__alert" role="alert">
-              <span>Some status options could not be loaded, so the order cannot be updated right now.</span>
-              <button type="button" class="btn btn-link btn-sm" [disabled]="saving()" (click)="retryFailedStatusLookups()">Retry</button>
-            </div>
-          }
-          <div class="row g-2 g-md-3">
-            <div class="col-12 col-md-4">
-              <label class="order-field__label" for="update-order-status">Order status <b aria-hidden="true">*</b></label>
-              <app-select inputId="update-order-status" name="updateOrderStatus" size="compact"
-                [value]="statusForm().orderStatus" [required]="true"
-                [disabled]="saving() || orderStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('orderStatus', $event)">
-                <option value="" disabled>Select order status</option>
-                @for (option of updateOrderStatusOptions(); track option.id) {
-                  <option [value]="option.id">{{ option.label }}</option>
-                }
-              </app-select>
-            </div>
-            <div class="col-12 col-md-4">
-              <label class="order-field__label" for="update-payment-status">Payment status <b aria-hidden="true">*</b></label>
-              <app-select inputId="update-payment-status" name="updatePaymentStatus" size="compact"
-                [value]="statusForm().paymentStatus" [required]="true"
-                [disabled]="saving() || paymentStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('paymentStatus', $event)">
-                <option value="" disabled>Select payment status</option>
-                @for (option of updatePaymentStatusOptions(); track option.id) {
-                  <option [value]="option.id">{{ option.label }}</option>
-                }
-              </app-select>
-            </div>
-            <div class="col-12 col-md-4">
-              <label class="order-field__label" for="update-shipping-status">Shipping status <b aria-hidden="true">*</b></label>
-              <app-select inputId="update-shipping-status" name="updateShippingStatus" size="compact"
-                [value]="statusForm().shippingStatus" [required]="true"
-                [disabled]="saving() || shippingStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('shippingStatus', $event)">
-                <option value="" disabled>Select shipping status</option>
-                @for (option of updateShippingStatusOptions(); track option.id) {
-                  <option [value]="option.id">{{ option.label }}</option>
-                }
-              </app-select>
-            </div>
+      <!-- CHANGED: for Sellers too (it was Admins only). -->
+      <form class="order-dialog__form" novalidate (submit)="$event.preventDefault(); saveStatuses()">
+        <h3 class="order-dialog__section">Update status</h3>
+        @if (statusLookupFailed()) {
+          <div class="order-dialog__alert" role="alert">
+            <span>Some status options could not be loaded, so the order cannot be updated right now.</span>
+            <button type="button" class="btn btn-link btn-sm" [disabled]="saving()" (click)="retryFailedStatusLookups()">Retry</button>
           </div>
+        }
+        <div class="row g-2 g-md-3">
+          <div class="col-12 col-md-4">
+            <label class="order-field__label" for="update-order-status">Order status <b aria-hidden="true">*</b></label>
+            <app-select inputId="update-order-status" name="updateOrderStatus" size="compact"
+              [value]="statusForm().orderStatus" [required]="true"
+              [disabled]="saving() || orderStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('orderStatus', $event)">
+              <option value="" disabled>Select order status</option>
+              @for (option of updateOrderStatusOptions(); track option.id) {
+                <option [value]="option.id">{{ option.label }}</option>
+              }
+            </app-select>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="order-field__label" for="update-payment-status">Payment status <b aria-hidden="true">*</b></label>
+            <app-select inputId="update-payment-status" name="updatePaymentStatus" size="compact"
+              [value]="statusForm().paymentStatus" [required]="true"
+              [disabled]="saving() || paymentStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('paymentStatus', $event)">
+              <option value="" disabled>Select payment status</option>
+              @for (option of updatePaymentStatusOptions(); track option.id) {
+                <option [value]="option.id">{{ option.label }}</option>
+              }
+            </app-select>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="order-field__label" for="update-shipping-status">Shipping status <b aria-hidden="true">*</b></label>
+            <app-select inputId="update-shipping-status" name="updateShippingStatus" size="compact"
+              [value]="statusForm().shippingStatus" [required]="true"
+              [disabled]="saving() || shippingStatusLoadStatus() !== 'success'" (valueChange)="setStatusField('shippingStatus', $event)">
+              <option value="" disabled>Select shipping status</option>
+              @for (option of updateShippingStatusOptions(); track option.id) {
+                <option [value]="option.id">{{ option.label }}</option>
+              }
+            </app-select>
+          </div>
+        </div>
 
-          @if (saveError()) {
-            <p class="order-dialog__error" role="alert">{{ saveError() }}</p>
-          }
+        @if (saveError()) {
+          <p class="order-dialog__error" role="alert">{{ saveError() }}</p>
+        }
 
-          <footer class="order-dialog__actions">
-            <p class="order-dialog__hint" aria-live="polite">
-              @if (!formComplete()) { Select an order, payment and shipping status. }
-              @else if (!formChanged()) { Change a status to update this order. }
-            </p>
-            <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeDetails()">Cancel</app-button>
-            <app-button variant="accent" size="small" type="submit" [disabled]="!canSave()" [loading]="saving()">
-              {{ saving() ? 'Updating…' : 'Update Order' }}
-            </app-button>
-          </footer>
-        </form>
-      } @else {
         <footer class="order-dialog__actions">
-          <app-button variant="outline" size="small" (clicked)="closeDetails()">Close</app-button>
+          <p class="order-dialog__hint" aria-live="polite">
+            @if (!formComplete()) { Select an order, payment and shipping status. }
+            @else if (!formChanged()) { Change a status to update this order. }
+          </p>
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeDetails()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [disabled]="!canSave()" [loading]="saving()">
+            {{ saving() ? 'Updating…' : 'Update Order' }}
+          </app-button>
         </footer>
-      }
+      </form>
     </section>
   </app-dialog>
 }

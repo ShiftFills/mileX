@@ -1,15 +1,16 @@
-// CHANGED (new): Admin Brand Management API (brand_management/get, insert, update, delete).
+// CHANGED (new): Admin Brand Management API (the listing from adminbrand; brand_management/insert, update, delete).
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
-import { BrandFormValue, BrandManagementService, BrandPage } from './brand-management.service';
+import { Brand, BrandFormValue, BrandManagementService } from './brand-management.service';
 
 const ADMIN_USER_ID = 3;
-const GET_URL = '/api/brand_management/get';
-const getUrl = (categoryId: number, subCategoryId: number, limit: number, offset: number): string =>
-  `${GET_URL}?BRAND_ID=-1&CATEGORY_ID=${categoryId}&SUB_CATEGORY_ID=${subCategoryId}&LIMIT=${limit}&OFFSET=${offset}`;
+// CHANGED: the listing is adminbrand, the whole filtered list (it was brand_management/get with LIMIT and OFFSET).
+const LIST_URL = '/api/adminbrand';
+const listUrl = (categoryId: number, subCategoryId: number, status: string | number): string =>
+  `${LIST_URL}?BRAND_ID=-1&CATEGORY_ID=${categoryId}&SUB_CATEGORY_ID=${subCategoryId}&STATUS=${status}`;
 
 function tokenWithClaims(claims: Record<string, unknown>): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
@@ -43,16 +44,18 @@ describe('BrandManagementService', () => {
     localStorage.clear();
   });
 
-  describe('loadPage', () => {
-    it('sends -1 for every brand, category and subcategory with LIMIT and OFFSET, and maps the brands', () => {
-      let page: BrandPage | undefined;
-      service.loadPage({ limit: 10, offset: 0 }).subscribe((result) => (page = result));
+  // CHANGED: GET adminbrand?BRAND_ID=-1&CATEGORY_ID=…&SUB_CATEGORY_ID=…&STATUS=…, one request for the whole list (it was
+  // loadPage, a brand_management/get page with LIMIT / OFFSET; loadBrand, which read one brand for the search, is gone).
+  describe('loadAll', () => {
+    it('sends -1 for every brand, category, subcategory and status, without LIMIT or OFFSET, and maps the brands', () => {
+      let brands: Brand[] | undefined;
+      service.loadAll().subscribe((result) => (brands = result));
 
-      const request = http.expectOne(getUrl(-1, -1, 10, 0));
+      const request = http.expectOne(listUrl(-1, -1, -1));
       expect(request.request.method).toBe('GET');
+      expect(request.request.urlWithParams).toBe(listUrl(-1, -1, -1));
       request.flush({
         status: 'SUCCESS',
-        total_records: 25,
         data: [
           {
             BRAND_ID: 4, BRAND_NAME: ' Samsung ', BRAND_LOGO: 'brands/samsung.png', DESCRIPTION: 'Samsung electronics brand',
@@ -64,8 +67,7 @@ describe('BrandManagementService', () => {
         ],
       });
 
-      expect(page?.total).toBe(25);
-      expect(page?.brands).toEqual([
+      expect(brands).toEqual([
         {
           id: 4, name: 'Samsung', description: 'Samsung electronics brand', logo: 'brands/samsung.png',
           imageKey: 'brands/samsung.png', status: 'ACTIVE', categoryId: 3, categoryName: 'Electronics', subCategoryId: 2,
@@ -83,22 +85,38 @@ describe('BrandManagementService', () => {
       ]);
     });
 
-    it('filters by category and subcategory on the server and reports no total when the API sends none', () => {
-      let page: BrandPage | undefined;
-      service.loadPage({ categoryId: 3, subCategoryId: 2, limit: 10, offset: 20 }).subscribe((result) => (page = result));
-      http.expectOne(getUrl(3, 2, 10, 20)).flush({ status: 'SUCCESS', data: [] });
-      expect(page).toEqual({ brands: [], total: null });
+    it('sends the selected category, subcategory and status, and keeps a brand listed twice once', () => {
+      let brands: Brand[] | undefined;
+      service.loadAll({ categoryId: 3, subCategoryId: 2, status: 'INACTIVE' }).subscribe((result) => (brands = result));
+      http.expectOne(listUrl(3, 2, 'INACTIVE')).flush({
+        status: true,
+        data: [
+          { BRAND_ID: 7, BRAND_NAME: 'Dell', STATUS: 'INACTIVE', CATEGORY_ID: 3, SUB_CATEGORY_ID: 2 },
+          { BRAND_ID: 7, BRAND_NAME: 'Dell', STATUS: 'INACTIVE', CATEGORY_ID: 3, SUB_CATEGORY_ID: 2 },
+        ],
+      });
+      expect(brands?.map((brand) => brand.id)).toEqual([7]);
     });
 
-    it('reports the API message of a failed read and refuses invalid paging without a request', () => {
-      let error: unknown;
-      service.loadPage({ limit: 10, offset: 0 }).subscribe({ error: (value: unknown) => (error = value) });
-      http.expectOne(getUrl(-1, -1, 10, 0)).flush({ status: 'FAILED', message: 'Access token is required' });
-      expect((error as Error).message).toBe('Access token is required');
+    it('is an empty list for no data, and reports a failed read, an invalid list and invalid IDs (without a request)', () => {
+      const results: unknown[] = [];
+      const capture = { next: (value: unknown) => results.push(value), error: (error: unknown) => results.push(error) };
+      for (const body of [
+        { status: 'SUCCESS', data: [] },
+        { status: 'SUCCESS', data: null },
+        { status: 'FAILED', message: 'Access token is required' },
+        { status: 'SUCCESS', data: { BRAND_ID: 4 } },
+      ]) {
+        service.loadAll().subscribe(capture);
+        http.expectOne(listUrl(-1, -1, -1)).flush(body);
+      }
+      expect(results).toEqual([
+        [], [], new Error('Access token is required'), new Error('The brand API returned an invalid brand list.'),
+      ]);
 
-      for (const query of [{ limit: 0, offset: 0 }, { limit: 10, offset: -1 }, { categoryId: 0, limit: 10, offset: 0 }]) {
+      for (const query of [{ categoryId: 0 }, { subCategoryId: -2 }]) {
         let rangeError: unknown;
-        service.loadPage(query).subscribe({ error: (value: unknown) => (rangeError = value) });
+        service.loadAll(query).subscribe({ error: (value: unknown) => (rangeError = value) });
         expect(rangeError).toBeInstanceOf(RangeError);
       }
       http.expectNone(() => true);
@@ -194,8 +212,8 @@ describe('BrandManagementService', () => {
     );
     expect(service.getErrorMessage(error)).toBe('Brand is mapped to products');
 
-    service.loadPage({ limit: 10, offset: 0 }).subscribe({ error: (value: unknown) => (error = value) });
-    http.expectOne(getUrl(-1, -1, 10, 0)).flush('', { status: 500, statusText: 'Server Error' });
+    service.loadAll().subscribe({ error: (value: unknown) => (error = value) });
+    http.expectOne(listUrl(-1, -1, -1)).flush('', { status: 500, statusText: 'Server Error' });
     expect(service.getErrorMessage(error, 'Brands could not be loaded.')).toBe('Brands could not be loaded. (HTTP 500)');
   });
 });

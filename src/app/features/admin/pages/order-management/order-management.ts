@@ -29,12 +29,14 @@ import { Select } from '@shared/components/select/select';
 import { StatCard, StatCardIcon, StatCardTone } from '@shared/components/stat-card/stat-card';
 import { Table, TableCellContext, TableColumn, TableHeaderContext } from '@shared/components/table/table';
 import { AuthService } from '@core/services/auth.service';
+import { SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { StatusOption } from '@shared/models/api.model';
 import { DateFilterOption, SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { eventValue } from '@shared/utils/form-events';
 import { saveFile } from '@shared/utils/file-download';
+import { applySearchFromUrl, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
   OrderExportQuery, OrderManagementCounts, OrderManagementOrder, OrderService,
 } from '@features/orders/services/order.service';
@@ -249,7 +251,7 @@ const EMPTY_FORM: StatusForm = { orderStatus: '', paymentStatus: '', shippingSta
  *   order's details open in a dialog where its order, payment and shipping statuses are updated with PUT
  *   place_order/update.
  * - Seller: the same endpoint with SELLER_ID, SEARCH, LIMIT and OFFSET (searched and paged by the API), with the
- *   summary cards from that response. Sellers can view an order's details, but not change its statuses.
+ *   summary cards from that response. Sellers update their orders' statuses in the same dialog as Admins.
  * - Export (both): order_dashboard/export with the filters the table shows now, saved as the file the API sends.
  * Every status name and ID comes from the status lookups (all_status/get, payment_status/get, shipping_status/get).
  */
@@ -268,6 +270,8 @@ export class OrderManagement {
   private readonly sellerVerificationService = inject(SellerVerificationService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
   private readonly toast = inject(ToastService);
+  // CHANGED (new): the Admin's search is the global search (GET search, its ORDERS).
+  private readonly searchService = inject(SearchService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   // CHANGED (new): saving the exported file.
@@ -275,9 +279,8 @@ export class OrderManagement {
   // Sellers see only their own orders, searched and paged by the API (SELLER_ID, SEARCH, LIMIT, OFFSET) with the
   // summary cards from the same response. Admins keep the existing requests.
   protected readonly isSeller = inject(AuthService).user()?.userType?.trim().toUpperCase() === 'SELLER';
-  /** Only Admins change an order's statuses (PUT place_order/update); Sellers see them read-only. */
-  // CHANGED (new)
-  protected readonly canUpdate = !this.isSeller;
+  // CHANGED: Sellers change their orders' statuses too (PUT place_order/update), so there is no read-only mode: the
+  // canUpdate flag (Admins only) is removed.
   protected readonly pageSize = this.isSeller ? SELLER_PAGE_SIZE : PAGE_SIZE;
   /** Seller only: total_records of the current API query (Admin pages its full list in the browser). */
   private readonly totalRecords = signal(0);
@@ -475,7 +478,6 @@ export class OrderManagement {
   });
   protected readonly canSave = computed(
     () =>
-      this.canUpdate &&
       !this.saving() &&
       !this.statusLookupsLoading() &&
       !this.statusLookupFailed() &&
@@ -493,6 +495,8 @@ export class OrderManagement {
   private readonly actionsCell = viewChild<TemplateRef<TableCellContext<OrderRow>>>('actionsCell');
 
   constructor() {
+    // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
+    applySearchFromUrl((text) => this.applyQuery(text));
     toObservable(this.dateFilterRetry)
       .pipe(
         switchMap(() => {
@@ -771,16 +775,45 @@ export class OrderManagement {
     ];
   });
 
+  /**
+   * Admin: the search text's orders, from the global search's ORDERS (debounced, the latest text only): their
+   * RECORD_IDs (ORDER_IDs) and TITLEs (order numbers). The Admin list holds every order of the filters, so the matches
+   * are shown from it with all their columns and actions. A Seller's search stays the order listing API's SEARCH
+   * (server-side, with paging), so its text is never sent here.
+   */
+  // CHANGED (new): replaces the Admin search of order numbers, customers, mobiles and products in the browser.
+  protected readonly search = screenSearch(
+    computed(() => (this.isSeller ? '' : this.query())),
+    (term) =>
+      this.searchService.search(term).pipe(
+        map((results) => {
+          const records = moduleRecords(results, 'ORDERS');
+          return {
+            ids: new Set(records.map((record) => record.id)),
+            orderNumbers: new Set(records.map((record) => record.title.toUpperCase())),
+          };
+        }),
+      ),
+  );
+  // CHANGED (new)
+  protected readonly searchError = computed(() => {
+    const state = this.search.state();
+    return state.status === 'error' ? searchErrorMessage(state.error, 'Orders could not be searched.') : '';
+  });
+  /** The search shown: a Seller's once its debounce sent it to the listing API, an Admin's once it was searched. */
+  // CHANGED (new)
+  protected readonly searchedText = computed(() => (this.isSeller ? this.sellerSearch() : this.search.state().term));
+
   protected readonly filteredRows = computed(() => {
-    const query = this.query().trim().toLowerCase();
     const statuses = this.statusMaps();
     const rows = this.orders().map((order) => toOrderRow(order, statuses));
     // Seller rows are already searched by the API (SEARCH), so they are not filtered again here.
-    if (this.isSeller) return rows;
-    // CHANGED: the product name/ID is searched too.
-    return rows.filter((row) =>
-      !query || `${row.orderNo} ${row.customer} ${row.mobile} ${row.products}`.toLowerCase().includes(query),
-    );
+    if (this.isSeller || !this.search.active()) return rows;
+    // CHANGED: an Admin's search shows the global search's ORDERS only (by ORDER_ID, or their order number), and none
+    // until it answered.
+    const matches = this.search.results();
+    if (!matches) return [];
+    return rows.filter((row) => matches.ids.has(row.id) || matches.orderNumbers.has(row.orderNo.toUpperCase()));
   });
 
   /** The Admin list in the chosen sort order (the API's order without one). Seller rows stay as the API sent them. */
@@ -829,7 +862,12 @@ export class OrderManagement {
   }
 
   protected setQuery(event: Event): void {
-    this.query.set(eventValue(event) ?? '');
+    this.applyQuery(eventValue(event) ?? '');
+  }
+
+  // CHANGED (new): shared by the field and `?q=` (the Admin header search opens this screen with it).
+  private applyQuery(text: string): void {
+    this.query.set(text);
     // A Seller's page is reset when the debounced search is sent (see the constructor).
     if (!this.isSeller) this.page.set(1);
   }
