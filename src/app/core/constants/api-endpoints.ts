@@ -60,6 +60,75 @@ export const API_ENDPOINTS = {
     /** DELETE with body `{ BRAND_ID, CATEGORY_ID, SUB_CATEGORY_ID }`. */
     delete: 'brand_management/delete',
   },
+  // CHANGED (new): Admin Colour Management (requires an Admin access token). The variant form's Colour list reads the
+  // same colours/get through variantLookups.colours; changes made here invalidate its cached response.
+  colourManagement: {
+    /** GET `?COLOUR_ID=-1` (every colour, the whole list in one answer) or `?COLOUR_ID=<id>` (one colour). */
+    get: 'colours/get',
+    /** POST `{ COLOUR_NAME }`. */
+    insert: 'colours/insert',
+    /** PUT `{ COLOUR_ID, COLOUR_NAME }`. */
+    update: 'colours/update',
+    /** DELETE with body `{ COLOUR_ID }`. */
+    delete: 'colours/delete',
+  },
+  // CHANGED (new): Admin Material Management (requires an Admin access token). The variant form's Material list reads
+  // the same materials/get through variantLookups.materials; changes made here invalidate its cached response.
+  materialManagement: {
+    /** GET `?MATERIAL_ID=-1` (every material, the whole list in one answer) or `?MATERIAL_ID=<id>` (one material). */
+    get: 'materials/get',
+    /** POST `{ MATERIAL_NAME }`. */
+    insert: 'materials/insert',
+    /** PUT `{ MATERIAL_ID, MATERIAL_NAME }`. */
+    update: 'materials/update',
+    /** DELETE with body `{ MATERIAL_ID }`. */
+    delete: 'materials/delete',
+  },
+  // CHANGED (new): Admin Size Management (requires an Admin access token). The variant form's Size list reads the same
+  // sizes/get through variantLookups.sizes; changes made here invalidate its cached response.
+  sizeManagement: {
+    /** GET `?SIZE_ID=-1` (every size, the whole list in one answer) or `?SIZE_ID=<id>` (one size). */
+    get: 'sizes/get',
+    /** POST `{ SIZE_NAME }`. */
+    insert: 'sizes/insert',
+    /** PUT `{ SIZE_ID, SIZE_NAME }`. */
+    update: 'sizes/update',
+    /** DELETE with body `{ SIZE_ID }`. */
+    delete: 'sizes/delete',
+  },
+  // CHANGED (new): Admin Business Type Management. business_type (underscore), the route the backend serves: the
+  // requested business-type/get (hyphen) answers 404 "Cannot GET", while business_type/get (also sellerOnboarding's
+  // businessTypes) answers `{ STATUS, MESSAGE, COUNT, DATA: [{ BUSINESS_TYPE_ID, BUSINESS_TYPE_NAME, CREATED_BY,
+  // UPDATED_BY, CREATED_DATE, UPDATED_DATE }] }`.
+  businessTypeManagement: {
+    /** GET `?BUSINESS_TYPE_ID=-1` (every business type, the whole list) or `?BUSINESS_TYPE_ID=<id>` (one). */
+    get: 'business_type/get',
+    /** POST `{ BUSINESS_TYPE_NAME, CREATED_BY }`. */
+    insert: 'business_type/insert',
+    /** PUT `{ BUSINESS_TYPE_ID, BUSINESS_TYPE_NAME, UPDATED_BY }`. */
+    update: 'business_type/update',
+    /** DELETE with body `{ BUSINESS_TYPE_ID }`. */
+    delete: 'business_type/delete',
+  },
+  // CHANGED (new): Home screen banners (Admin Banner Management and the Home carousel). Every route is banner/…: the
+  // requested home-banner/update does not exist on the backend (OPTIONS answers 404, as for any unknown route), while
+  // OPTIONS banner/update answers `Allow: PUT`. The insert and update bodies are multipart/form-data with the image
+  // file in the `image` field (the backend stores it); the browser sets the multipart Content-Type.
+  bannerManagement: {
+    /** GET `?BANNER_ID=-1&STATUS=…&LIMIT=…&OFFSET=…` (Admin listing; needs the access token). */
+    get: 'banner/get',
+    /** GET, public: the active banners for the Home screen, `{ STATUS, MESSAGE, COUNT, DATA }`. */
+    active: 'banner/active',
+    /**
+     * POST multipart: `image`, BANNER_TITLE, BANNER_SUBTITLE, BANNER_DESCRIPTION, BUTTON_TEXT, BUTTON_URL,
+     * DISPLAY_ORDER, STATUS.
+     */
+    insert: 'banner/insert',
+    /** PUT multipart: BANNER_ID, the insert's text fields, and `image` only when it is replaced. */
+    update: 'banner/update',
+    /** DELETE with body `{ BANNER_ID }`. */
+    delete: 'banner/delete',
+  },
   productVariants: {
     get: 'product_variant/get',
     insert: 'product_variant/insert',

@@ -25,6 +25,23 @@ select {
   color: var(--color-placeholder);
 }
 
+// CHANGED (new): an open list draws its options in the select's colour (Chrome, Edge), so a select showing its grey
+// placeholder (or a muted value) listed every option in grey, as if disabled. The options (projected, hence
+// ::ng-deep) keep the text colour; only the empty "Select …" / "Loading …" option and disabled ones stay grey.
+:host ::ng-deep option {
+  color: var(--color-text);
+}
+
+:host ::ng-deep option[value=''],
+:host ::ng-deep option:disabled {
+  color: var(--color-placeholder);
+}
+
+// A toolbar filter's "All …" option is a real choice.
+:host(.toolbar-filter) ::ng-deep option[value='']:not(:disabled) {
+  color: var(--color-text);
+}
+
 :host-context(.product-form) .form-select--compact.form-select--placeholder {
   color: var(--color-placeholder);
 }

@@ -142,6 +142,16 @@ export class AdminLayout {
     { label: 'Subcategories', path: '/admin/subcategories', icon: 'categories' },
     // CHANGED (new): Admin only (not in the Seller menu).
     { label: 'Brands', path: '/admin/brands', icon: 'brands' },
+    // CHANGED (new): Admin only (not in the Seller menu).
+    { label: 'Colours', path: '/admin/colours', icon: 'colours' },
+    // CHANGED (new): Admin only (not in the Seller menu).
+    { label: 'Materials', path: '/admin/materials', icon: 'materials' },
+    // CHANGED (new): Admin only (not in the Seller menu).
+    { label: 'Sizes', path: '/admin/sizes', icon: 'sizes' },
+    // CHANGED (new): Admin only (not in the Seller menu).
+    { label: 'Business Types', path: '/admin/business-types', icon: 'business-types' },
+    // CHANGED (new): Admin only (not in the Seller menu). The Home screen banners.
+    { label: 'Banners', path: '/admin/banners', icon: 'banners' },
     // { label: 'Shopping Cart', path: '/cart', icon: 'cart' },/
     this.orderManagementLink,
     this.returnRequestLink,

@@ -1,0 +1,165 @@
+<!-- CHANGED (new): Admin Business Type Management. -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Business Type Management" subtitle="Manage the business types sellers register under.">
+    <app-button class="business-type-add" variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Add Business Type
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel" aria-label="Business types">
+    <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2 gap-lg-3 py-2">
+      <label class="admin-list-search">
+        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <app-input class="admin-list-search-control" inputId="business-type-search" name="businessTypeSearch"
+          placeholder="Search business types by name or ID…" size="compact" [value]="query()"
+          (valueInput)="setQuery($event)" />
+        <span class="visually-hidden">Search business types</span>
+      </label>
+    </div>
+
+    <ng-template #sortHeader let-column="column">
+      <button type="button" class="business-type-sort" [class.is-active]="sortDirection(column.key) !== null"
+        [attr.aria-label]="'Sort by ' + column.label + (sortDirection(column.key) === 'asc' ? ', sorted ascending' : sortDirection(column.key) === 'desc' ? ', sorted descending' : '')"
+        (click)="toggleSort(column.key)">
+        {{ column.label }}
+        <svg class="business-type-sort__icon" viewBox="0 0 10 12" aria-hidden="true">
+          <path d="M5 1.5 8 5H2z" [class.is-on]="sortDirection(column.key) === 'asc'" />
+          <path d="M5 10.5 2 7h6z" [class.is-on]="sortDirection(column.key) === 'desc'" />
+        </svg>
+      </button>
+    </ng-template>
+    <ng-template #nameCell let-row>
+      <div class="business-type-name">
+        <span>{{ row.name }}</span>
+        <small>ID {{ row.id }}</small>
+      </div>
+    </ng-template>
+    <ng-template #actionsCell let-row>
+      <div class="business-type-actions">
+        <button type="button" class="business-type-icon-button" [attr.aria-label]="'Edit ' + row.name" title="Edit"
+          (click)="openEdit(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+        </button>
+        <button type="button" class="business-type-icon-button business-type-icon-button--danger"
+          [attr.aria-label]="'Delete ' + row.name" title="Delete" (click)="openDelete(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+        </button>
+      </div>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading business types…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
+      </div>
+    } @else if (!businessTypes().length) {
+      <div class="business-type-empty">
+        <h2>No business types yet</h2>
+        <p>Add a business type so sellers can register under it.</p>
+        <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Business Type</app-button>
+      </div>
+    } @else {
+      <app-table class="admin-list-table business-type-table" ariaLabel="Business types" [columns]="tableColumns()"
+        [rows]="visibleRows()"
+        [emptyMessage]="'No business types found for “' + query().trim() + '”.'" />
+      <app-pagination ariaLabel="Business type pages" itemLabel="business types" [page]="currentPage()"
+        [pageSize]="pageSize" [total]="filteredRows().length" (pageChange)="page.set($event)" />
+    }
+  </section>
+</main>
+
+<!-- Add / Edit (one form). -->
+@if (dialogMode(); as mode) {
+  <app-dialog (closed)="closeForm()">
+    <section #formDialog class="business-type-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="business-type-form-title"
+      [attr.aria-busy]="mode === 'edit' && editLoadStatus() === 'loading' ? true : null"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeForm()">
+      <header class="business-type-dialog__heading">
+        <div>
+          <h2 id="business-type-form-title">{{ mode === 'add' ? 'Add Business Type' : 'Edit Business Type' }}</h2>
+          <p>{{ mode === 'add' ? 'Create a business type sellers can register under.' : 'Update the name of “' + (editing()?.name ?? '') + '”.' }}</p>
+        </div>
+        <button type="button" class="business-type-dialog__close" aria-label="Close" [disabled]="saving()" (click)="closeForm()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      <form class="business-type-form" novalidate (submit)="$event.preventDefault(); save()">
+        @if (mode === 'edit') {
+          @switch (editLoadStatus()) {
+            @case ('loading') {
+              <div class="business-type-dialog__status" role="status"><app-loading-spinner /> Loading business type…</div>
+            }
+            @case ('error') {
+              <div class="business-type-dialog__error business-type-dialog__error--retry" role="alert">
+                <span>{{ editLoadError() }}</span>
+                <button type="button" class="btn btn-link btn-sm" (click)="retryEditLoad()">Try again</button>
+              </div>
+            }
+            @case ('missing') {
+              <p class="business-type-dialog__error" role="alert">
+                This business type no longer exists. The list has been refreshed.
+              </p>
+            }
+          }
+        }
+
+        <div class="business-type-field">
+          <label class="business-type-field__label" for="business-type-name">
+            Business type name <b aria-hidden="true">*</b>
+          </label>
+          <app-input inputId="business-type-name" name="businessTypeName" size="compact" placeholder="e.g. Retail"
+            [value]="formName()" [required]="true" [disabled]="saving() || !formReady()"
+            [ariaInvalid]="submitted() && nameError() ? true : null" ariaDescribedBy="business-type-name-error"
+            (valueInput)="setName($event)" />
+          @if (submitted() && nameError()) {
+            <p id="business-type-name-error" class="business-type-field__error" role="alert">{{ nameError() }}</p>
+          }
+        </div>
+
+        @if (saveError()) {
+          <p class="business-type-dialog__error" role="alert">{{ saveError() }}</p>
+        }
+
+        <footer class="business-type-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeForm()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [loading]="saving()" [disabled]="!formReady()">
+            {{ saving() ? 'Saving…' : mode === 'add' ? 'Add Business Type' : 'Update Business Type' }}
+          </app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+<!-- Delete confirmation. -->
+@if (deleteTarget(); as row) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="business-type-dialog business-type-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="business-type-delete-title" aria-describedby="business-type-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="business-type-dialog__heading">
+        <h2 id="business-type-delete-title">Delete Business Type</h2>
+        <button type="button" class="business-type-dialog__close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <p id="business-type-delete-text" class="business-type-dialog__text">Delete “{{ row.name }}”? This cannot be undone.</p>
+      @if (deleteError()) {
+        <p class="business-type-dialog__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="business-type-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

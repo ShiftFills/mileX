@@ -1,95 +1,293 @@
+// CHANGED: the active banners in a carousel (was one static artwork). The old hero's spacing, corners, navy text and
+// yellow gradient stay; the gradient is what shows behind a banner whose image is loading, missing or failed.
 :host {
   display: block;
 }
+
+$hero-text: #073e7b;
 
 .hero {
   position: relative;
   margin-top: 1.6rem;
   overflow: hidden;
   border-radius: 0.75rem;
+  background: linear-gradient(105deg, #ffcf08, #ff9b13);
 
-  &__artwork {
-    display: block;
-    width: 100%;
-    height: auto;
+  // The banner's size while it loads (an image banner's: the artwork's proportions), so the page below does not jump.
+  &--loading {
+    aspect-ratio: 1408 / 288;
+    animation: hero-pulse 1.2s ease-in-out infinite;
   }
 
-  &__shop-link {
+  &__viewport {
+    overflow: hidden;
+    // Vertical scrolling stays with the page; horizontal swipes change the banner.
+    touch-action: pan-y;
+  }
+
+  &__track {
+    display: flex;
+    transition: transform 0.5s ease;
+  }
+
+  // The proportions of the original artwork (1408 × 288); the text layout is never shorter than its text needs.
+  &__slide {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex: 0 0 100%;
+    align-items: center;
+    aspect-ratio: 1408 / 288;
+    min-height: 12rem;
+
+    // CHANGED (new): an image banner keeps its artwork's proportions at every width (the first image's, once loaded).
+    &--image {
+      min-height: 0;
+      aspect-ratio: var(--hero-artwork-ratio, 1408 / 288);
+    }
+  }
+
+  // CHANGED: fitted whole (was cropped to fill): the artwork's wording and button stay in view. An image of other
+  // proportions shows the banner background beside it.
+  &__image {
     position: absolute;
-    top: 71%;
-    left: 8%;
-    width: 10%;
-    height: 12%;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    user-select: none;
   }
 
-  &__mobile {
-    display: none;
+  // CHANGED (new): the whole image is the link (the button is part of the artwork), under the arrows and dots.
+  &__link {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+
+    &:focus-visible {
+      outline: 3px solid $hero-text;
+      outline-offset: -3px;
+    }
+  }
+
+  &__copy {
+    position: relative;
+    z-index: 1;
+    max-width: min(34rem, 55%);
+    padding: 1.25rem 0 1.25rem 7%;
+    color: $hero-text;
+  }
+
+  &__eyebrow {
+    margin: 0 0 0.35rem;
+    font-size: clamp(0.75rem, 1.3vw, 1.05rem);
+    font-weight: 700;
+  }
+
+  &__heading {
+    margin: 0 0 0.45rem;
+    font-size: clamp(1.5rem, 3.2vw, 2.6rem);
+    font-weight: 750;
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+  }
+
+  &__description {
+    display: -webkit-box;
+    margin: 0 0 0.75rem;
+    overflow: hidden;
+    font-size: clamp(0.7rem, 1.1vw, 0.95rem);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  // CHANGED: the navy button of the original artwork, whatever the global button styles.
+  &__button {
+    border-color: $hero-text;
+    background: $hero-text;
+    color: #fff;
+    white-space: nowrap;
+
+    &:hover,
+    &:focus-visible {
+      border-color: #052f5e;
+      background: #052f5e;
+      color: #fff;
+    }
+
+    &:focus-visible {
+      outline: 2px solid $hero-text;
+      outline-offset: 2px;
+    }
+  }
+
+  // Round arrows at the sides, as in the original artwork.
+  &__arrow {
+    position: absolute;
+    top: 50%;
+    z-index: 2;
+    display: grid;
+    width: 2rem;
+    height: 2rem;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 70%);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 15%);
+    color: $hero-text;
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition: background-color 0.15s ease;
+
+    &--previous {
+      left: 0.75rem;
+    }
+
+    &--next {
+      right: 0.75rem;
+    }
+
+    &:hover {
+      background: #fff;
+    }
+  }
+
+  &__arrow svg,
+  &__pause svg {
+    width: 0.85rem;
+    height: 0.85rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+
+    .is-filled {
+      fill: currentColor;
+    }
+  }
+
+  &__controls {
+    position: absolute;
+    bottom: 0.35rem;
+    left: 50%;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    transform: translateX(-50%);
+  }
+
+  &__pause {
+    display: grid;
+    width: 1.5rem;
+    height: 1.5rem;
+    place-items: center;
+    margin-right: 0.25rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 70%);
+    color: $hero-text;
+    cursor: pointer;
+
+    svg {
+      width: 0.7rem;
+      height: 0.7rem;
+    }
+  }
+
+  // A 1.5rem target around each small dot.
+  &__dot {
+    display: grid;
+    width: 1.5rem;
+    height: 1.5rem;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+
+    &::before {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 0.25rem;
+      background: rgb(255 255 255 / 65%);
+      box-shadow: 0 0 0 1px rgb(7 62 123 / 25%);
+      content: '';
+      transition: width 0.2s ease, background-color 0.2s ease;
+    }
+
+    &.is-active::before {
+      width: 1.1rem;
+      background: #fff;
+    }
+  }
+
+  &__arrow,
+  &__pause,
+  &__dot {
+    &:focus-visible {
+      outline: 2px solid $hero-text;
+      outline-offset: 2px;
+    }
   }
 }
 
-@media (max-width: 575.98px) {
-  .hero {
-    min-height: 14rem;
-    background: linear-gradient(105deg, #ffcf08, #ff9b13);
+@keyframes hero-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
 
-    &__artwork,
-    &__shop-link {
-      display: none;
-    }
-
-    &__mobile {
-      display: flex;
-      min-height: inherit;
-      align-items: center;
-      padding: 1rem;
-    }
-
-    &__mobile-sale {
-      position: absolute;
-      top: 1rem;
-      right: 0.8rem;
-      width: 6rem;
-      padding: 0.5rem 0.25rem;
-      transform: rotate(4deg);
-      background: #f44321;
-      box-shadow: 0 0.2rem 0 #d82d14;
-      color: #fff;
-      text-align: center;
-      text-transform: uppercase;
-
-      span,
-      strong {
-        display: block;
-      }
-
-      span {
-        font-size: 0.45rem;
-      }
-
-      strong {
-        font-size: 0.85rem;
-      }
-    }
+@media (prefers-reduced-motion: reduce) {
+  .hero__track,
+  .hero__dot::before {
+    transition: none;
   }
 
-  .hero__mobile-copy {
-    position: relative;
-    z-index: 1;
+  .hero--loading {
+    animation: none;
+  }
+}
+
+// Tablets: the text needs a little more of the width.
+@media (max-width: 991.98px) {
+  .hero__copy {
+    max-width: 62%;
+    padding-left: 3.5rem;
+  }
+}
+
+// Phones: a text banner is taller, its text across most of the width (an image banner keeps its proportions); swipe
+// and dots instead of the arrows.
+@media (max-width: 575.98px) {
+  .hero__slide:not(.hero__slide--image) {
+    aspect-ratio: auto;
+    min-height: 14rem;
+  }
+
+  .hero__copy {
     max-width: 75%;
-    color: #073e7b;
+    padding: 1rem 1rem 2rem;
+  }
 
-    p {
-      margin: 0 0 0.45rem;
-      font-size: 0.7rem;
-    }
+  .hero__eyebrow,
+  .hero__description {
+    font-size: 0.7rem;
+  }
 
-    h1 {
-      margin: 0 0 0.45rem;
-      font-size: clamp(1.5rem, 7vw, 2rem);
-      font-weight: 750;
-    }
+  .hero__heading {
+    font-size: clamp(1.5rem, 7vw, 2rem);
+  }
 
-    p:first-child { font-weight: 700; }
-    p:last-of-type { white-space: nowrap; }
+  .hero__description {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  .hero__arrow {
+    display: none;
   }
 }

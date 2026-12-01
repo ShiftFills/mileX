@@ -54,6 +54,38 @@ export const ADMIN_ROUTES: Routes = [
         title: 'Brand Management',
         loadComponent: () => import('./pages/brand-management/brand-management').then((m) => m.BrandManagement),
       },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The colours the variant form lists.
+      {
+        path: 'colours',
+        title: 'Colour Management',
+        loadComponent: () => import('./pages/colour-management/colour-management').then((m) => m.ColourManagement),
+      },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The materials the variant form lists.
+      {
+        path: 'materials',
+        title: 'Material Management',
+        loadComponent: () =>
+          import('./pages/material-management/material-management').then((m) => m.MaterialManagement),
+      },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The sizes the variant form lists.
+      {
+        path: 'sizes',
+        title: 'Size Management',
+        loadComponent: () => import('./pages/size-management/size-management').then((m) => m.SizeManagement),
+      },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The business types sellers register under.
+      {
+        path: 'business-types',
+        title: 'Business Type Management',
+        loadComponent: () =>
+          import('./pages/business-type-management/business-type-management').then((m) => m.BusinessTypeManagement),
+      },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The Home screen banners.
+      {
+        path: 'banners',
+        title: 'Banner Management',
+        loadComponent: () => import('./pages/banner-management/banner-management').then((m) => m.BannerManagement),
+      },
       {
         path: 'orders',
         title: 'Order Management',

@@ -231,6 +231,16 @@ describe('roleMatchGuard', () => {
       '/admin/brands',
       // CHANGED (new): Subcategory Management is Admin only.
       '/admin/subcategories',
+      // CHANGED (new): Colour Management is Admin only.
+      '/admin/colours',
+      // CHANGED (new): Material Management is Admin only.
+      '/admin/materials',
+      // CHANGED (new): Size Management is Admin only.
+      '/admin/sizes',
+      // CHANGED (new): Business Type Management is Admin only.
+      '/admin/business-types',
+      // CHANGED (new): Banner Management is Admin only.
+      '/admin/banners',
     ]) {
       const result = runGuard('ADMIN', path) as UrlTree;
       expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/seller/dashboard');

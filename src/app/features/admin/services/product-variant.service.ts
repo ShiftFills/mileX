@@ -414,6 +414,15 @@ export class ProductVariantService {
   }
 
   /**
+   * Drops a cached lookup list, so the next loadLookup asks the API again. Called after Admin Colour / Material / Size
+   * Management added, changed or deleted a colour / material / size, so the variant form's lists show the change.
+   */
+  // CHANGED (new)
+  invalidateLookup(lookup: ProductVariantLookup): void {
+    this.lookupRequests.delete(lookup);
+  }
+
+  /**
    * One page of the Variant listing.
    * Admin (no `sellerId`): `product_variant/get?LIMIT=…&OFFSET=…`.
    * Seller: `product_variant/get?PRODUCT_ID=-1&VARIANT_ID=-1&SELLER_ID=<sellerId>&LIMIT=…&OFFSET=…`

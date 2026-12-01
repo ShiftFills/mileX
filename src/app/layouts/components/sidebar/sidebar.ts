@@ -4,8 +4,12 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 export interface SidebarLink {
   label: string;
   path: string;
-  // CHANGED: 'categories' (Category Management), 'brands' (Brand Management).
-  icon?: 'dashboard' | 'products' | 'categories' | 'brands' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders';
+  // CHANGED: 'categories' (Category Management), 'brands' (Brand Management), 'colours' (Colour Management),
+  // 'materials' (Material Management), 'sizes' (Size Management), 'business-types' (Business Type Management),
+  // 'banners' (Banner Management).
+  icon?:
+    | 'dashboard' | 'products' | 'categories' | 'brands' | 'colours' | 'materials' | 'sizes' | 'business-types'
+    | 'banners' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders';
   children?: SidebarLink[];
 }
 

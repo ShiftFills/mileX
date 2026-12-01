@@ -1,0 +1,159 @@
+<!-- CHANGED (new): Admin Colour Management. -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Colour Management" subtitle="Manage the colours product variants can be offered in.">
+    <app-button class="colour-add" variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Add Colour
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel" aria-label="Colours">
+    <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2 gap-lg-3 py-2">
+      <label class="admin-list-search">
+        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <app-input class="admin-list-search-control" inputId="colour-search" name="colourSearch"
+          placeholder="Search colours by name or ID…" size="compact" [value]="query()" (valueInput)="setQuery($event)" />
+        <span class="visually-hidden">Search colours</span>
+      </label>
+    </div>
+
+    <ng-template #sortHeader let-column="column">
+      <button type="button" class="colour-sort" [class.is-active]="sortDirection(column.key) !== null"
+        [attr.aria-label]="'Sort by ' + column.label + (sortDirection(column.key) === 'asc' ? ', sorted ascending' : sortDirection(column.key) === 'desc' ? ', sorted descending' : '')"
+        (click)="toggleSort(column.key)">
+        {{ column.label }}
+        <svg class="colour-sort__icon" viewBox="0 0 10 12" aria-hidden="true">
+          <path d="M5 1.5 8 5H2z" [class.is-on]="sortDirection(column.key) === 'asc'" />
+          <path d="M5 10.5 2 7h6z" [class.is-on]="sortDirection(column.key) === 'desc'" />
+        </svg>
+      </button>
+    </ng-template>
+    <ng-template #nameCell let-row>
+      <div class="colour-name">
+        <span>{{ row.name }}</span>
+        <small>ID {{ row.id }}</small>
+      </div>
+    </ng-template>
+    <ng-template #actionsCell let-row>
+      <div class="colour-actions">
+        <button type="button" class="colour-icon-button" [attr.aria-label]="'Edit ' + row.name" title="Edit"
+          (click)="openEdit(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+        </button>
+        <button type="button" class="colour-icon-button colour-icon-button--danger"
+          [attr.aria-label]="'Delete ' + row.name" title="Delete" (click)="openDelete(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+        </button>
+      </div>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading colours…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
+      </div>
+    } @else if (!colours().length) {
+      <div class="colour-empty">
+        <h2>No colours yet</h2>
+        <p>Add a colour so product variants can be offered in it.</p>
+        <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Colour</app-button>
+      </div>
+    } @else {
+      <app-table class="admin-list-table colour-table" ariaLabel="Colours" [columns]="tableColumns()"
+        [rows]="visibleRows()"
+        [emptyMessage]="'No colours found for “' + query().trim() + '”.'" />
+      <app-pagination ariaLabel="Colour pages" itemLabel="colours" [page]="currentPage()" [pageSize]="pageSize"
+        [total]="filteredRows().length" (pageChange)="page.set($event)" />
+    }
+  </section>
+</main>
+
+<!-- Add / Edit (one form). -->
+@if (dialogMode(); as mode) {
+  <app-dialog (closed)="closeForm()">
+    <section #formDialog class="colour-dialog" role="dialog" aria-modal="true" aria-labelledby="colour-form-title"
+      [attr.aria-busy]="mode === 'edit' && editLoadStatus() === 'loading' ? true : null"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeForm()">
+      <header class="colour-dialog__heading">
+        <div>
+          <h2 id="colour-form-title">{{ mode === 'add' ? 'Add Colour' : 'Edit Colour' }}</h2>
+          <p>{{ mode === 'add' ? 'Create a colour product variants can use.' : 'Update the name of “' + (editing()?.name ?? '') + '”.' }}</p>
+        </div>
+        <button type="button" class="colour-dialog__close" aria-label="Close" [disabled]="saving()" (click)="closeForm()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      <form class="colour-form" novalidate (submit)="$event.preventDefault(); save()">
+        @if (mode === 'edit') {
+          @switch (editLoadStatus()) {
+            @case ('loading') {
+              <div class="colour-dialog__status" role="status"><app-loading-spinner /> Loading colour…</div>
+            }
+            @case ('error') {
+              <div class="colour-dialog__error colour-dialog__error--retry" role="alert">
+                <span>{{ editLoadError() }}</span>
+                <button type="button" class="btn btn-link btn-sm" (click)="retryEditLoad()">Try again</button>
+              </div>
+            }
+            @case ('missing') {
+              <p class="colour-dialog__error" role="alert">This colour no longer exists. The list has been refreshed.</p>
+            }
+          }
+        }
+
+        <div class="colour-field">
+          <label class="colour-field__label" for="colour-name">Colour name <b aria-hidden="true">*</b></label>
+          <app-input inputId="colour-name" name="colourName" size="compact" placeholder="e.g. Red"
+            [value]="formName()" [required]="true" [disabled]="saving() || !formReady()"
+            [ariaInvalid]="submitted() && nameError() ? true : null" ariaDescribedBy="colour-name-error"
+            (valueInput)="setName($event)" />
+          @if (submitted() && nameError()) {
+            <p id="colour-name-error" class="colour-field__error" role="alert">{{ nameError() }}</p>
+          }
+        </div>
+
+        @if (saveError()) {
+          <p class="colour-dialog__error" role="alert">{{ saveError() }}</p>
+        }
+
+        <footer class="colour-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeForm()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [loading]="saving()" [disabled]="!formReady()">
+            {{ saving() ? 'Saving…' : mode === 'add' ? 'Add Colour' : 'Update Colour' }}
+          </app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+<!-- Delete confirmation. -->
+@if (deleteTarget(); as row) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="colour-dialog colour-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="colour-delete-title" aria-describedby="colour-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="colour-dialog__heading">
+        <h2 id="colour-delete-title">Delete Colour</h2>
+        <button type="button" class="colour-dialog__close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <p id="colour-delete-text" class="colour-dialog__text">Delete “{{ row.name }}”? This cannot be undone.</p>
+      @if (deleteError()) {
+        <p class="colour-dialog__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="colour-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

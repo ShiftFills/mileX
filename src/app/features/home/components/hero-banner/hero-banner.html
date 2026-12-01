@@ -1,26 +1,88 @@
-<section class="hero" aria-label="Featured offer">
-  <img
-    class="hero__artwork"
-    src="/images/Section%20-%20HeroPromoBanner.svg"
-    alt=""
-    fetchpriority="high"
-  />
-  <a class="hero__shop-link" [routerLink]="routes.products" aria-label="Shop the featured offer"></a>
-  <div class="hero__mobile">
-    <div class="hero__mobile-copy">
-      <p>Everything You Need</p>
-      <h1>All in One Place</h1>
-      <p>
-        @for (category of categories().slice(0, 4); track category.id; let last = $last) {
-          {{ category.label }}@if (!last) { <span aria-hidden="true">•</span> }
+<!-- CHANGED: the active banners from the backend (banner/active) in a carousel; was a static artwork. -->
+@if (status() === 'loading') {
+  <div class="hero hero--loading" role="status"><span class="visually-hidden">Loading banners…</span></div>
+} @else if (slides().length) {
+  <section class="hero" aria-roledescription="carousel" aria-label="Featured offers"
+    (mouseenter)="setHovered(true)" (mouseleave)="setHovered(false)" (focusin)="onFocusIn()"
+    (focusout)="onFocusOut($event)" (keydown.arrowleft)="previous()" (keydown.arrowright)="next()">
+    <div class="hero__viewport" (pointerdown)="onPointerDown($event)" (pointerup)="onPointerUp($event)"
+      (pointercancel)="onPointerCancel()">
+      <div class="hero__track" [style.transform]="trackTransform()"
+        [attr.aria-live]="autoplay() && !paused() ? 'off' : 'polite'">
+        @for (slide of slides(); track slide.banner.id; let i = $index, first = $first) {
+          <!-- CHANGED: an image banner is its image alone, whole (its wording and button are drawn in it), linked as a
+            whole; the text layout is only for a banner whose image is missing or cannot be shown. -->
+          @let imageBanner = !!images.src(slide.banner) || images.loading(slide.banner);
+          <div class="hero__slide" role="group" aria-roledescription="slide" [class.hero__slide--image]="imageBanner"
+            [style.--hero-artwork-ratio]="imageBanner ? artworkRatio() : null"
+            [attr.aria-label]="(i + 1) + ' of ' + slides().length" [attr.aria-hidden]="i === index() ? null : 'true'"
+            [attr.inert]="i === index() ? null : ''">
+            @if (images.src(slide.banner); as src) {
+              <img class="hero__image" [src]="src" [alt]="slide.link ? '' : slide.label" decoding="async"
+                draggable="false" [attr.fetchpriority]="first ? 'high' : null" [attr.loading]="first ? null : 'lazy'"
+                (load)="onImageLoad(i, $event)" (error)="images.failed(slide.banner, src)" />
+              @if (slide.link; as link) {
+                @if (link.kind === 'internal') {
+                  <a class="hero__link" [routerLink]="link.tree" [attr.aria-label]="slide.linkLabel"></a>
+                } @else {
+                  <a class="hero__link" [href]="link.href" target="_blank" rel="noopener noreferrer"
+                    [attr.aria-label]="slide.linkLabel + ' (opens in a new tab)'"></a>
+                }
+              }
+            } @else if (!images.loading(slide.banner) && (slide.heading || slide.banner.description || slide.link)) {
+              <div class="hero__copy">
+                @if (slide.eyebrow) {
+                  <p class="hero__eyebrow">{{ slide.eyebrow }}</p>
+                }
+                @if (slide.heading) {
+                  <h2 class="hero__heading">{{ slide.heading }}</h2>
+                }
+                @if (slide.banner.description) {
+                  <p class="hero__description">{{ slide.banner.description }}</p>
+                }
+                @if (slide.banner.buttonText && slide.link; as link) {
+                  @if (link.kind === 'internal') {
+                    <a class="btn btn-sm hero__button" [routerLink]="link.tree">
+                      {{ slide.banner.buttonText }} <span aria-hidden="true">→</span>
+                    </a>
+                  } @else {
+                    <a class="btn btn-sm hero__button" [href]="link.href" target="_blank" rel="noopener noreferrer">
+                      {{ slide.banner.buttonText }} <span aria-hidden="true">→</span>
+                      <span class="visually-hidden">(opens in a new tab)</span>
+                    </a>
+                  }
+                }
+              </div>
+            }
+          </div>
         }
-      </p>
-      <a class="btn btn-sm" [routerLink]="routes.products">Shop Now <span aria-hidden="true">→</span></a>
+      </div>
     </div>
-    <div class="hero__mobile-sale" aria-label="Special offer: Mega sale, limited time only">
-      <span>Special offer</span>
-      <strong>MEGA SALE</strong>
-      <span>Limited time only</span>
-    </div>
-  </div>
-</section>
+
+    @if (slides().length > 1) {
+      <button type="button" class="hero__arrow hero__arrow--previous" aria-label="Previous banner" (click)="previous()">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+      </button>
+      <button type="button" class="hero__arrow hero__arrow--next" aria-label="Next banner" (click)="next()">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+      </button>
+      <div class="hero__controls">
+        @if (autoplay()) {
+          <button type="button" class="hero__pause" [attr.aria-label]="userPaused() ? 'Play banners' : 'Pause banners'"
+            (click)="togglePause()">
+            @if (userPaused()) {
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path class="is-filled" d="M5 3.5v9l7-4.5z" /></svg>
+            } @else {
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4v8M10 4v8" /></svg>
+            }
+          </button>
+        }
+        @for (slide of slides(); track slide.banner.id; let i = $index) {
+          <button type="button" class="hero__dot" [class.is-active]="i === index()"
+            [attr.aria-label]="'Show banner ' + (i + 1) + ' of ' + slides().length"
+            [attr.aria-current]="i === index() ? 'true' : null" (click)="show(i)"></button>
+        }
+      </div>
+    }
+  </section>
+}

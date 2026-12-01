@@ -68,10 +68,17 @@ describe('AdminLayout toolbar', () => {
     const topLevel = Array.from(root.querySelectorAll('.admin-sidebar nav > ul > li > a span'), (label) => label.textContent?.trim());
     // CHANGED: Brands (Brand Management) follows Categories.
     // CHANGED: Subcategories (Subcategory Management) between them.
+    // CHANGED: Colours (Colour Management) follows Brands, then Materials, Sizes and Business Types.
+    // CHANGED: Banners (Banner Management) follows Business Types.
     expect(topLevel).toEqual([
-      'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Order Management', 'Return Request',
-      'Seller Verification',
+      'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Colours', 'Materials', 'Sizes',
+      'Business Types', 'Banners', 'Order Management', 'Return Request', 'Seller Verification',
     ]);
+    expect(root.querySelector('a[href="/admin/business-types"]')).toBeTruthy();
+    expect(root.querySelector('a[href="/admin/banners"]')).toBeTruthy();
+    expect(root.querySelector('a[href="/admin/colours"]')).toBeTruthy();
+    expect(root.querySelector('a[href="/admin/materials"]')).toBeTruthy();
+    expect(root.querySelector('a[href="/admin/sizes"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/my-orders"]')).toBeNull();
   });
 
@@ -90,6 +97,13 @@ describe('AdminLayout toolbar', () => {
     expect(topLevel).toEqual(['Products', 'Order Management', 'Return Request', 'Seller Verification']);
     // CHANGED (new): Brand Management is Admin only.
     expect(sidebar).not.toContain('Brands');
+    // CHANGED (new): Colour, Material, Size and Business Type Management are Admin only.
+    expect(sidebar).not.toContain('Colours');
+    expect(sidebar).not.toContain('Materials');
+    expect(sidebar).not.toContain('Sizes');
+    expect(sidebar).not.toContain('Business Types');
+    // CHANGED (new): Banner Management is Admin only.
+    expect(sidebar).not.toContain('Banners');
   });
 
   it('derives initials from user names that are not two plain words', () => {

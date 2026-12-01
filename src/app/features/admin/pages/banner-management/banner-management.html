@@ -1,0 +1,295 @@
+<!-- CHANGED (new): Admin Banner Management (the Home screen banners). -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Banner Management" subtitle="Manage the banners shown on the Home screen.">
+    <app-button class="banner-add" variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Add Banner
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel" aria-label="Banners">
+    <div class="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 py-2">
+      <p class="banner-note">Active banners show on the Home screen, by display order (lowest first).</p>
+      <div class="admin-list-filters">
+        <div class="admin-list-filter-group">
+          <label class="visually-hidden" for="banner-status-filter">Filter by status</label>
+          <app-select inputId="banner-status-filter" name="bannerStatusFilter" size="compact" [value]="statusFilter()"
+            (valueChange)="setStatusFilter($event)">
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </app-select>
+        </div>
+      </div>
+    </div>
+
+    <ng-template #imageCell let-row>
+      @if (images.src(row.banner); as src) {
+        <img class="banner-thumb" [src]="src" alt="" (error)="images.failed(row.banner, src)" />
+      } @else {
+        <span class="banner-thumb banner-thumb--empty" [class.is-loading]="images.loading(row.banner)" role="img"
+          [attr.aria-label]="(images.loading(row.banner) ? 'Loading image of ' : hasImage(row.banner) ? 'Image unavailable for ' : 'No image for ') + row.title">
+          {{ images.loading(row.banner) ? '' : hasImage(row.banner) ? 'Unavailable' : 'No image' }}
+        </span>
+      }
+    </ng-template>
+    <ng-template #bannerCell let-row>
+      <div class="banner-text">
+        <span class="banner-text__title">{{ row.title }}</span>
+        @if (row.banner.subtitle) {
+          <span class="banner-text__subtitle">{{ row.banner.subtitle }}</span>
+        }
+        @if (row.banner.description) {
+          <span class="banner-text__description" [attr.title]="row.banner.description">{{ row.banner.description }}</span>
+        }
+        <small class="banner-text__id">ID {{ row.id }}</small>
+      </div>
+    </ng-template>
+    <ng-template #buttonCell let-row>
+      @if (row.hasButton) {
+        <div class="banner-button">
+          <span class="banner-button__text">{{ row.banner.buttonText || '—' }}</span>
+          <span class="banner-button__url" [attr.title]="row.banner.buttonUrl || null">{{ row.banner.buttonUrl || '—' }}</span>
+        </div>
+      } @else {
+        <span class="banner-muted">No button</span>
+      }
+    </ng-template>
+    <ng-template #orderCell let-row>{{ row.banner.displayOrder ?? '—' }}</ng-template>
+    <ng-template #statusCell let-row>
+      <app-badge [tone]="row.banner.status === 1 ? 'success' : 'neutral'" size="compact">{{ row.statusLabel }}</app-badge>
+    </ng-template>
+    <ng-template #actionsCell let-row>
+      <div class="banner-actions">
+        <button type="button" class="banner-icon-button" [attr.aria-label]="'Edit ' + row.title" title="Edit"
+          (click)="openEdit(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+        </button>
+        <button type="button" class="banner-icon-button banner-icon-button--danger"
+          [attr.aria-label]="'Delete ' + row.title" title="Delete" (click)="openDelete(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+        </button>
+      </div>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading banners…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
+      </div>
+    } @else if (!listing().banners.length && statusFilter() === 'all' && currentPage() === 1) {
+      <div class="banner-empty">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2" /><circle cx="8" cy="10" r="1.6" /><path d="m3.5 17.5 5-4.5 3.5 3 3-2.5 5.5 4.5" /></svg>
+        <h2>No banners yet</h2>
+        <p>Add a banner to show it on the Home screen.</p>
+        <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Banner</app-button>
+      </div>
+    } @else {
+      <app-table class="admin-list-table banner-table" ariaLabel="Banners" [columns]="tableColumns()" [rows]="rows()"
+        [emptyMessage]="emptyMessage()" />
+      <app-pagination ariaLabel="Banner pages" itemLabel="banners" [page]="currentPage()" [pageSize]="pageSize"
+        [total]="total()" [hasNext]="hasNext()" (pageChange)="setPage($event)" />
+    }
+  </section>
+</main>
+
+<!-- Add / Edit (one form). -->
+@if (dialogMode(); as mode) {
+  <app-dialog (closed)="closeForm()">
+    <section #formDialog class="banner-dialog" role="dialog" aria-modal="true" aria-labelledby="banner-form-title"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeForm()">
+      <header class="banner-dialog__heading">
+        <div>
+          <h2 id="banner-form-title">{{ mode === 'add' ? 'Add Banner' : 'Edit Banner' }}</h2>
+          <p>{{ mode === 'add' ? 'Create a banner for the Home screen.' : 'Update “' + (editing()?.title || 'Banner #' + editing()?.id) + '”.' }}</p>
+        </div>
+        <button type="button" class="banner-dialog__close" aria-label="Close" [disabled]="saving()" (click)="closeForm()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      <form class="banner-form" novalidate (submit)="$event.preventDefault(); save()">
+        <!-- The image first: it is what the banner is. -->
+        <div class="banner-form__image">
+          <span class="banner-field__label" id="banner-image-label">
+            Banner image @if (mode === 'add') { <b aria-hidden="true">*</b> }
+          </span>
+          <div class="banner-upload" role="group" aria-labelledby="banner-image-label"
+            [class.is-invalid]="submitted() && imageRequiredError()">
+            @if (imagePreview(); as preview) {
+              <img [src]="preview" alt="Preview of the new banner image" (error)="previewFailed()" />
+            } @else if (currentImage(); as current) {
+              @if (images.src(current); as src) {
+                <img [src]="src" alt="Current banner image" (error)="images.failed(current, src)" />
+              } @else {
+                <span class="banner-upload__placeholder" [class.is-loading]="images.loading(current)">
+                  {{ images.loading(current) ? 'Loading image…' : 'Current image unavailable' }}
+                </span>
+              }
+            } @else {
+              <span class="banner-upload__placeholder">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2" /><circle cx="8" cy="10" r="1.6" /><path d="m3.5 17.5 5-4.5 3.5 3 3-2.5 5.5 4.5" /></svg>
+                No image chosen
+              </span>
+            }
+          </div>
+          <div class="banner-upload__actions">
+            <label class="banner-upload__choose" [class.is-disabled]="saving()">
+              {{ imagePreview() || currentImage() ? 'Change image' : 'Choose image' }}
+              <!-- CHANGED: SVG and .jpeg too (was PNG, JPG and WEBP). -->
+              <input class="visually-hidden" type="file" [accept]="imageAccept" [disabled]="saving()"
+                aria-describedby="banner-image-hint" (change)="onImageChange($event)" />
+            </label>
+            @if (imagePreview()) {
+              <button type="button" class="banner-upload__remove" [disabled]="saving()" (click)="clearSelectedImage()">
+                {{ mode === 'edit' ? 'Keep current image' : 'Remove' }}
+              </button>
+            }
+          </div>
+          <p id="banner-image-hint" class="banner-field__hint">
+            <!-- CHANGED: the Home screen shows the image alone (the text is no longer laid over it). -->
+            {{ imageFormatsText }}, up to 5 MB, about 1408 × 288 px. The Home screen shows the image whole, as it is, so
+            draw the banner's wording and button into it; the whole banner opens the button link. The text below is
+            read out by screen readers, and shown only if the image cannot be.
+            @if (mode === 'edit') { Leave it to keep the current image. }
+          </p>
+          @if (imageError()) {
+            <p class="banner-field__error" role="alert">{{ imageError() }}</p>
+          } @else if (submitted() && imageRequiredError()) {
+            <p class="banner-field__error" role="alert">{{ imageRequiredError() }}</p>
+          }
+        </div>
+
+        <div class="banner-form__row">
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-title">Title <b aria-hidden="true">*</b></label>
+            <app-input inputId="banner-title" name="bannerTitle" size="compact" placeholder="e.g. Everything You Need"
+              [value]="form().title" [required]="true" [disabled]="saving()"
+              [ariaInvalid]="submitted() && titleError() ? true : null" ariaDescribedBy="banner-title-error"
+              (valueInput)="setField('title', $event)" />
+            @if (submitted() && titleError()) {
+              <p id="banner-title-error" class="banner-field__error" role="alert">{{ titleError() }}</p>
+            }
+          </div>
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-subtitle">Subtitle</label>
+            <app-input inputId="banner-subtitle" name="bannerSubtitle" size="compact" placeholder="e.g. All in One Place"
+              [value]="form().subtitle" [disabled]="saving()"
+              [ariaInvalid]="submitted() && subtitleError() ? true : null" ariaDescribedBy="banner-subtitle-error"
+              (valueInput)="setField('subtitle', $event)" />
+            @if (submitted() && subtitleError()) {
+              <p id="banner-subtitle-error" class="banner-field__error" role="alert">{{ subtitleError() }}</p>
+            }
+          </div>
+        </div>
+
+        <div class="banner-field">
+          <label class="banner-field__label" for="banner-description">Description</label>
+          <app-textarea inputId="banner-description" name="bannerDescription" size="compact" [rows]="2"
+            placeholder="e.g. Fashion, Electronics, Home" [value]="form().description" [disabled]="saving()"
+            [ariaInvalid]="submitted() && descriptionError() ? true : null" ariaDescribedBy="banner-description-count"
+            (valueInput)="setField('description', $event)" />
+          <p id="banner-description-count" class="banner-field__hint banner-field__hint--end"
+            [class.is-over]="form().description.trim().length > descriptionMaxLength">
+            {{ form().description.trim().length }}/{{ descriptionMaxLength }}
+          </p>
+          @if (submitted() && descriptionError()) {
+            <p class="banner-field__error" role="alert">{{ descriptionError() }}</p>
+          }
+        </div>
+
+        <div class="banner-form__row">
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-button-text">Button text</label>
+            <app-input inputId="banner-button-text" name="bannerButtonText" size="compact" placeholder="e.g. Shop Now"
+              [value]="form().buttonText" [disabled]="saving()"
+              [ariaInvalid]="submitted() && buttonTextError() ? true : null" ariaDescribedBy="banner-button-text-error"
+              (valueInput)="setField('buttonText', $event)" />
+            @if (submitted() && buttonTextError()) {
+              <p id="banner-button-text-error" class="banner-field__error" role="alert">{{ buttonTextError() }}</p>
+            }
+          </div>
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-button-url">Button link</label>
+            <app-input inputId="banner-button-url" name="bannerButtonUrl" size="compact" placeholder="e.g. /products"
+              [value]="form().buttonUrl" [disabled]="saving()"
+              [ariaInvalid]="submitted() && buttonUrlError() ? true : null" ariaDescribedBy="banner-button-url-hint"
+              (valueInput)="setField('buttonUrl', $event)" />
+            @if (submitted() && buttonUrlError()) {
+              <p id="banner-button-url-hint" class="banner-field__error" role="alert">{{ buttonUrlError() }}</p>
+            } @else {
+              <p id="banner-button-url-hint" class="banner-field__hint">An in-app path opens in MileX; an https:// link opens in a new tab.</p>
+            }
+          </div>
+        </div>
+
+        <div class="banner-form__row">
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-display-order">Display order <b aria-hidden="true">*</b></label>
+            <app-input inputId="banner-display-order" name="bannerDisplayOrder" size="compact" type="number" [min]="1"
+              [max]="9999" [step]="1" [value]="form().displayOrder" [required]="true" [disabled]="saving()"
+              [ariaInvalid]="submitted() && displayOrderError() ? true : null" ariaDescribedBy="banner-display-order-hint"
+              (valueInput)="setField('displayOrder', $event)" />
+            @if (submitted() && displayOrderError()) {
+              <p id="banner-display-order-hint" class="banner-field__error" role="alert">{{ displayOrderError() }}</p>
+            } @else {
+              <p id="banner-display-order-hint" class="banner-field__hint">1 shows first.</p>
+            }
+          </div>
+          <div class="banner-field">
+            <label class="banner-field__label" for="banner-status">Status</label>
+            <app-select inputId="banner-status" name="bannerStatus" size="compact" [value]="form().status"
+              [disabled]="saving()" ariaDescribedBy="banner-status-hint" (valueChange)="setField('status', $event)">
+              <option value="1" [selected]="form().status === '1'">Active</option>
+              <option value="0" [selected]="form().status === '0'">Inactive</option>
+            </app-select>
+            <p id="banner-status-hint" class="banner-field__hint">Only active banners show on the Home screen.</p>
+          </div>
+        </div>
+
+        @if (saveError()) {
+          <p class="banner-dialog__error" role="alert">{{ saveError() }}</p>
+        }
+
+        <footer class="banner-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeForm()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [loading]="saving()">
+            {{ saving() ? (selectedImage() ? 'Uploading…' : 'Saving…') : mode === 'add' ? 'Add Banner' : 'Update Banner' }}
+          </app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+<!-- Delete confirmation. -->
+@if (deleteTarget(); as row) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="banner-dialog banner-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="banner-delete-title" aria-describedby="banner-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="banner-dialog__heading">
+        <h2 id="banner-delete-title">Delete Banner</h2>
+        <button type="button" class="banner-dialog__close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <p id="banner-delete-text" class="banner-dialog__text">
+        Delete “{{ row.title }}”? It will no longer show on the Home screen. This cannot be undone.
+      </p>
+      @if (deleteError()) {
+        <p class="banner-dialog__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="banner-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}
