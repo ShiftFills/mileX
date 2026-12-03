@@ -465,6 +465,140 @@ describe('CategoryManagement', () => {
     });
   });
 
+  // CHANGED (new): CATEGORY_IMAGE holds only the S3 key ("categories/<unique file name>"); the signed URL is only shown.
+  describe('Category image (S3)', () => {
+    const CURRENT_KEY = 'categories/1f2e3d4c5b6a79881f2e3d4c5b6a7988.png';
+    const SIGNED_URL = `https://bucket.s3.ap-south-1.amazonaws.com/${CURRENT_KEY}?X-Amz-Signature=sig`;
+    const originalUrlApi = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    const createObjectURL = vi.fn((file: File) => `blob:${file.name}`);
+
+    beforeEach(() => {
+      Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+      createObjectURL.mockClear();
+    });
+    afterEach(() => Object.assign(URL, originalUrlApi));
+
+    const fileInput = (): HTMLInputElement =>
+      root().querySelector('.category-upload__choose input[type="file"]') as HTMLInputElement;
+    async function chooseFile(file: File): Promise<void> {
+      Object.defineProperty(fileInput(), 'files', { value: [file], configurable: true });
+      fileInput().dispatchEvent(new Event('change'));
+      await settle();
+    }
+    const formImage = (): string | null | undefined => dialog()?.querySelector('.category-upload img')?.getAttribute('src');
+    async function openAdd(): Promise<void> {
+      buttonIn(root().querySelector('app-page-heading'), 'Add Category').click();
+      await settle();
+    }
+
+    /** Fashion with an S3 image (its signed URL answered), opened in Edit. */
+    async function editWithS3Image(): Promise<void> {
+      await open([row(7, 'Fashion', { CATEGORY_IMAGE: CURRENT_KEY })]);
+      http.expectOne((request) => request.url.endsWith(`/s3/images/${CURRENT_KEY}`)).flush({
+        success: true, folderName: 'categories', imageKey: CURRENT_KEY, imageUrl: SIGNED_URL, expiresIn: 3600,
+      });
+      await settle();
+      expect(rows()[0].querySelector('img.category-thumb')?.getAttribute('src')).toBe(SIGNED_URL);
+      actionButton('Fashion', 'Edit').click();
+      await settle();
+    }
+
+    it('shows the current S3 image in Edit and keeps its key, never the signed URL, when the image is unchanged', async () => {
+      await editWithS3Image();
+      expect(formImage()).toBe(SIGNED_URL);
+
+      await type('#category-description', 'Clothes and accessories');
+      buttonIn(dialog(), 'Update Category').click();
+      await settle();
+
+      http.expectNone((request) => request.url.endsWith('/s3/upload'));
+      const update = http.expectOne('/api/category_management/update');
+      expect(update.request.body).toEqual({
+        CATEGORY_ID: 7, CATEGORY_NAME: 'Fashion', PARENT_CATEGORY_ID: null, CATEGORY_IMAGE: CURRENT_KEY,
+        DESCRIPTION: 'Clothes and accessories', STATUS: 'Active', UPDATED_BY: ADMIN_USER_ID,
+      });
+      update.flush({ status: true });
+      await settle();
+      await flushReload(CATEGORIES);
+    });
+
+    it('replaces the image: previews it, uploads it to categories/ first, then sends only its new key', async () => {
+      await editWithS3Image();
+      expect(text(fileInput().closest('label'))).toBe('Change image');
+      await chooseFile(new File(['webp'], 'new-look.webp', { type: 'image/webp' }));
+      expect(formImage()).toBe('blob:new-look.webp');
+
+      buttonIn(dialog(), 'Update Category').click();
+      await settle();
+      expect(buttonIn(dialog(), 'Uploading image').getAttribute('aria-busy')).toBe('true');
+      const upload = http.expectOne((request) => request.url.endsWith('/s3/upload'));
+      const body = upload.request.body as FormData;
+      expect(body.get('folderName')).toBe('categories');
+      // A unique file name of its own, so two uploads never overwrite each other.
+      expect(String(body.get('fileName'))).toMatch(/^[0-9a-f]{32}\.webp$/);
+      const newKey = `categories/${String(body.get('fileName'))}`;
+      // Nothing is saved before the upload answered.
+      http.expectNone('/api/category_management/update');
+      upload.flush({ success: true, imageKey: newKey });
+      await settle();
+
+      const update = http.expectOne('/api/category_management/update');
+      expect(update.request.body).toMatchObject({ CATEGORY_ID: 7, CATEGORY_IMAGE: newKey });
+      expect(newKey).not.toBe(CURRENT_KEY);
+      update.flush({ status: true, message: 'Category updated successfully' });
+      await settle();
+      expect(toast.current()).toEqual({ type: 'success', message: 'Category updated successfully' });
+      await flushReload(CATEGORIES);
+    });
+
+    it('saves nothing when the upload fails, shows why, and uploads again on the next try', async () => {
+      await open();
+      await openAdd();
+      await type('#category-name', 'Toys');
+      await chooseFile(new File(['png'], 'toys.png', { type: 'image/png' }));
+      buttonIn(dialog(), 'Add Category').click();
+      await settle();
+      http.expectOne((request) => request.url.endsWith('/s3/upload')).flush('Server error', { status: 500, statusText: 'Server Error' });
+      await settle();
+
+      http.expectNone('/api/category_management/insert');
+      const message = 'The category image could not be uploaded. The server responded with HTTP 500.';
+      expect(text(dialog()?.querySelector('.category-dialog__error'))).toBe(message);
+      expect(toast.current()).toEqual({ type: 'error', message });
+      expect(formImage()).toBe('blob:toys.png');
+
+      buttonIn(dialog(), 'Add Category').click();
+      await settle();
+      const upload = http.expectOne((request) => request.url.endsWith('/s3/upload'));
+      const key = `categories/${String((upload.request.body as FormData).get('fileName'))}`;
+      upload.flush({ success: true, imageKey: key });
+      await settle();
+      const insert = http.expectOne('/api/category_management/insert');
+      expect(insert.request.body).toEqual({
+        CATEGORY_NAME: 'Toys', PARENT_CATEGORY_ID: null, CATEGORY_IMAGE: key, DESCRIPTION: '', STATUS: 'Active',
+        CREATED_BY: ADMIN_USER_ID,
+      });
+      insert.flush({ status: true });
+      await settle();
+      await flushReload(CATEGORIES);
+    });
+
+    it('refuses an empty image and one over 5 MB, keeping the image already chosen', async () => {
+      await open();
+      await openAdd();
+      await chooseFile(new File(['png'], 'ok.png', { type: 'image/png' }));
+      expect(formImage()).toBe('blob:ok.png');
+
+      await chooseFile(new File([], 'empty.png', { type: 'image/png' }));
+      expect(text(dialog())).toContain('The selected image is empty. Choose another file.');
+      await chooseFile(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'huge.jpg', { type: 'image/jpeg' }));
+      expect(text(dialog())).toContain('The image must be 5 MB or smaller.');
+
+      expect(formImage()).toBe('blob:ok.png');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Delete Category', () => {
     it('asks first, then sends DELETE { CATEGORY_ID } and reads the list again', async () => {
       await open();

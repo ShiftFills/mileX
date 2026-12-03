@@ -35,6 +35,7 @@ import { Textarea } from '@shared/components/textarea/textarea';
 import { eventValue } from '@shared/utils/form-events';
 import { applySearchFromUrl, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import { Brand, BrandFormValue, BrandManagementService, BrandStatus } from '../../services/brand-management.service';
+import { Subcategory, SubcategoryManagementService } from '../../services/subcategory-management.service';
 
 // CHANGED (new): Admin Brand Management.
 
@@ -42,10 +43,24 @@ type LoadStatus = 'loading' | 'success' | 'error';
 type StatusFilter = 'all' | BrandStatus;
 type DialogMode = 'add' | 'edit';
 
-/** A category or subcategory list (all_category/get, sub_category/get through ProductCatalogService). */
+/** A category list (all_category/get through ProductCatalogService). */
 interface LookupState {
   status: LoadStatus;
   options: readonly ProductLookupOption[];
+  error: string;
+}
+
+/** One subcategory of a category, and whether it is active (STATUS "ACTIVE", or "YES" as older ones have it). */
+// CHANGED (new)
+interface SubcategoryOption extends ProductLookupOption {
+  active: boolean;
+}
+
+/** A category's subcategory list (adminsubcat, as Subcategory Management reads it). */
+// CHANGED (new): its own type, with each subcategory's status (it was a LookupState from sub_category/get).
+interface SubcategoryLookupState {
+  status: LoadStatus;
+  options: readonly SubcategoryOption[];
   error: string;
 }
 
@@ -76,7 +91,15 @@ const DESCRIPTION_MAX_LENGTH = 500;
 const MAX_LOGO_SIZE = 5 * 1024 * 1024;
 const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const EMPTY_FORM: BrandForm = { name: '', categoryId: '', subCategoryId: '', description: '', status: 'ACTIVE' };
-const IDLE_LOOKUP: LookupState = { status: 'success', options: [], error: '' };
+const IDLE_LOOKUP: SubcategoryLookupState = { status: 'success', options: [], error: '' };
+
+/** A category's subcategories as options (its own only, should the API also send another category's). */
+// CHANGED (new)
+function subcategoryOptions(subcategories: readonly Subcategory[], categoryId: number): SubcategoryOption[] {
+  return subcategories
+    .filter((subcategory) => subcategory.categoryId === null || subcategory.categoryId === categoryId)
+    .map((subcategory) => ({ id: String(subcategory.id), label: subcategory.name, active: subcategory.status === 'Active' }));
+}
 
 function statusLabel(status: BrandStatus): string {
   return status === 'ACTIVE' ? 'Active' : 'Inactive';
@@ -101,8 +124,13 @@ function labelFor(options: readonly ProductLookupOption[], id: number | null): s
 /**
  * Admin Brand Management: every brand of the category, subcategory and status filters (GET adminbrand, filtered by the
  * API), 10 to a page. Add / Edit share one form (brand_management/insert, update) with the logo uploaded to S3 first;
- * View shows a brand's details; Delete asks first (brand_management/delete). The category and subcategory lists are
- * the ones the product forms use (ProductCatalogService: all_category/get, sub_category/get).
+ * View shows a brand's details; Delete asks first (brand_management/delete). The category list is the one the
+ * product forms use (ProductCatalogService: all_category/get).
+ *
+ * CHANGED: a category's subcategories are the ones Subcategory Management lists (adminsubcat, every status, with
+ * STATUS "YES" / "NO" as active / inactive), read again each time the category is chosen or the form opens. They were
+ * the product forms' cached sub_category/get list, read once per screen, which did not list subcategories that
+ * adminsubcat has (e.g. a STATUS "YES" subcategory), nor ones added while the screen was open.
  *
  * CHANGED: the listing is adminbrand, the whole filtered list paged here (it was one brand_management/get page at a
  * time with LIMIT / OFFSET), and the status is an API filter (it refined the page on screen).
@@ -120,6 +148,8 @@ function labelFor(options: readonly ProductLookupOption[], id: number | null): s
 })
 export class BrandManagement {
   private readonly brandService = inject(BrandManagementService);
+  // CHANGED (new): the subcategory lists (adminsubcat).
+  private readonly subcategoryService = inject(SubcategoryManagementService);
   // CHANGED (new): the global search (GET search, its BRANDS).
   private readonly searchService = inject(SearchService);
   private readonly catalog = inject(ProductCatalogService);
@@ -139,7 +169,9 @@ export class BrandManagement {
   // ---- Lookups ----
   protected readonly categoryLookup = signal<LookupState>({ status: 'loading', options: [], error: '' });
   /** Subcategory lists by category ID, shared by the filter, the form and the table's subcategory names. */
-  private readonly subcategoryLookups = signal<ReadonlyMap<number, LookupState>>(new Map());
+  private readonly subcategoryLookups = signal<ReadonlyMap<number, SubcategoryLookupState>>(new Map());
+  /** The subcategory list requests in flight, by category ID (one at a time per category). */
+  private readonly subcategoryRequests = new Map<number, Subscription>();
 
   // ---- The list (every brand of the filters) ----
   // CHANGED: the whole filtered list (adminbrand), paged here; it was one LIMIT / OFFSET page with its total_records.
@@ -157,6 +189,13 @@ export class BrandManagement {
   protected readonly query = signal('');
 
   protected readonly filterSubcategories = computed(() => this.subcategoriesFor(selectedId(this.categoryFilter())));
+  /** The filter lists every subcategory of the category, an inactive one marked so (its brands can be listed). */
+  // CHANGED (new)
+  protected readonly filterSubcategoryOptions = computed<readonly ProductLookupOption[]>(() =>
+    this.filterSubcategories().options.map((option) =>
+      option.active ? option : { id: option.id, label: `${option.label} (inactive)` },
+    ),
+  );
   // CHANGED: also the status.
   protected readonly hasServerFilters = computed(
     () => this.categoryFilter() !== '' || this.subCategoryFilter() !== '' || this.statusFilter() !== 'all',
@@ -253,9 +292,14 @@ export class BrandManagement {
     return [...options, { id: String(editing.categoryId), label: editing.categoryName ?? `Category #${editing.categoryId}` }];
   });
 
-  /** The chosen category's subcategories; the edited brand's own subcategory is kept should the list not have it. */
+  /**
+   * The chosen category's active subcategories; the edited brand's own subcategory is kept should the list not have it
+   * (or have it as inactive).
+   */
+  // CHANGED: active subcategories only (a new brand goes under an active one); the brand's own is kept as it was.
   protected readonly formSubcategoryOptions = computed<readonly ProductLookupOption[]>(() => {
-    const options = this.formSubcategories().options;
+    const all = this.formSubcategories().options;
+    const options: ProductLookupOption[] = all.filter((option) => option.active);
     const editing = this.editing();
     if (
       !editing?.subCategoryId ||
@@ -264,9 +308,15 @@ export class BrandManagement {
     ) {
       return options;
     }
+    const own = all.find((option) => option.id === String(editing.subCategoryId));
     return [
       ...options,
-      { id: String(editing.subCategoryId), label: editing.subCategoryName ?? `Subcategory #${editing.subCategoryId}` },
+      {
+        id: String(editing.subCategoryId),
+        label: own
+          ? `${own.label} (inactive)`
+          : (editing.subCategoryName ?? `Subcategory #${editing.subCategoryId}`),
+      },
     ];
   });
 
@@ -276,12 +326,14 @@ export class BrandManagement {
     return name.length > NAME_MAX_LENGTH ? `Use ${NAME_MAX_LENGTH} characters or fewer.` : '';
   });
   protected readonly categoryError = computed(() => (this.form().categoryId ? '' : 'Choose a category.'));
+  // CHANGED: names Subcategory Management (where subcategories are added), and a category with inactive ones only.
   protected readonly subCategoryError = computed(() => {
     if (!this.form().categoryId || this.form().subCategoryId) return '';
     const lookup = this.formSubcategories();
-    return lookup.status === 'success' && !this.formSubcategoryOptions().length
-      ? 'This category has no subcategories. Add one in Category Management first.'
-      : 'Choose a subcategory.';
+    if (lookup.status !== 'success' || this.formSubcategoryOptions().length) return 'Choose a subcategory.';
+    return lookup.options.length
+      ? 'This category has no active subcategories. Activate one in Subcategory Management first.'
+      : 'This category has no subcategories. Add one in Subcategory Management first.';
   });
   protected readonly descriptionError = computed(() =>
     this.form().description.trim().length > DESCRIPTION_MAX_LENGTH
@@ -313,7 +365,7 @@ export class BrandManagement {
   // ---- Lookups ----
 
   /** The subcategory list of a category (an empty, settled list for none). */
-  protected subcategoriesFor(categoryId: number | null): LookupState {
+  protected subcategoriesFor(categoryId: number | null): SubcategoryLookupState {
     return categoryId === null ? IDLE_LOOKUP : (this.subcategoryLookups().get(categoryId) ?? { ...IDLE_LOOKUP, status: 'loading' });
   }
 
@@ -323,7 +375,7 @@ export class BrandManagement {
 
   protected retrySubcategories(categoryValue: string): void {
     const categoryId = selectedId(categoryValue);
-    if (categoryId !== null) this.loadSubcategories(categoryId, true);
+    if (categoryId !== null) this.loadSubcategories(categoryId, { refresh: true });
   }
 
   // ---- List ----
@@ -342,7 +394,8 @@ export class BrandManagement {
     this.categoryFilter.set(value);
     this.subCategoryFilter.set('');
     const categoryId = selectedId(value);
-    if (categoryId !== null) this.loadSubcategories(categoryId);
+    // CHANGED: read again each time the category is chosen (a subcategory may have been added meanwhile).
+    if (categoryId !== null) this.loadSubcategories(categoryId, { refresh: true });
     this.page.set(1);
     this.loadBrands();
   }
@@ -428,7 +481,8 @@ export class BrandManagement {
       // Another category has other subcategories.
       this.form.update((form) => ({ ...form, categoryId: value, subCategoryId: '' }));
       const categoryId = selectedId(value);
-      if (categoryId !== null) this.loadSubcategories(categoryId);
+      // CHANGED: read again each time the category is chosen.
+      if (categoryId !== null) this.loadSubcategories(categoryId, { refresh: true });
     } else {
       this.form.update((form) => ({
         ...form,
@@ -672,20 +726,42 @@ export class BrandManagement {
       });
   }
 
-  /** Loads a category's subcategories once (the catalog caches the request); `retry` reloads a failed list. */
-  private loadSubcategories(categoryId: number, retry = false): void {
+  /**
+   * Loads a category's subcategories: GET adminsubcat?CATEGORY_ID=<id>&SUB_CATEGORY_ID=-1&STATUS=-1 (every status), as
+   * Subcategory Management lists them. Without `refresh` a list already read is kept (the table's names); with it the
+   * list is read again, its current options staying on screen meanwhile. One request per category at a time.
+   */
+  // CHANGED: adminsubcat through SubcategoryManagementService (it was the product forms' cached sub_category/get,
+  // which did not list every subcategory adminsubcat has); `refresh` reads a list again (it was read once per screen).
+  private loadSubcategories(categoryId: number, { refresh = false } = {}): void {
+    if (this.subcategoryRequests.has(categoryId)) return;
     const current = this.subcategoryLookups().get(categoryId);
-    if (current && !(retry && current.status === 'error')) return;
-    const set = (state: LookupState): void =>
+    if (current && current.status !== 'error' && !refresh) return;
+    const set = (state: SubcategoryLookupState): void =>
       this.subcategoryLookups.update((lookups) => new Map(lookups).set(categoryId, state));
-    set({ status: 'loading', options: [], error: '' });
-    this.catalog
-      .loadSubCategories(categoryId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    const shown = current?.status === 'success' ? current : null;
+    if (!shown) set({ status: 'loading', options: [], error: '' });
+    const request = this.subcategoryService
+      .loadAll({ categoryId })
+      .pipe(
+        finalize(() => this.subcategoryRequests.delete(categoryId)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (options) => set({ status: 'success', options, error: '' }),
-        error: (error: unknown) => set({ status: 'error', options: [], error: this.catalog.getErrorMessage(error) }),
+        next: (subcategories) =>
+          set({ status: 'success', options: subcategoryOptions(subcategories, categoryId), error: '' }),
+        // A list on screen stays as it was; a list not read yet shows why it failed (with Retry).
+        error: (error: unknown) => {
+          if (!shown) {
+            set({
+              status: 'error',
+              options: [],
+              error: this.subcategoryService.getErrorMessage(error, 'Subcategories could not be loaded.'),
+            });
+          }
+        },
       });
+    if (!request.closed) this.subcategoryRequests.set(categoryId, request);
   }
 
   private openForm(mode: DialogMode, brand: Brand | null, opener?: EventTarget | null): void {
@@ -703,7 +779,8 @@ export class BrandManagement {
       : { ...EMPTY_FORM, categoryId: this.categoryFilter(), subCategoryId: this.subCategoryFilter() };
     this.form.set(form);
     const categoryId = selectedId(form.categoryId);
-    if (categoryId !== null) this.loadSubcategories(categoryId);
+    // CHANGED: read again each time the form opens.
+    if (categoryId !== null) this.loadSubcategories(categoryId, { refresh: true });
     this.submitted.set(false);
     this.saveError.set('');
     this.logoError.set('');

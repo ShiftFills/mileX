@@ -13,8 +13,8 @@ const ORDER: OrderSummary = {
   statusNote: 'Delivered on 21 Apr 2026',
   trackingNo: '732418563210',
   items: [
-    { name: 'Ear Phones', variant: 'Black', quantity: 1, image: '/images/headphones.svg' },
-    { name: 'Sneakers', variant: 'White / 42', quantity: 2, image: '/images/sneakers.svg' },
+    { name: 'Ear Phones', variant: 'Black', quantity: 1, image: './images/headphones.svg' },
+    { name: 'Sneakers', variant: 'White / 42', quantity: 2, image: './images/sneakers.svg' },
   ],
 };
 

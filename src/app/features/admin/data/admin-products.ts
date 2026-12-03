@@ -41,7 +41,7 @@ export const ADMIN_PRODUCTS: AdminProductRow[] = Array.from({ length: 128 }, (_,
   price: '₹2,500',
   stock: 120,
   status: index < 112 ? 'Active' : 'Inactive',
-  image: '/images/headphones.svg',
+  image: './images/headphones.svg',
 }));
 
 export const ADMIN_PRODUCT_DETAILS: AdminProductDetails = {

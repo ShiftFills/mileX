@@ -6,7 +6,7 @@ import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 // CHANGED (new): PRODUCT_IMAGE can be an S3 key ("products/<file>"), shown through the S3 image API.
 import { isS3ImageKey } from '@core/services/s3-image.service';
-const FALLBACK_IMAGE = '/images/latest-gadgets.svg';
+const FALLBACK_IMAGE = './images/latest-gadgets.svg';
 /** API name used in shopping cart error messages. */
 const SHOPPING_CART = 'shopping cart';
 // CHANGED: the wishlist requests (move_to_cart/get, move_to_cart/update, wishlist/save_for_later and the saved-row

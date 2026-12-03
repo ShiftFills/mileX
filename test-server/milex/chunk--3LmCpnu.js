@@ -1,0 +1,1 @@
+import{i as g}from"./chunk-D_9OgU5a.js";function i(r){if(r?.trim())return/^(?:https?:|blob:|data:)/i.test(r)?r:n(`/${r.replace(/^\/+/,``)}`)}function n(r){return/^\/uploads\//i.test(r)?`${g.uploadsBaseUrl.replace(/\/+$/,``)}${r}`:r}export{n,i as t};

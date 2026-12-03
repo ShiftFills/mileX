@@ -521,7 +521,7 @@ describe('SellerVerification', () => {
     const cards = Array.from(root.querySelectorAll('.stat-card'));
 
     expect(cards[1].querySelector('.stat-card__icon img')?.getAttribute('src')).toBe(
-      '/images/returnRequest-Pending.svg',
+      './images/returnRequest-Pending.svg',
     );
     expect(cards[0].querySelector('.stat-card__icon img')).toBeNull();
     expect(cards[2].querySelector('.stat-card__icon img')).toBeNull();
@@ -536,7 +536,7 @@ describe('SellerVerification', () => {
     const documentsHeading = dialog.querySelector(
       '.seller-dialog__documents-heading',
     ) as HTMLElement;
-    expect(documentsHeading.querySelector('img')?.getAttribute('src')).toBe('/images/myOrders.svg');
+    expect(documentsHeading.querySelector('img')?.getAttribute('src')).toBe('images/myOrders.svg');
     expect(documentsHeading.querySelector('img')?.getAttribute('aria-hidden')).toBe('true');
     expect(dialog.querySelectorAll('.seller-documents tbody tr').length).toBe(4);
   });

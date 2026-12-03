@@ -1,0 +1,178 @@
+<!-- CHANGED (new): Admin Tax Rate Management. -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Tax Rate Management" subtitle="Manage the tax rates products can be assigned.">
+    <app-button class="tax-rate-add" variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Add Tax Rate
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel" aria-label="Tax rates">
+    <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-2 gap-lg-3 py-2">
+      <label class="admin-list-search">
+        <img src="images/search-icon.svg" alt="" aria-hidden="true" />
+        <app-input class="admin-list-search-control" inputId="tax-rate-search" name="taxRateSearch"
+          placeholder="Search tax rates by percentage or ID…" size="compact" [value]="query()"
+          (valueInput)="setQuery($event)" />
+        <span class="visually-hidden">Search tax rates</span>
+      </label>
+    </div>
+
+    <ng-template #sortHeader let-column="column">
+      <button type="button" class="tax-rate-sort" [class.is-active]="sortDirection(column.key) !== null"
+        [attr.aria-label]="'Sort by ' + column.label + (sortDirection(column.key) === 'asc' ? ', sorted ascending' : sortDirection(column.key) === 'desc' ? ', sorted descending' : '')"
+        (click)="toggleSort(column.key)">
+        {{ column.label }}
+        <svg class="tax-rate-sort__icon" viewBox="0 0 10 12" aria-hidden="true">
+          <path d="M5 1.5 8 5H2z" [class.is-on]="sortDirection(column.key) === 'asc'" />
+          <path d="M5 10.5 2 7h6z" [class.is-on]="sortDirection(column.key) === 'desc'" />
+        </svg>
+      </button>
+    </ng-template>
+    <ng-template #idCell let-row>
+      <span class="tax-rate-id">{{ row.id }}</span>
+    </ng-template>
+    <ng-template #percentageCell let-row>
+      <app-badge class="tax-rate-percentage" tone="info">{{ row.label }}</app-badge>
+    </ng-template>
+    <ng-template #actionsCell let-row>
+      <div class="tax-rate-actions">
+        <button type="button" class="tax-rate-icon-button" title="Edit"
+          [attr.aria-label]="'Edit the ' + row.label + ' tax rate (ID ' + row.id + ')'"
+          (click)="openEdit(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+        </button>
+        <button type="button" class="tax-rate-icon-button tax-rate-icon-button--danger" title="Delete"
+          [attr.aria-label]="'Delete the ' + row.label + ' tax rate (ID ' + row.id + ')'"
+          (click)="openDelete(row, $event.currentTarget)">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+        </button>
+      </div>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading tax rates…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryLoad()">Try again</button>
+      </div>
+    } @else if (!taxRates().length) {
+      <div class="tax-rate-empty">
+        <h2>No tax rates yet</h2>
+        <p>Add a tax rate so products can be assigned one.</p>
+        <app-button variant="accent" size="small" (clicked)="openAdd($event.currentTarget)">Add Tax Rate</app-button>
+      </div>
+    } @else {
+      <app-table class="admin-list-table tax-rate-table" ariaLabel="Tax rates" [columns]="tableColumns()"
+        [class.tax-rate-table--dated]="showCreated()" [rows]="visibleRows()"
+        [emptyMessage]="'No tax rates found for “' + query().trim() + '”.'" />
+      <app-pagination ariaLabel="Tax rate pages" itemLabel="tax rates" [page]="currentPage()"
+        [pageSize]="pageSize" [total]="filteredRows().length" (pageChange)="page.set($event)" />
+    }
+  </section>
+</main>
+
+<!-- Add / Edit (one form). -->
+@if (dialogMode(); as mode) {
+  <app-dialog (closed)="closeForm()">
+    <section #formDialog class="tax-rate-dialog" role="dialog" aria-modal="true" aria-labelledby="tax-rate-form-title"
+      [attr.aria-busy]="mode === 'edit' && editLoadStatus() === 'loading' ? true : null"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeForm()">
+      <header class="tax-rate-dialog__heading">
+        <div>
+          <h2 id="tax-rate-form-title">{{ mode === 'add' ? 'Add Tax Rate' : 'Edit Tax Rate' }}</h2>
+          <p>
+            @if (mode === 'add') {
+              Create a tax rate products can be assigned.
+            } @else if (editing(); as taxRate) {
+              Update the {{ formatPercentage(taxRate.percentage) }} tax rate (ID {{ taxRate.id }}).
+            }
+          </p>
+        </div>
+        <button type="button" class="tax-rate-dialog__close" aria-label="Close" [disabled]="saving()" (click)="closeForm()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      <form class="tax-rate-form" novalidate (submit)="$event.preventDefault(); save()">
+        @if (mode === 'edit') {
+          @switch (editLoadStatus()) {
+            @case ('loading') {
+              <div class="tax-rate-dialog__status" role="status"><app-loading-spinner /> Loading tax rate…</div>
+            }
+            @case ('error') {
+              <div class="tax-rate-dialog__error tax-rate-dialog__error--retry" role="alert">
+                <span>{{ editLoadError() }}</span>
+                <button type="button" class="btn btn-link btn-sm" (click)="retryEditLoad()">Try again</button>
+              </div>
+            }
+            @case ('missing') {
+              <p class="tax-rate-dialog__error" role="alert">This tax rate no longer exists. The list has been refreshed.</p>
+            }
+          }
+        }
+
+        <div class="tax-rate-field">
+          <label class="tax-rate-field__label" for="tax-rate-percentage">
+            Tax percentage (%) <b aria-hidden="true">*</b>
+          </label>
+          <app-input inputId="tax-rate-percentage" name="taxPercentage" type="number" size="compact" placeholder="e.g. 18"
+            autocomplete="off" [min]="0" [max]="maxPercentage" [step]="0.01"
+            [value]="formPercentage()" [required]="true" [disabled]="saving() || !formReady()"
+            [ariaInvalid]="submitted() && percentageError() ? true : null"
+            ariaDescribedBy="tax-rate-percentage-hint tax-rate-percentage-error"
+            (valueInput)="setPercentage($event)" />
+          @if (submitted() && percentageError()) {
+            <p id="tax-rate-percentage-error" class="tax-rate-field__error" role="alert">{{ percentageError() }}</p>
+          } @else {
+            <p id="tax-rate-percentage-hint" class="tax-rate-field__hint">
+              From 0 to {{ maxPercentage }}, with up to {{ percentageDecimals }} decimal places.
+            </p>
+          }
+        </div>
+
+        @if (saveError()) {
+          <p class="tax-rate-dialog__error" role="alert">{{ saveError() }}</p>
+        }
+
+        <footer class="tax-rate-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="saving()" (clicked)="closeForm()">Cancel</app-button>
+          <app-button variant="accent" size="small" type="submit" [loading]="saving()" [disabled]="!formReady()">
+            {{ saving() ? 'Saving…' : mode === 'add' ? 'Add Tax Rate' : 'Update Tax Rate' }}
+          </app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+<!-- Delete confirmation. -->
+@if (deleteTarget(); as row) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="tax-rate-dialog tax-rate-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="tax-rate-delete-title" aria-describedby="tax-rate-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="tax-rate-dialog__heading">
+        <h2 id="tax-rate-delete-title">Delete Tax Rate</h2>
+        <button type="button" class="tax-rate-dialog__close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <p id="tax-rate-delete-text" class="tax-rate-dialog__text">
+        Delete the <strong>{{ row.label }}</strong> tax rate (ID {{ row.id }})? This cannot be undone.
+      </p>
+      @if (deleteError()) {
+        <p class="tax-rate-dialog__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="tax-rate-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

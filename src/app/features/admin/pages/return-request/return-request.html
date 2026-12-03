@@ -23,7 +23,7 @@
   <section appCard class="admin-list-panel" aria-label="Return requests">
     <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3 py-2">
       <label class="admin-list-search">
-        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <img src="images/search-icon.svg" alt="" aria-hidden="true" />
         <!-- CHANGED: the global search (every request of the filters, by the search API; it was this page's). -->
         <app-input class="admin-list-search-control" inputId="admin-return-search" name="returnSearch" placeholder="Search return requests…" size="compact" [value]="query()" (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search return requests</span>

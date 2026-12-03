@@ -105,8 +105,8 @@ const SEARCH_SCAN_PAGE_SIZE = 100;
 const SEARCH_SCAN_MAX_PAGES = 20;
 
 const STATS: readonly ReturnStat[] = [
-  { label: 'Total Requests', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'returns', iconImage: '/images/totalRequest.svg', tone: 'indigo' },
-  { label: 'Pending', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'pending', iconImage: '/images/returnRequest-Pending.svg', tone: 'amber' },
+  { label: 'Total Requests', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'returns', iconImage: './images/totalRequest.svg', tone: 'indigo' },
+  { label: 'Pending', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'pending', iconImage: './images/returnRequest-Pending.svg', tone: 'amber' },
   { label: 'Approved', value: '—', trend: '', trendDirection: 'up', trendTone: 'positive', icon: 'approved', tone: 'green' },
   { label: 'In Transit', value: '—', trend: '', trendDirection: 'down', trendTone: 'positive', icon: 'transit', tone: 'cyan' },
   { label: 'Rejected', value: '—', trend: '', trendDirection: 'down', trendTone: 'negative', icon: 'rejected', tone: 'red' },

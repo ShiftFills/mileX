@@ -750,11 +750,11 @@ describe('ProductDetail', () => {
       expect(text('app-product-variant-details app-badge')).toBe('Only 3 left');
       expect(facts()).toEqual(['SKU', 'SKU00032', 'Barcode', '8901234', 'Weight', '0.25', 'Sold by', 'Arun Kumar']);
       // Brown has no VARIANT_IMAGE, so the product image is shown.
-      expect(detailsImage().getAttribute('src')).toBe('/images/latest-gadgets.svg');
+      expect(detailsImage().getAttribute('src')).toBe('./images/latest-gadgets.svg');
       expect(cardImages()).toEqual([
         '/uploads/Screenshot%202026-10-21%20151737.png',
-        '/images/latest-gadgets.svg',
-        '/images/latest-gadgets.svg',
+        './images/latest-gadgets.svg',
+        './images/latest-gadgets.svg',
       ]);
 
       cards()[2].click();
@@ -769,8 +769,8 @@ describe('ProductDetail', () => {
       detailsImage().dispatchEvent(new Event('error'));
       cards()[0].querySelector('img')?.dispatchEvent(new Event('error'));
       fixture.detectChanges();
-      expect(detailsImage().getAttribute('src')).toBe('/images/latest-gadgets.svg');
-      expect(cardImages()[0]).toBe('/images/latest-gadgets.svg');
+      expect(detailsImage().getAttribute('src')).toBe('./images/latest-gadgets.svg');
+      expect(cardImages()[0]).toBe('./images/latest-gadgets.svg');
     });
 
     it('shows the product facts and the selected variant in Specifications', () => {

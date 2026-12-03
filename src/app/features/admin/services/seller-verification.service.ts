@@ -8,6 +8,7 @@ import { isS3ImageKey } from '@core/services/s3-image.service';
 import type { StatusOption } from '@shared/models/api.model';
 // CHANGED (new): the file handling shared with the Order Management and Return Request exports.
 import { ExportFileOptions, ExportedFile, downloadExport, exportErrorMessage } from '@shared/utils/file-export';
+import { uploadsUrl } from '@shared/utils/product-image-url';
 
 export type { StatusOption } from '@shared/models/api.model';
 
@@ -227,10 +228,10 @@ function documentUrl(fileName: string): string {
   if (/^https?:\/\//i.test(fileName)) return fileName;
   const path = fileName.replace(/^\/+/, '');
   const uploadPath = path.startsWith('uploads/') ? path : `uploads/${path}`;
-  return `/${uploadPath
+  return uploadsUrl(`/${uploadPath
     .split('/')
     .map((part) => encodeURIComponent(part))
-    .join('/')}`;
+    .join('/')}`);
 }
 
 function mapSellerDocuments(

@@ -229,7 +229,7 @@ function mapVariant(value: unknown): ProductVariant {
     id: String(rawId),
     productId: numericValue(value, ['PRODUCT_ID']) ?? null,
     name,
-    imageUrl: textValue(value, ['VARIANT_IMAGE_URL', 'VARIANT_IMAGE', 'IMAGE_URL'], '/images/latest-gadgets.svg'),
+    imageUrl: textValue(value, ['VARIANT_IMAGE_URL', 'VARIANT_IMAGE', 'IMAGE_URL'], './images/latest-gadgets.svg'),
     imagePath: textValue(value, ['VARIANT_IMAGE', 'VARIANT_IMAGE_URL', 'IMAGE_URL'], ''),
     sku: textValue(value, ['VARIANT_SKU', 'PRODUCT_CODE_SKU', 'SKU']),
     barcode: optionalTextValue(value, ['VARIANT_BARCODE', 'BARCODE', 'BAR_CODE']),

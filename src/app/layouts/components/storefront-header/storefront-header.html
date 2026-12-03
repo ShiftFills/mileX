@@ -2,15 +2,15 @@
   <div class="store-header__utility">
     <div class="store-header__inner d-flex flex-wrap">
       <span class="store-header__benefit flex-shrink-0">
-        <img src="/images/free-shipping.svg" alt="" />
+        <img src="images/free-shipping.svg" alt="" />
         Free Shipping on orders above ₹999
       </span>
       <span class="store-header__benefit flex-shrink-0">
-        <img src="/images/easy-return.svg" alt="" />
+        <img src="images/easy-return.svg" alt="" />
         Easy Returns
       </span>
       <span class="store-header__benefit flex-shrink-0">
-        <img src="/images/secure-payments.svg" alt="" />
+        <img src="images/secure-payments.svg" alt="" />
         Secure Payments
       </span>
       <nav class="store-header__utility-nav" aria-label="Customer support">
@@ -34,9 +34,9 @@
         </div>
         <!-- CHANGED: customers and visitors only (order tracking is part of the customer's My Orders). -->
         @if (showCustomerOrders()) {
-          <a [routerLink]="routes.orders"><img src="/images/track-order.svg" alt="" />Track Order</a>
+          <a [routerLink]="routes.orders"><img src="images/track-order.svg" alt="" />Track Order</a>
         }
-        <a [routerLink]="routes.login" [queryParams]="sellerLoginQuery"><img src="/images/selllOnMilex.svg" alt="" />Sell on Milex</a>
+        <a [routerLink]="routes.login" [queryParams]="sellerLoginQuery"><img src="images/selllOnMilex.svg" alt="" />Sell on Milex</a>
       </nav>
     </div>
   </div>
@@ -44,7 +44,7 @@
   <div class="store-header__main">
     <div class="store-header__inner">
       <a class="store-header__brand" routerLink="/" aria-label="MileX home">
-        <img src="/images/Link%20-%20Brand%20Logo.svg" alt="MileX" />
+        <img src="images/Link%20-%20Brand%20Logo.svg" alt="MileX" />
       </a>
       <!-- CHANGED: search suggestions from the search API (guests and customers); Enter still opens the product list. -->
       <app-search-box
@@ -74,7 +74,7 @@
             (click)="toggleAccountMenu()"
           >
             <span class="store-header__account-icon" aria-hidden="true">
-              <img src="/images/login.svg" alt="" />
+              <img src="images/login.svg" alt="" />
             </span>
             <span class="store-header__account-label">{{ auth.isAuthenticated() ? 'Account' : 'Login' }}</span>
             <span class="store-header__account-chevron" [class.is-open]="accountMenuOpen()" aria-hidden="true"></span>
@@ -83,7 +83,7 @@
             @if (auth.isAuthenticated()) {
               <div class="store-header__account-menu store-header__profile-menu" id="account-menu" role="menu">
                 <div class="store-header__profile">
-                  <span class="store-header__profile-avatar" aria-hidden="true"><img src="/images/login.svg" alt="" /></span>
+                  <span class="store-header__profile-avatar" aria-hidden="true"><img src="images/login.svg" alt="" /></span>
                   <div>
                     <strong>{{ userName() }}</strong>
                     <small>{{ auth.user()?.email }}</small>
@@ -114,7 +114,7 @@
           }
         </div>
         <a class="store-header__wishlist-link" [routerLink]="routes.wishlist" aria-label="Wishlist">
-          <img class="store-header__wishlist-icon" src="/images/wishlist.svg" alt="" />
+          <img class="store-header__wishlist-icon" src="images/wishlist.svg" alt="" />
           <span>Wishlist</span>
         </a>
         <a
@@ -124,7 +124,7 @@
         >
           <!-- CHANGED: badgeCount also counts saved rows before a page loads the catalog to restore them. -->
           <span class="store-header__cart-icon">
-            <img src="/images/cart.svg" alt="" />
+            <img src="images/cart.svg" alt="" />
             @if (cart.badgeCount()) {
               <small>{{ cart.badgeCount() }}</small>
             }

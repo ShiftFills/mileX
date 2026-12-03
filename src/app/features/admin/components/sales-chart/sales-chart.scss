@@ -152,6 +152,8 @@
       border-radius: 0.4rem;
       line-height: 1;
       transform: translateX(-50%);
+      // CHANGED (new): a date ("02 Dec") stays on one line, even at the chart's right edge.
+      white-space: nowrap;
 
       &.is-active {
         background: #e2e8f0;

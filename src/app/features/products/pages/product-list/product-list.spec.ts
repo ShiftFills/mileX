@@ -17,7 +17,7 @@ const LISTING: Product[] = ['Lenovo IdeaPad Slim 57', 'Wireless Mosue', 'tissuee
   description: 'Comes with a one-year warranty.',
   price: 1000 * (index + 1),
   currency: 'INR',
-  imageUrl: '/images/latest-gadgets.svg',
+  imageUrl: './images/latest-gadgets.svg',
   category: 'category-31',
   inStock: true,
 }));

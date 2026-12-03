@@ -83,7 +83,9 @@ describe('S3ImageService', () => {
     expect(isS3ImageKey('uploads/products/a1.png')).toBe(false);
     expect(isS3ImageKey('images/')).toBe(false);
     expect(isS3ImageKey('a1.png')).toBe(false);
-    expect(isS3ImageKey('/images/a1.png')).toBe(false);
+    expect(isS3ImageKey('/products/a1.png')).toBe(false);
+    // The app's own images (public/images) are written "./images/<file>" so they are never taken for a key.
+    expect(isS3ImageKey('./images/latest-gadgets.svg')).toBe(false);
     expect(isS3ImageKey('images/nested/a1.png')).toBe(false);
     expect(isS3ImageKey('https://example.test/a1.png')).toBe(false);
     expect(isS3ImageKey(null)).toBe(false);

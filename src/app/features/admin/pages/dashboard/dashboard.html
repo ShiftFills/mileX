@@ -1,10 +1,20 @@
 <main class="admin-content dashboard">
-  <app-page-heading class="dashboard__heading" [heading]="'Welcome Back, ' + adminName" subtitle="Here what's happening with your marketplace today.">
-    <app-date-range-filter inputId="dashboard-date-range" [value]="range()" (valueChange)="range.set($event)" />
+  <!-- CHANGED: the signed-in admin's name; the ranges are date_filter/get's and choosing one reloads the cards,
+       Order Status and both tables (Sales Performance and Orders have their own ranges). -->
+  <app-page-heading class="dashboard__heading" [heading]="'Welcome Back, ' + adminName()" subtitle="Here what's happening with your marketplace today.">
+    <app-date-range-filter inputId="dashboard-date-range" [options]="rangeOptions()" [value]="range()" (valueChange)="setRange($event)" />
   </app-page-heading>
 
-  <section class="row row-cols-2 row-cols-xl-4 g-3 g-xl-4 dashboard__stats" aria-label="Marketplace summary">
-    @for (stat of stats; track stat.label) {
+  <!-- CHANGED (new): shown only when the date ranges or a section's data could not be loaded. -->
+  @if (error()) {
+    <div class="alert alert-danger d-flex align-items-center justify-content-between gap-3" role="alert">
+      <span>{{ error() }}</span>
+      <button type="button" class="btn btn-sm btn-outline-danger" (click)="retry()">Retry</button>
+    </div>
+  }
+
+  <section class="row row-cols-2 row-cols-xl-4 g-3 g-xl-4 dashboard__stats" aria-label="Marketplace summary" [attr.aria-busy]="sectionStatus('overview') === 'loading'">
+    @for (stat of stats(); track stat.label) {
       <div class="col">
         <app-stat-card
           class="dashboard__stat"
@@ -20,12 +30,17 @@
       <div appCard class="dashboard-card">
         <header class="dashboard-card__head">
           <h2 id="dashboard-sales-title">Sales Performance</h2>
-          <label class="visually-hidden" for="dashboard-sales-period">Sales period</label>
-          <app-select class="chart-filter" inputId="dashboard-sales-period" name="salesPeriod" size="dense" [value]="salesPeriod()" (valueChange)="setPeriod('sales', $event)">
-            @for (period of periods; track period.value) { <option [value]="period.value">{{ period.label }}</option> }
+          <!-- CHANGED: Sales Performance's own date range (date_filter/get's); it was an inert week / month / year choice. -->
+          <label class="visually-hidden" for="dashboard-sales-period">Sales Performance date range</label>
+          <app-select class="chart-filter" inputId="dashboard-sales-period" name="salesPeriod" size="dense" [disabled]="!rangeOptions().length" [value]="salesRange()" (valueChange)="setChartRange('sales', $event)">
+            @for (option of rangeOptions(); track option.value) { <option [value]="option.value">{{ option.label }}</option> }
           </app-select>
         </header>
-        <app-sales-chart class="dashboard__sales" [points]="salesPoints" [axis]="salesAxis" [defaultIndex]="activeSalesIndex" />
+        @if (salesPoints().length) {
+          <app-sales-chart class="dashboard__sales" [points]="salesPoints()" [axis]="salesAxis()" [defaultIndex]="activeSalesIndex()" />
+        } @else {
+          <ng-container [ngTemplateOutlet]="cardState" [ngTemplateOutletContext]="{ $implicit: stateText('sales', 'No sales in this date range.'), loading: sectionStatus('sales') === 'loading' }" />
+        }
       </div>
     </section>
 
@@ -33,12 +48,17 @@
       <div appCard class="dashboard-card">
         <header class="dashboard-card__head">
           <h2 id="dashboard-orders-title">Orders</h2>
-          <label class="visually-hidden" for="dashboard-orders-period">Orders period</label>
-          <app-select class="chart-filter" inputId="dashboard-orders-period" name="ordersPeriod" size="dense" [value]="ordersPeriod()" (valueChange)="setPeriod('orders', $event)">
-            @for (period of periods; track period.value) { <option [value]="period.value">{{ period.label }}</option> }
+          <!-- CHANGED: Orders' own date range (date_filter/get's); it was an inert week / month / year choice. -->
+          <label class="visually-hidden" for="dashboard-orders-period">Orders date range</label>
+          <app-select class="chart-filter" inputId="dashboard-orders-period" name="ordersPeriod" size="dense" [disabled]="!rangeOptions().length" [value]="ordersRange()" (valueChange)="setChartRange('orders', $event)">
+            @for (option of rangeOptions(); track option.value) { <option [value]="option.value">{{ option.label }}</option> }
           </app-select>
         </header>
-        <app-radar-chart class="dashboard__radar" [points]="ordersByDay" ariaLabel="Orders by day of the week" />
+        @if (ordersByDay().length) {
+          <app-radar-chart class="dashboard__radar" [points]="ordersByDay()" ariaLabel="Orders by day of the week" />
+        } @else {
+          <ng-container [ngTemplateOutlet]="cardState" [ngTemplateOutletContext]="{ $implicit: stateText('orders', 'No orders in this date range.'), loading: sectionStatus('orders') === 'loading' }" />
+        }
       </div>
     </section>
 
@@ -48,7 +68,11 @@
           <h2 id="dashboard-status-title">Order Status</h2>
           <button type="button" class="dashboard-card__more" aria-label="More options for order status"><span></span></button>
         </header>
-        <app-donut-chart class="dashboard__donut" [slices]="orderStatus" caption="Total" [value]="orderStatusTotal" />
+        @if (orderStatusTotal() > 0) {
+          <app-donut-chart class="dashboard__donut" [slices]="orderStatus()" caption="Total" [value]="orderStatusTotalLabel()" />
+        } @else {
+          <ng-container [ngTemplateOutlet]="cardState" [ngTemplateOutletContext]="{ $implicit: stateText('overview', 'No orders in this date range.'), loading: sectionStatus('overview') === 'loading' }" />
+        }
       </div>
     </section>
   </div>
@@ -63,7 +87,7 @@
             <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
           </a>
         </header>
-        <app-table class="dashboard-table" ariaLabel="Recent orders" [columns]="orderColumns()" [rows]="recentOrders" />
+        <app-table class="dashboard-table" ariaLabel="Recent orders" [columns]="orderColumns()" [rows]="recentOrders()" [emptyMessage]="stateText('overview', 'No orders in this date range.')" />
       </div>
     </section>
 
@@ -73,7 +97,7 @@
           <h2 id="dashboard-sellers-title">Top Sellers</h2>
           <button type="button" class="dashboard-card__more" aria-label="More options for top sellers"><span></span></button>
         </header>
-        <app-table class="dashboard-table dashboard-table--sellers" ariaLabel="Top sellers" [columns]="sellerColumns()" [rows]="topSellers" />
+        <app-table class="dashboard-table dashboard-table--sellers" ariaLabel="Top sellers" [columns]="sellerColumns()" [rows]="topSellers()" [emptyMessage]="stateText('overview', 'No seller sales in this date range.')" />
       </div>
     </section>
   </div>
@@ -82,4 +106,14 @@
   <ng-template #orderAmountCell let-order><span class="dashboard-amount">{{ order.amount }}</span></ng-template>
   <ng-template #orderStatusCell let-order><app-badge [tone]="statusTone(order.status)">{{ order.status }}</app-badge></ng-template>
   <ng-template #sellerSalesCell let-seller><span class="dashboard-amount">{{ seller.totalSales }}</span></ng-template>
+  <!-- CHANGED (new): what a chart card shows while loading, after an error, or for a range with no data. -->
+  <ng-template #cardState let-text let-loading="loading">
+    <div class="dashboard-card__state" [attr.role]="loading ? null : 'status'">
+      @if (loading) {
+        <app-loading-spinner />
+      } @else {
+        <span>{{ text }}</span>
+      }
+    </div>
+  </ng-template>
 </main>

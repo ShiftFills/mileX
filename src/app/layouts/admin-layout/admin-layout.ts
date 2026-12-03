@@ -148,6 +148,8 @@ export class AdminLayout {
     { label: 'Materials', path: '/admin/materials', icon: 'materials' },
     // CHANGED (new): Admin only (not in the Seller menu).
     { label: 'Sizes', path: '/admin/sizes', icon: 'sizes' },
+    // CHANGED (new): Admin only (not in the Seller menu). The tax rates the product forms list.
+    { label: 'Tax Rates', path: '/admin/tax-rates', icon: 'tax-rates' },
     // CHANGED (new): Admin only (not in the Seller menu).
     { label: 'Business Types', path: '/admin/business-types', icon: 'business-types' },
     // CHANGED (new): Admin only (not in the Seller menu). The Home screen banners.

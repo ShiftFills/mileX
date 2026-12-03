@@ -33,7 +33,7 @@
   <section appCard class="admin-list-panel" aria-label="Sellers">
     <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3 py-2">
       <label class="admin-list-search">
-        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <img src="images/search-icon.svg" alt="" aria-hidden="true" />
         <!-- CHANGED: the global search (every seller of the filters, by the search API; it was this page's). -->
         <app-input class="admin-list-search-control" inputId="admin-seller-search" name="sellerSearch"
           placeholder="Search sellers…" size="compact" [value]="query()"
@@ -206,7 +206,7 @@
     }
 
     <h3 class="seller-dialog__section seller-dialog__documents-heading">
-      <img src="/images/myOrders.svg" alt="" aria-hidden="true" />
+      <img src="images/myOrders.svg" alt="" aria-hidden="true" />
       Document Verification
     </h3>
     <app-table class="seller-documents" ariaLabel="Submitted documents" [columns]="documentColumns()"

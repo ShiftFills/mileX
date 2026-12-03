@@ -530,7 +530,7 @@ describe('AllProducts', () => {
         price: '₹749',
         stock: 0,
         status: 'Inactive',
-        image: '/images/latest-gadgets.svg',
+        image: './images/latest-gadgets.svg',
       },
     ]);
 
@@ -1003,10 +1003,10 @@ describe('AllProducts', () => {
 
       const images = Array.from(dialog()!.querySelectorAll('.variant-item__image') as NodeListOf<HTMLImageElement>);
       expect(images[0]!.getAttribute('src')).toBe('/uploads/Screenshot%202026-10-21%20175522.png');
-      expect(images[1]!.getAttribute('src')).toBe('/images/latest-gadgets.svg');
+      expect(images[1]!.getAttribute('src')).toBe('./images/latest-gadgets.svg');
       images[0]!.dispatchEvent(new Event('error'));
       fixture.detectChanges();
-      expect(images[0]!.getAttribute('src')).toBe('/images/latest-gadgets.svg');
+      expect(images[0]!.getAttribute('src')).toBe('./images/latest-gadgets.svg');
     });
 
     it('reuses loaded variants when reopened, loads another product separately, and shows the empty state', () => {
@@ -1134,7 +1134,7 @@ describe('AllProducts', () => {
       expect(cells()).toEqual([
         SIGNED(GALAXY_KEY), SIGNED(LENOVO_KEY), LEGACY_SRC, LEGACY_SRC, 'https://example.test/direct.jpg',
       ]);
-      expect(cells()).not.toContain('/images/latest-gadgets.svg');
+      expect(cells()).not.toContain('./images/latest-gadgets.svg');
     });
 
     // CHANGED (new): legacy paths use the existing /uploads route and never reach the S3 API.

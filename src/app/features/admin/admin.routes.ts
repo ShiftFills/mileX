@@ -73,6 +73,13 @@ export const ADMIN_ROUTES: Routes = [
         title: 'Size Management',
         loadComponent: () => import('./pages/size-management/size-management').then((m) => m.SizeManagement),
       },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The tax rates the product forms list.
+      {
+        path: 'tax-rates',
+        title: 'Tax Rate Management',
+        loadComponent: () =>
+          import('./pages/tax-rate-management/tax-rate-management').then((m) => m.TaxRateManagement),
+      },
       // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The business types sellers register under.
       {
         path: 'business-types',

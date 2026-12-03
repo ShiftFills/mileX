@@ -235,9 +235,10 @@ describe('SubcategoryManagement', () => {
       await choose('#subcategory-category', '1');
       await submit();
 
+      // CHANGED: STATUS ACTIVE (it was YES).
       const request: TestRequest = http.expectOne('/api/sub_category/insert');
       expect(request.request.body).toEqual({
-        SUB_CATEGORY_NAME: 'Tablets', CATEGORY_ID: 1, STATUS: 'YES', CREATED_BY: ADMIN_USER_ID,
+        SUB_CATEGORY_NAME: 'Tablets', CATEGORY_ID: 1, STATUS: 'ACTIVE', CREATED_BY: ADMIN_USER_ID,
       });
       request.flush({ status: 'SUCCESS', message: 'Sub category inserted successfully' });
       await settle();
@@ -310,8 +311,10 @@ describe('SubcategoryManagement', () => {
 
       const request = http.expectOne('/api/sub_category/update');
       expect(request.request.method).toBe('PUT');
+      // CHANGED: STATUS INACTIVE (it was NO).
       expect(request.request.body).toEqual({
-        SUB_CATEGORY_ID: 2, CATEGORY_ID: 8, SUB_CATEGORY_NAME: 'Gaming Laptops', STATUS: 'NO', UPDATED_BY: ADMIN_USER_ID,
+        SUB_CATEGORY_ID: 2, CATEGORY_ID: 8, SUB_CATEGORY_NAME: 'Gaming Laptops', STATUS: 'INACTIVE',
+        UPDATED_BY: ADMIN_USER_ID,
       });
       request.flush({ status: 'SUCCESS' });
       await settle();
@@ -319,7 +322,7 @@ describe('SubcategoryManagement', () => {
       // CHANGED: the list (every status) is read again and keeps the subcategory, now Inactive under Furniture.
       await flushList([
         SUBCATEGORIES[0],
-        subcategory(2, 'Gaming Laptops', { CATEGORY_ID: 8, STATUS: 'NO', CREATED_AT: null }),
+        subcategory(2, 'Gaming Laptops', { CATEGORY_ID: 8, STATUS: 'INACTIVE', CREATED_AT: null }),
         SUBCATEGORIES[2],
       ]);
       expect(names()).toEqual(['Smartphones', 'Gaming Laptops', 'Sofas']);

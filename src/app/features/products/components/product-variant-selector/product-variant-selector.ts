@@ -4,6 +4,7 @@ import { ProductVariant } from '@features/admin/services/product-variant.service
 import { ProductImageSource } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 import { BadgeTone } from '@shared/components/badge/badge';
+import { uploadsUrl } from '@shared/utils/product-image-url';
 
 /**
  * Storefront URL of a variant image. A legacy VARIANT_IMAGE is only a file name, so it is served from
@@ -16,12 +17,13 @@ import { BadgeTone } from '@shared/components/badge/badge';
 export function variantImageUrl(variant: Pick<ProductVariant, 'imagePath'>): string {
   const path = variant.imagePath.trim();
   if (!path || isS3ImageKey(path)) return '';
-  if (/^(?:https?:|blob:|data:)/i.test(path) || path.startsWith('/')) return path;
+  if (/^(?:https?:|blob:|data:)/i.test(path)) return path;
+  if (path.startsWith('/')) return uploadsUrl(path);
   const uploadPath = path.startsWith('uploads/') ? path : `uploads/${path}`;
-  return `/${uploadPath
+  return uploadsUrl(`/${uploadPath
     .split('/')
     .map((part) => encodeURIComponent(part))
-    .join('/')}`;
+    .join('/')}`);
 }
 
 /**

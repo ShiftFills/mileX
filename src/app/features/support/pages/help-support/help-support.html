@@ -1,0 +1,504 @@
+<!-- CHANGED (new): the Help & Support screen (it was a "coming soon" placeholder). The FAQ and contact details are
+     static; support requests are sent to and listed from api/support. -->
+<div class="store-container help">
+  <!-- Help Center: search -->
+  <section class="help-hero" aria-labelledby="help-title">
+    <span class="help-hero__chip">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.help" /></svg>
+      Help Center
+    </span>
+    <h1 id="help-title">How can we help you today?</h1>
+    <p class="help-hero__lead">Search for answers, or browse a topic below for help with your orders, payments and account.</p>
+    <app-search-box
+      class="toolbar-search help-hero__search"
+      name="q"
+      inputId="help-search"
+      ariaLabel="Search help"
+      placeholder="Search for help, e.g. “refund status”"
+      buttonVariant="accent"
+      buttonSize="normal"
+      [value]="query()"
+      (changed)="setSearch($event)"
+      (submitted)="search($event)"
+    />
+    <div class="help-hero__popular">
+      <span id="help-popular-label">Popular searches:</span>
+      <ul aria-labelledby="help-popular-label">
+        @for (term of popularSearches; track term) {
+          <li><button type="button" (click)="searchFor(term)">{{ term }}</button></li>
+        }
+      </ul>
+    </div>
+  </section>
+
+  <!-- Support areas: Order, Payment and Account Support -->
+  <section class="help-topics" aria-labelledby="help-topics-title">
+    <header class="help-section-head">
+      <h2 id="help-topics-title">Browse help topics</h2>
+      <p>Choose a topic to see its questions and answers.</p>
+    </header>
+    <div class="help-topics__grid">
+      @for (card of topicCards; track card.category.id) {
+        <article appCard class="help-topic" [class.is-selected]="topic() === card.category.id"
+          [attr.aria-labelledby]="'help-topic-' + card.category.id">
+          <header class="help-topic__head">
+            <span class="help-icon-tile" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path [attr.d]="icons[card.category.icon]" /></svg>
+            </span>
+            <div>
+              <h3 [id]="'help-topic-' + card.category.id">{{ card.category.title }}</h3>
+              <p>{{ card.category.description }}</p>
+            </div>
+          </header>
+          <ul class="help-topic__questions" [attr.aria-label]="'Popular ' + card.category.title + ' questions'">
+            @for (faq of card.popular; track faq.id) {
+              <li><button type="button" (click)="openFaq(faq)">{{ faq.question }}</button></li>
+            }
+          </ul>
+          <footer class="help-topic__foot">
+            <button type="button" class="help-topic__all" (click)="showTopic(card.category.id)">
+              View all {{ card.total }} questions
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.arrow" /></svg>
+            </button>
+          </footer>
+        </article>
+      }
+    </div>
+  </section>
+
+  <div class="help-main">
+    <!-- FAQ: topic filter, search results and the questions -->
+    <section appCard id="help-faq" class="help-card help-faq" aria-labelledby="help-faq-title">
+      <header class="help-card__head">
+        <h2 id="help-faq-title" class="help-card__title" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.help" /></svg>
+          Frequently Asked Questions
+        </h2>
+        <p class="help-card__hint">Quick answers to the questions customers ask most.</p>
+      </header>
+
+      <div class="help-faq__topics" role="group" aria-label="Show questions about">
+        @for (option of topicOptions; track option.id) {
+          <button type="button" class="help-pill" [class.is-active]="topic() === option.id"
+            [attr.aria-pressed]="topic() === option.id" (click)="selectTopic(option.id)">
+            {{ option.label }}
+            <span class="help-pill__count">{{ topicCounts()[option.id] }}</span>
+          </button>
+        }
+      </div>
+
+      <p class="visually-hidden" role="status">{{ resultText() }}</p>
+      @if (searching()) {
+        <div class="help-faq__status">
+          <p>{{ resultText() }}</p>
+          <button type="button" class="help-link-button" (click)="clearSearch()">Clear search</button>
+        </div>
+      }
+
+      @if (faqs().length) {
+        <ul class="help-faq__list">
+          @for (item of faqs(); track item.faq.id) {
+            @let open = isOpen(item.faq.id);
+            <li class="help-faq__item" [class.is-open]="open">
+              <h3>
+                <button type="button" class="help-faq__toggle" [id]="'help-faq-' + item.faq.id"
+                  [attr.aria-expanded]="open" [attr.aria-controls]="'help-faq-' + item.faq.id + '-answer'"
+                  (click)="toggleFaq(item.faq.id)">
+                  <span class="help-faq__text">
+                    <span class="help-faq__eyebrow">{{ item.area }} · {{ item.faq.topic }}</span>
+                    <span class="help-faq__question">@for (part of item.parts; track $index) {@if (part.match) {<mark>{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}</span>
+                  </span>
+                  <span class="help-faq__chevron" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path [attr.d]="icons.chevron" /></svg>
+                  </span>
+                </button>
+              </h3>
+              <div class="help-faq__answer" [id]="'help-faq-' + item.faq.id + '-answer'" [hidden]="!open">
+                @for (paragraph of item.faq.answer; track $index) {
+                  <p>{{ paragraph }}</p>
+                }
+                @if (item.faq.link; as link) {
+                  <a class="help-faq__link" [routerLink]="link.route">
+                    {{ link.label }}
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.arrow" /></svg>
+                  </a>
+                }
+              </div>
+            </li>
+          }
+        </ul>
+      } @else {
+        <div class="help-empty">
+          <span class="help-empty__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path [attr.d]="icons.search" /></svg>
+          </span>
+          <h3>No matching questions</h3>
+          <p>
+            Try different words{{ topic() !== 'all' && topicCounts().all ? ', or search all topics' : '' }}. If you
+            still need help, {{ showRequest() ? 'raise a support request' : 'contact us' }} and our team will get back
+            to you.
+          </p>
+          <div class="help-empty__actions">
+            @if (topic() !== 'all' && topicCounts().all) {
+              <app-button variant="outline" size="small" (clicked)="selectTopic('all')">Search all topics</app-button>
+            }
+            <app-button variant="outline" size="small" (clicked)="clearSearch()">Clear search</app-button>
+            @if (showRequest()) {
+              <app-button variant="accent" size="small" (clicked)="startRequest()">Raise a request</app-button>
+            }
+          </div>
+        </div>
+      }
+    </section>
+
+    <!-- Contact Support and quick links -->
+    <aside class="help-aside" aria-label="Contact support">
+      <section appCard class="help-card help-contact" aria-labelledby="help-contact-title">
+        <header class="help-card__head">
+          <h2 id="help-contact-title" class="help-card__title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.headset" /></svg>
+            Contact Support
+          </h2>
+          <p class="help-card__hint">Can't find an answer? Our support team is here to help.</p>
+        </header>
+        <ul class="help-contact__list">
+          @for (option of contactOptions; track option.id) {
+            <li class="help-contact__item">
+              <span class="help-icon-tile help-icon-tile--small" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path [attr.d]="icons[option.icon]" /></svg>
+              </span>
+              <div>
+                <span class="help-contact__label">{{ option.label }}</span>
+                @if (option.href) {
+                  <a class="help-contact__value" [href]="option.href">{{ option.value }}</a>
+                } @else {
+                  <span class="help-contact__value">{{ option.value }}</span>
+                }
+                <span class="help-contact__detail">{{ option.detail }}</span>
+              </div>
+            </li>
+          }
+        </ul>
+        <p class="help-note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.info" /></svg>
+          <span>Keep your order number handy. It helps us sort out your issue faster.</span>
+        </p>
+        @if (showRequest()) {
+          <app-button class="help-contact__action" variant="accent" size="small" ariaControls="help-request"
+            (clicked)="startRequest()">
+            Raise a Support Request
+          </app-button>
+        }
+      </section>
+
+      <nav appCard class="help-card help-links" aria-labelledby="help-links-title">
+        <h2 id="help-links-title" class="help-card__title">Manage it yourself</h2>
+        <ul>
+          @for (link of quickLinks; track link.route) {
+            <li>
+              <a [routerLink]="link.route">
+                <span class="help-icon-tile help-icon-tile--small" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path [attr.d]="icons[link.icon]" /></svg>
+                </span>
+                {{ link.label }}
+                <svg class="help-links__arrow" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.arrow" /></svg>
+              </a>
+            </li>
+          }
+        </ul>
+      </nav>
+    </aside>
+
+    <!-- Raise a Support Request: POST api/support for customer and seller logins; a visitor is asked to sign in -->
+    @if (showRequest()) {
+      <section appCard id="help-request" class="help-card help-request" aria-labelledby="help-request-title">
+        <header class="help-card__head">
+          <h2 id="help-request-title" class="help-card__title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.message" /></svg>
+            Raise a Support Request
+          </h2>
+          @if (canRequest()) {
+            <p class="help-card__hint">Tell us what went wrong and we'll help. Fields marked <b>*</b> are required.</p>
+          }
+        </header>
+
+        @if (!signedIn()) {
+          <div class="help-signin">
+            <span class="help-icon-tile" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path [attr.d]="icons.account" /></svg>
+            </span>
+            <div class="help-signin__text">
+              <h3>Sign in to raise a request</h3>
+              <p>Your request is linked to your MileX account, so you can follow it here and we can look up your orders.</p>
+            </div>
+            <a id="help-request-signin" class="btn btn--accent btn-sm" [routerLink]="routes.login"
+              [queryParams]="{ returnUrl: routes.support }">Sign in</a>
+          </div>
+        } @else {
+          <form class="help-form" novalidate [attr.aria-busy]="submitting() ? 'true' : null"
+            (submit)="$event.preventDefault(); submit()">
+            <!-- One submit at a time: every field is disabled while the request is sent. -->
+            <fieldset class="help-form__fields" [disabled]="submitting()">
+              <legend class="visually-hidden">Support request</legend>
+              <div class="row help-form__grid">
+                <div class="col-12 col-sm-6">
+                  @let categoryError = errorFor('category');
+                  @let categoriesFailed = categoriesStatus() === 'error';
+                  <label class="help-form__label" for="help-request-category">Category <b aria-hidden="true">*</b></label>
+                  <app-select inputId="help-request-category" name="category" size="compact" [value]="request().category"
+                    [required]="true" [disabled]="categoriesStatus() === 'loading'"
+                    [ariaInvalid]="categoryError ? true : null"
+                    [ariaDescribedBy]="categoryError || categoriesFailed ? 'help-request-category-error' : null"
+                    (valueChange)="setField('category', $event)">
+                    <option value="">{{ categoriesStatus() === 'loading' ? 'Loading categories…' : 'Select a category' }}</option>
+                    @for (option of requestCategories(); track option.id) {
+                      <option [value]="option.id">{{ option.name }}</option>
+                    }
+                  </app-select>
+                  @if (categoriesFailed) {
+                    <p id="help-request-category-error" class="help-form__error">
+                      The categories couldn't be loaded.
+                      <button type="button" class="help-link-button" (click)="loadCategories()">Try again</button>
+                    </p>
+                  } @else if (categoryError) {
+                    <p id="help-request-category-error" class="help-form__error">{{ categoryError }}</p>
+                  }
+                </div>
+
+                <div class="col-12 col-sm-6">
+                  @let orderNumberError = errorFor('orderNumber');
+                  @let orderNumberDescribedBy = orderNumberError ? 'help-request-orderNumber-error' : 'help-request-orderNumber-hint';
+                  <label class="help-form__label" for="help-request-orderNumber">Order Number</label>
+                  @if (orderNumberMode() === 'select') {
+                    <app-select inputId="help-request-orderNumber" name="orderNumber" size="compact"
+                      [value]="request().orderNumber" [disabled]="ordersStatus() === 'loading'"
+                      [ariaInvalid]="orderNumberError ? true : null" [ariaDescribedBy]="orderNumberDescribedBy"
+                      (valueChange)="setField('orderNumber', $event)">
+                      <option value="">{{ ordersStatus() === 'loading' ? 'Loading your orders…' : 'Not about an order' }}</option>
+                      @for (orderNumber of orderNumbers(); track orderNumber) {
+                        <option [value]="orderNumber">{{ orderNumber }}</option>
+                      }
+                    </app-select>
+                  } @else {
+                    <app-input inputId="help-request-orderNumber" name="orderNumber" size="compact" autocomplete="off"
+                      placeholder="e.g. ORD12345" [value]="request().orderNumber"
+                      [ariaInvalid]="orderNumberError ? true : null" [ariaDescribedBy]="orderNumberDescribedBy"
+                      (valueInput)="setField('orderNumber', $event)" />
+                  }
+                  @if (orderNumberError) {
+                    <p id="help-request-orderNumber-error" class="help-form__error">{{ orderNumberError }}</p>
+                  } @else {
+                    <p id="help-request-orderNumber-hint" class="help-form__hint">
+                      @if (orderNumberMode() === 'input') {
+                        {{ isCustomer() ? "Optional. We couldn't load your orders, so type the number from My Orders." : 'Optional. The order your request is about.' }}
+                      } @else if (ordersStatus() === 'ready' && !orderNumbers().length) {
+                        Optional. You haven't placed any orders yet.
+                      } @else {
+                        Optional. Choose the order your request is about.
+                      }
+                    </p>
+                  }
+                </div>
+
+                <div class="col-12">
+                  @let subjectError = errorFor('subject');
+                  <label class="help-form__label" for="help-request-subject">Subject <b aria-hidden="true">*</b></label>
+                  <app-input inputId="help-request-subject" name="subject" size="compact" autocomplete="off"
+                    placeholder="Summarise your issue in a few words" [value]="request().subject" [required]="true"
+                    [ariaInvalid]="subjectError ? true : null"
+                    [ariaDescribedBy]="subjectError ? 'help-request-subject-error' : null"
+                    (valueInput)="setField('subject', $event)" />
+                  @if (subjectError) {
+                    <p id="help-request-subject-error" class="help-form__error">{{ subjectError }}</p>
+                  }
+                </div>
+
+                <div class="col-12">
+                  @let descriptionError = errorFor('description');
+                  <label class="help-form__label" for="help-request-description">Description <b aria-hidden="true">*</b></label>
+                  <app-textarea inputId="help-request-description" name="description" [rows]="5"
+                    placeholder="Tell us what happened, when it happened, and anything you've already tried."
+                    [value]="request().description" [required]="true" [ariaInvalid]="descriptionError ? true : null"
+                    [ariaDescribedBy]="(descriptionError ? 'help-request-description-error' : 'help-request-description-hint') + ' help-request-description-count'"
+                    (valueInput)="setField('description', $event)" />
+                  <div class="help-form__meta">
+                    @if (descriptionError) {
+                      <p id="help-request-description-error" class="help-form__error">{{ descriptionError }}</p>
+                    } @else {
+                      <p id="help-request-description-hint" class="help-form__hint">
+                        At least {{ limits.descriptionMin }} characters.
+                      </p>
+                    }
+                    <p id="help-request-description-count" class="help-form__counter"
+                      [class.is-over]="descriptionLength() > limits.descriptionMax">
+                      {{ descriptionLength() }} / {{ limits.descriptionMax }}<span class="visually-hidden"> characters</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div class="col-12">
+                  <label class="help-form__label" for="help-request-attachments">Attachment</label>
+                  <div class="help-drop" [class.is-dragging]="dragging()" (dragover)="dragOver($event)"
+                    (dragleave)="dragLeave($event)" (drop)="drop($event)">
+                    <span class="help-drop__icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24"><path [attr.d]="icons.upload" /></svg>
+                    </span>
+                    <div class="help-drop__line">
+                      <span class="help-drop__text"><span class="help-drop__drag">Drag and drop a file here, or</span><span class="help-drop__tap">Add a photo or document</span></span>
+                      <app-file-upload inputId="help-request-attachments" name="attachment" [multiple]="false"
+                        [accept]="acceptedFiles" [buttonLabel]="attachment() ? 'Replace file' : 'Browse files'"
+                        appearance="accent-outline" ariaDescribedBy="help-request-attachments-hint"
+                        (fileSelected)="addFile($event)" />
+                    </div>
+                    <p id="help-request-attachments-hint" class="help-drop__hint">
+                      Optional. One file: JPG, PNG or PDF, up to {{ fileSize(limits.attachmentMaxBytes) }}.
+                    </p>
+                  </div>
+                  @if (attachmentErrors().length) {
+                    <ul class="help-form__error help-attach__errors" role="alert">
+                      @for (error of attachmentErrors(); track error) {
+                        <li>{{ error }}</li>
+                      }
+                    </ul>
+                  }
+                  @if (attachment(); as file) {
+                    <ul class="help-attach__list" aria-label="Attached file">
+                      <li class="help-attach__file" [class.is-uploading]="phase() === 'uploading'">
+                        <span class="help-attach__icon" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path [attr.d]="icons.file" /></svg>
+                        </span>
+                        <span class="help-attach__name" [title]="file.name">{{ file.name }}</span>
+                        <span class="help-attach__size">{{ fileSize(file.size) }}</span>
+                        @if (phase() === 'uploading') {
+                          <span class="help-attach__status">
+                            <span class="help-attach__spinner" aria-hidden="true"></span>
+                            Uploading…
+                          </span>
+                        } @else if (attachmentUploaded()) {
+                          <span class="help-attach__status is-done">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.check" /></svg>
+                            Uploaded
+                          </span>
+                        }
+                        <button type="button" class="help-attach__remove" [attr.aria-label]="'Remove ' + file.name"
+                          (click)="removeFile()">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.close" /></svg>
+                        </button>
+                      </li>
+                    </ul>
+                  }
+                </div>
+              </div>
+            </fieldset>
+
+            @if (successMessage()) {
+              <app-alert class="help-form__notice" tone="success">{{ successMessage() }}</app-alert>
+            }
+            @if (submitError()) {
+              <app-alert class="help-form__notice" tone="danger" role="alert">{{ submitError() }}</app-alert>
+            }
+
+            <footer class="help-form__actions">
+              <!-- The submit's progress for screen readers (the button and the file show it on screen). -->
+              <p class="visually-hidden" role="status">
+                @switch (phase()) {
+                  @case ('uploading') { Uploading your attachment… }
+                  @case ('sending') { Sending your request… }
+                }
+              </p>
+              <app-button variant="outline" size="small" [disabled]="submitting()" (clicked)="reset()">Clear</app-button>
+              <app-button variant="accent" size="small" type="submit" [loading]="submitting()">
+                @switch (phase()) {
+                  @case ('uploading') { Uploading file… }
+                  @case ('sending') { Submitting… }
+                  @default { Submit Request }
+                }
+              </app-button>
+            </footer>
+          </form>
+        }
+      </section>
+    }
+
+    <!-- My Support Requests: GET api/support (the signed-in user's requests only) -->
+    @if (canRequest()) {
+      <section appCard id="help-tickets" class="help-card help-tickets" aria-labelledby="help-tickets-title"
+        [attr.aria-busy]="ticketsStatus() === 'loading' ? 'true' : null">
+        <header class="help-card__head help-tickets__head">
+          <div>
+            <h2 id="help-tickets-title" class="help-card__title">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons.ticket" /></svg>
+              My Support Requests
+            </h2>
+            <p class="help-card__hint">The requests you've raised, newest first, with their latest status.</p>
+          </div>
+          @if (ticketsStatus() === 'ready' && tickets().length) {
+            <app-button variant="outline" size="small" ariaLabel="Refresh my support requests" (clicked)="loadTickets()">
+              Refresh
+            </app-button>
+          }
+        </header>
+
+        @switch (ticketsStatus()) {
+          @case ('loading') {
+            <div class="help-tickets__state">
+              <app-loading-spinner />
+              <p>Loading your support requests…</p>
+            </div>
+          }
+          @case ('error') {
+            <div class="help-tickets__state help-tickets__state--error">
+              <app-alert tone="danger" role="alert">{{ ticketsError() }}</app-alert>
+              <app-button variant="outline" size="small" (clicked)="loadTickets()">Try again</app-button>
+            </div>
+          }
+          @default {
+            @if (ticketViews().length) {
+              <ul id="help-tickets-list" class="help-tickets__list">
+                @for (view of ticketViews(); track view.ticket.id) {
+                  <li class="help-ticket">
+                    <div class="help-ticket__top">
+                      <span class="help-ticket__id">Request #{{ view.ticket.id }}</span>
+                      <app-badge [tone]="view.tone" size="compact">{{ view.statusLabel }}</app-badge>
+                    </div>
+                    <h3 class="help-ticket__subject">{{ view.ticket.subject || 'Support request' }}</h3>
+                    @if (view.ticket.description) {
+                      <p class="help-ticket__description">{{ view.ticket.description }}</p>
+                    }
+                    <dl class="help-ticket__meta">
+                      @if (view.ticket.categoryName) {
+                        <div><dt>Category</dt><dd>{{ view.ticket.categoryName }}</dd></div>
+                      }
+                      @if (view.ticket.orderNumber) {
+                        <div><dt>Order</dt><dd>{{ view.ticket.orderNumber }}</dd></div>
+                      }
+                      @if (view.created) {
+                        <div><dt>Raised</dt><dd><time [attr.datetime]="view.ticket.createdAt">{{ view.created }}</time></dd></div>
+                      }
+                      @if (view.ticket.attachment) {
+                        <div><dt>Attachment</dt><dd>1 file</dd></div>
+                      }
+                    </dl>
+                  </li>
+                }
+              </ul>
+              @if (hiddenTickets()) {
+                <button type="button" class="help-link-button help-tickets__more" aria-controls="help-tickets-list"
+                  [attr.aria-expanded]="showAllTickets()" (click)="toggleAllTickets()">
+                  {{ showAllTickets() ? 'Show fewer' : 'Show all ' + tickets().length + ' requests' }}
+                </button>
+              }
+            } @else {
+              <div class="help-tickets__state">
+                <span class="help-empty__icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path [attr.d]="icons.ticket" /></svg>
+                </span>
+                <p>You haven't raised any support requests yet. Requests you raise will appear here.</p>
+              </div>
+            }
+          }
+        }
+      </section>
+    }
+  </div>
+</div>

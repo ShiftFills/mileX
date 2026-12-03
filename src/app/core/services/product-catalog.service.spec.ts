@@ -189,6 +189,42 @@ describe('ProductCatalogService', () => {
     expect(categories).toEqual([{ id: '7', label: 'Fashion' }, { id: '8', label: 'Furniture' }]);
   });
 
+  // CHANGED (new): the Home category section shows each category's own CATEGORY_IMAGE (only the key is stored).
+  it('carries CATEGORY_IMAGE as an S3 image key, as a path when it is not one, and nothing when it is empty', () => {
+    let categories: unknown;
+    catalog.loadCategories().subscribe((options) => (categories = options));
+    http.expectOne((request) => request.url.endsWith('/all_category/get')).flush({
+      status: 'SUCCESS',
+      data: [
+        { CATEGORY_ID: 7, CATEGORY_NAME: 'Fashion', CATEGORY_IMAGE: ' categories/3f9c1e.png ' },
+        { CATEGORY_ID: 8, CATEGORY_NAME: 'Furniture', CATEGORY_IMAGE: 'uploads/categories/sofa.png' },
+        { CATEGORY_ID: 9, CATEGORY_NAME: 'Toys', CATEGORY_IMAGE: null },
+        { CATEGORY_ID: 10, CATEGORY_NAME: 'Books', CATEGORY_IMAGE: '  ' },
+        { CATEGORY_ID: 11, CATEGORY_NAME: 'Garden' },
+      ],
+    });
+    expect(categories).toEqual([
+      { id: '7', label: 'Fashion', imageKey: 'categories/3f9c1e.png' },
+      { id: '8', label: 'Furniture', imagePath: 'uploads/categories/sofa.png' },
+      { id: '9', label: 'Toys' },
+      { id: '10', label: 'Books' },
+      { id: '11', label: 'Garden' },
+    ]);
+    expect(Object.keys((categories as object[])[2])).toEqual(['id', 'label']);
+  });
+
+  // CHANGED (new): only the category list reads an image; the other lookups keep { id, label }.
+  it('reads no image for the other lookups', () => {
+    let brands: unknown;
+    catalog.loadAllBrands().subscribe((options) => (brands = options));
+    http.expectOne((request) => request.url.endsWith('/brand_management/get')).flush({
+      status: 'SUCCESS',
+      data: [{ BRAND_ID: 4, BRAND_NAME: 'Samsung', BRAND_LOGO: 'brands/samsung.png', IMAGE: 'images/a1.png' }],
+    });
+    expect(brands).toEqual([{ id: '4', label: 'Samsung' }]);
+    expect(Object.keys((brands as object[])[0])).toEqual(['id', 'label']);
+  });
+
   it('loads the full product-code list and product-specific codes with their respective IDs', () => {
     let allProductCodes: unknown;
     let productCodes: unknown;
@@ -446,7 +482,7 @@ describe('ProductCatalogService', () => {
         description: 'Smartphone',
         price: 75000,
         currency: 'INR',
-        imageUrl: '/images/latest-gadgets.svg',
+        imageUrl: './images/latest-gadgets.svg',
         category: 'category-1',
         inStock: true,
         isActive: true,
@@ -519,7 +555,7 @@ describe('ProductCatalogService', () => {
           description: 'Product description is not available.',
           price: 1500,
           currency: 'INR',
-          imageUrl: '/images/latest-gadgets.svg',
+          imageUrl: './images/latest-gadgets.svg',
           category: 'uncategorized',
           inStock: true,
           isActive: true,

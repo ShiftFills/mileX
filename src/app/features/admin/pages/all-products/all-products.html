@@ -17,7 +17,7 @@
 
     <div class="products-tools">
       <label class="products-search">
-        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <img src="images/search-icon.svg" alt="" aria-hidden="true" />
         <!-- CHANGED: the global search (every product, by the search API; it was the loaded page's products). -->
         <app-input class="admin-list-search-control" inputId="admin-product-search" name="productSearch" placeholder="Search products..." size="compact" [value]="query()" (valueInput)="setQuery($event)" />
         <span class="visually-hidden">Search products</span>

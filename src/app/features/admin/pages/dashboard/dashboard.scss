@@ -109,6 +109,19 @@
     }
   }
 
+  // CHANGED (new): a chart card's loading / error / no-data message, in the chart's place. As tall as the sales chart
+  // (with its margin), so the chart cards keep their size while loading, after an error, or with no data.
+  &__state {
+    display: flex;
+    min-height: 12.4rem;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    text-align: center;
+  }
+
   &__link {
     gap: 0.25rem;
     padding: 0 0.6rem;

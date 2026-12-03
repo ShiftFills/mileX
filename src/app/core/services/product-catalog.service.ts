@@ -11,12 +11,19 @@ export type ProductCatalogStatus = 'idle' | 'loading' | 'success' | 'error';
 
 /** Stock image a product gets when products/get sends no image URL (IMAGE_URL). */
 // CHANGED: exported, so the All Products table can show its own "no image" placeholder instead.
-export const PRODUCT_FALLBACK_IMAGE = '/images/latest-gadgets.svg';
+export const PRODUCT_FALLBACK_IMAGE = './images/latest-gadgets.svg';
 const MAX_CACHED_PRODUCT_PAGES = 20;
 
 export interface ProductLookupOption {
   id: string;
   label: string;
+  /**
+   * Categories only: CATEGORY_IMAGE when it is an S3 key ("categories/<file name>"), or else as `imagePath` (another
+   * stored path). Shown with ProductImageDisplayService; absent when the API sends no image.
+   */
+  // CHANGED (new): the Home category section shows each category's own image.
+  imageKey?: string;
+  imagePath?: string;
 }
 
 // CHANGED (new): API STATUS values for the All Products status filter.
@@ -101,6 +108,9 @@ interface ProductLookupDefinition {
   labelAliases?: readonly string[];
   labelSuffix?: string;
   isActive?: (record: Record<string, unknown>) => boolean;
+  /** Fields that may hold the option's image, checked in this order (categories: CATEGORY_IMAGE). */
+  // CHANGED (new)
+  imageAliases?: readonly string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -705,6 +715,21 @@ function lookupEntries(response: unknown, resource: string): readonly unknown[] 
   return data;
 }
 
+/**
+ * A lookup row's image as ProductImageDisplayService reads it: `imageKey` for an S3 key (only the key is stored; its
+ * signed URL is fetched when shown), `imagePath` for any other stored value, nothing when the row has no image.
+ */
+// CHANGED (new)
+function lookupImage(
+  record: Record<string, unknown>,
+  aliases: readonly string[],
+): Pick<ProductLookupOption, 'imageKey' | 'imagePath'> {
+  const value = aliases.map((field) => record[field]).find((candidate) => typeof candidate === 'string' && candidate.trim());
+  const image = typeof value === 'string' ? value.trim() : '';
+  if (!image) return {};
+  return isS3ImageKey(image) ? { imageKey: image } : { imagePath: image };
+}
+
 /** True when a category row names a parent category (PARENT_CATEGORY_ID is a positive ID). */
 // CHANGED (new)
 function hasParentCategory(record: Record<string, unknown>): boolean {
@@ -750,6 +775,7 @@ function mapLookupOptions(
       return {
         id: String(id),
         label: formattedLabel,
+        ...(definition.imageAliases ? lookupImage(entry, definition.imageAliases) : {}),
       };
     });
 }
@@ -769,6 +795,8 @@ const PRODUCT_LOOKUP_DEFINITIONS: Readonly<
     // subcategories come from sub_category/get. all_category/get sends no PARENT_CATEGORY_ID today, so every row
     // is kept; should it send one, a row with a parent (a subcategory made in Category Management) is left out.
     isActive: (record) => !hasParentCategory(record),
+    // CHANGED (new): CATEGORY_IMAGE, as Category Management saves it (same fields Category Management reads).
+    imageAliases: ['CATEGORY_IMAGE', 'IMAGE', 'IMAGE_URL'],
   },
   subCategories: {
     path: API_ENDPOINTS.productLookups.subCategories,
@@ -1117,6 +1145,18 @@ export class ProductCatalogService {
       if (key.startsWith('brands:')) this.lookupRequests.delete(key);
     }
     this.invalidatePageCache();
+  }
+
+  /**
+   * Call after a tax rate was added, changed or deleted (Admin Tax Rate Management). The cached tax rate list
+   * (tax_rate/get) is dropped, so Add/Edit Product read it again when they next need it. Product pages stay cached:
+   * a product keeps its TAX_RATE as a percentage, not a tax rate ID.
+   */
+  // CHANGED (new)
+  invalidateTaxRateLookups(): void {
+    for (const key of [...this.lookupRequests.keys()]) {
+      if (key.startsWith('taxRates:')) this.lookupRequests.delete(key);
+    }
   }
 
   findById(id: string): Product | undefined {

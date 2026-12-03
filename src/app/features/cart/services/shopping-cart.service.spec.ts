@@ -171,7 +171,7 @@ describe('ShoppingCartService', () => {
       size: 'Large',
       material: 'Stainless steel',
     });
-    expect(items[1]?.product.imageUrl).toBe('/images/latest-gadgets.svg');
+    expect(items[1]?.product.imageUrl).toBe('./images/latest-gadgets.svg');
   });
 
   // CHANGED (new)
@@ -184,7 +184,7 @@ describe('ShoppingCartService', () => {
     });
 
     expect(items[0]?.product.imageKey).toBe('products/866dea6fc30de9342300a6e901f8df6f.png');
-    expect(items[0]?.product.imageUrl).toBe('/images/latest-gadgets.svg');
+    expect(items[0]?.product.imageUrl).toBe('./images/latest-gadgets.svg');
     expect(items[0]?.product.imageUrl).not.toBe('/products/866dea6fc30de9342300a6e901f8df6f.png');
   });
 

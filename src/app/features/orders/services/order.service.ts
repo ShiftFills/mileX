@@ -32,6 +32,7 @@ import {
   ShipmentTracking,
   StatusOption,
 } from '@shared/models';
+import { uploadsUrl } from '@shared/utils/product-image-url';
 // CHANGED: the demo shipment and order summaries (data/shipment-tracking.ts, data/order-summaries.ts) are removed;
 // Shipment Tracking reads the tracking API (getShipmentTracking).
 
@@ -219,12 +220,12 @@ function readNullableNumber(record: Record<string, unknown>, key: string): numbe
 }
 function returnImageUrl(fileName: string): string {
   if (/^(?:https?:|blob:|data:)/i.test(fileName)) return fileName;
-  if (fileName.startsWith('/')) return fileName;
+  if (fileName.startsWith('/')) return uploadsUrl(fileName);
   const uploadPath = fileName.startsWith('uploads/') ? fileName : `uploads/${fileName}`;
-  return `/${uploadPath
+  return uploadsUrl(`/${uploadPath
     .split('/')
     .map((part) => encodeURIComponent(part))
-    .join('/')}`;
+    .join('/')}`);
 }
 
 function mapReturnImages(value: unknown): string[] {

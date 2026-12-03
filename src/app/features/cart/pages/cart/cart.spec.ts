@@ -405,7 +405,7 @@ describe('Cart', () => {
 
       expect(imageOf(customerRoot, 'Head Set')?.getAttribute('aria-label')).toBe('No image for Head Set');
       expect(imageOf(customerRoot, 'Ear Buds')?.getAttribute('aria-label')).toBe('No image for Ear Buds');
-      expect(customerRoot.querySelector('.cart-items img[src="/images/latest-gadgets.svg"]')).toBeNull();
+      expect(customerRoot.querySelector('.cart-items img[src="./images/latest-gadgets.svg"]')).toBeNull();
       customerFixture.destroy();
     });
   });

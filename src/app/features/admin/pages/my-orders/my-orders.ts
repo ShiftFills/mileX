@@ -22,8 +22,8 @@ const ORDER_FIXTURE: OrderSummary[] = Array.from({ length: 128 }, (_, index) => 
     statusNote: STATUS_NOTES[status],
     trackingNo: status === 'Processing' ? '' : '732418563210',
     items: [
-      { name: 'Ear Phones', variant: 'Black', quantity: 1, image: '/images/headphones.svg' },
-      { name: 'Sneakers', variant: 'White / 42', quantity: 1, image: '/images/sneakers.svg' },
+      { name: 'Ear Phones', variant: 'Black', quantity: 1, image: './images/headphones.svg' },
+      { name: 'Sneakers', variant: 'White / 42', quantity: 1, image: './images/sneakers.svg' },
     ],
   };
 });

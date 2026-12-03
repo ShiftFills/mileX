@@ -60,6 +60,8 @@ describe('SubcategoryManagementService', () => {
           { SUB_CATEGORY_ID: 3, SUB_CATEGORY_NAME: 'Sofas', CATEGORY_ID: 8, STATUS: 'INACTIVE' },
           { SUB_CATEGORY_ID: 4, SUB_CATEGORY_NAME: 'Mugs', CATEGORY_ID: 9 },
           { SUB_CATEGORY_ID: 1, SUB_CATEGORY_NAME: 'Smartphones', CATEGORY_ID: 1, STATUS: 'YES' },
+          // CHANGED (new): STATUS as saved now (YES / NO above: as saved before).
+          { SUB_CATEGORY_ID: 5, SUB_CATEGORY_NAME: 'Chairs', CATEGORY_ID: 8, STATUS: 'ACTIVE' },
         ],
       });
 
@@ -72,6 +74,7 @@ describe('SubcategoryManagementService', () => {
         { id: 3, name: 'Sofas', categoryId: 8, categoryName: null, status: 'Inactive', createdAt: null, updatedAt: null },
         // Without a STATUS a subcategory counts as active; a subcategory listed twice is kept once.
         { id: 4, name: 'Mugs', categoryId: 9, categoryName: null, status: 'Active', createdAt: null, updatedAt: null },
+        { id: 5, name: 'Chairs', categoryId: 8, categoryName: null, status: 'Active', createdAt: null, updatedAt: null },
       ]);
     });
 
@@ -110,7 +113,8 @@ describe('SubcategoryManagementService', () => {
   });
 
   describe('insert / update / delete', () => {
-    it('POSTs the documented insert body (STATUS YES, the signed-in Admin as CREATED_BY), then refreshes the lookups', () => {
+    // CHANGED: STATUS ACTIVE (it was YES).
+    it('POSTs the documented insert body (STATUS ACTIVE, the signed-in Admin as CREATED_BY), then refreshes the lookups', () => {
       signInAdmin();
       let message = '';
       service.insertSubcategory(FORM).subscribe((value) => (message = value));
@@ -118,7 +122,7 @@ describe('SubcategoryManagementService', () => {
       const request = http.expectOne('/api/sub_category/insert');
       expect(request.request.method).toBe('POST');
       expect(request.request.body).toEqual({
-        SUB_CATEGORY_NAME: 'Android Smartphones', CATEGORY_ID: 1, STATUS: 'YES', CREATED_BY: ADMIN_USER_ID,
+        SUB_CATEGORY_NAME: 'Android Smartphones', CATEGORY_ID: 1, STATUS: 'ACTIVE', CREATED_BY: ADMIN_USER_ID,
       });
       expect(invalidate).not.toHaveBeenCalled();
       request.flush({ status: 'SUCCESS', message: 'Sub category inserted successfully' });
@@ -127,18 +131,24 @@ describe('SubcategoryManagementService', () => {
       expect(invalidate).toHaveBeenCalledOnce();
     });
 
-    it('PUTs the documented update body with SUB_CATEGORY_ID and UPDATED_BY; an inactive one is STATUS NO', () => {
+    // CHANGED: STATUS INACTIVE / ACTIVE (it was NO / YES).
+    it('PUTs the documented update body with SUB_CATEGORY_ID and UPDATED_BY; STATUS INACTIVE or ACTIVE', () => {
       signInAdmin();
       service.updateSubcategory(1, { ...FORM, status: 'Inactive' }).subscribe();
 
       const request = http.expectOne('/api/sub_category/update');
       expect(request.request.method).toBe('PUT');
       expect(request.request.body).toEqual({
-        SUB_CATEGORY_ID: 1, CATEGORY_ID: 1, SUB_CATEGORY_NAME: 'Android Smartphones', STATUS: 'NO',
+        SUB_CATEGORY_ID: 1, CATEGORY_ID: 1, SUB_CATEGORY_NAME: 'Android Smartphones', STATUS: 'INACTIVE',
         UPDATED_BY: ADMIN_USER_ID,
       });
       request.flush({ status: 'SUCCESS' });
       expect(invalidate).toHaveBeenCalledOnce();
+
+      service.updateSubcategory(1, FORM).subscribe();
+      const active = http.expectOne('/api/sub_category/update');
+      expect(active.request.body).toMatchObject({ STATUS: 'ACTIVE' });
+      active.flush({ status: 'SUCCESS' });
     });
 
     it('DELETEs with { SUB_CATEGORY_ID, CATEGORY_ID } as the body', () => {

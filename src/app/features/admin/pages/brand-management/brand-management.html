@@ -10,7 +10,7 @@
   <section appCard class="admin-list-panel" aria-label="Brands">
     <div class="d-flex flex-column flex-lg-row align-items-lg-start justify-content-between gap-2 gap-lg-3 py-2">
       <label class="admin-list-search">
-        <img src="/images/search-icon.svg" alt="" aria-hidden="true" />
+        <img src="images/search-icon.svg" alt="" aria-hidden="true" />
         <!-- CHANGED: the global search (every brand, by the search API; it was this page's brands). -->
         <app-input class="admin-list-search-control" inputId="brand-search" name="brandSearch"
           placeholder="Search brands…" size="compact" [value]="query()"
@@ -44,7 +44,7 @@
             <option value="" [selected]="!subCategoryFilter()">
               {{ categoryFilter() && filterSubcategories().status === 'loading' ? 'Loading subcategories…' : 'All subcategories' }}
             </option>
-            @for (option of filterSubcategories().options; track option.id) {
+            @for (option of filterSubcategoryOptions(); track option.id) {
               <option [value]="option.id" [selected]="option.id === subCategoryFilter()">{{ option.label }}</option>
             }
           </app-select>

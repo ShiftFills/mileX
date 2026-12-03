@@ -29,11 +29,19 @@ const CATEGORIES = [
   { CATEGORY_ID: 8, CATEGORY_NAME: 'Furniture' },
   { CATEGORY_ID: 11, CATEGORY_NAME: 'Toys' },
 ];
+/** A row as adminsubcat sends it (STATUS "YES": active, "NO": inactive). */
+function subcategory(id: number, name: string, categoryId: number, status = 'YES'): Record<string, unknown> {
+  return { SUB_CATEGORY_ID: id, SUB_CATEGORY_NAME: name, CATEGORY_ID: categoryId, STATUS: status };
+}
+
+// CHANGED: adminsubcat rows (they were sub_category/get rows).
 const SUBCATEGORIES: Record<string, unknown[]> = {
-  '3': [{ SUB_CATEGORY_ID: 2, SUB_CATEGORY_NAME: 'Mobiles' }, { SUB_CATEGORY_ID: 5, SUB_CATEGORY_NAME: 'Laptops' }],
-  '8': [{ SUB_CATEGORY_ID: 9, SUB_CATEGORY_NAME: 'Sofas' }],
+  '3': [subcategory(2, 'Mobiles', 3), subcategory(5, 'Laptops', 3)],
+  '8': [subcategory(9, 'Sofas', 8)],
   '11': [],
 };
+const subcategoriesUrl = (categoryId: number): string =>
+  `/api/adminsubcat?CATEGORY_ID=${categoryId}&SUB_CATEGORY_ID=-1&STATUS=-1`;
 
 /** Samsung and Dell (Electronics, names from the lookups); IKEA (names sent by the API). */
 const BRANDS = [
@@ -80,9 +88,10 @@ describe('BrandManagement', () => {
     await settle();
   }
 
-  /** Answers every pending sub_category/get request with that category's subcategories. */
+  /** Answers every pending subcategory list request (adminsubcat) with that category's subcategories. */
+  // CHANGED: adminsubcat (it was sub_category/get).
   async function flushSubcategories(): Promise<number> {
-    const requests = http.match((request) => request.url.endsWith('/sub_category/get'));
+    const requests = http.match((request) => request.url.endsWith('/adminsubcat'));
     for (const request of requests) {
       request.flush({ status: 'SUCCESS', data: SUBCATEGORIES[request.request.params.get('CATEGORY_ID') ?? ''] ?? [] });
     }
@@ -119,6 +128,11 @@ describe('BrandManagement', () => {
 
   afterEach(() => {
     toast.dismiss();
+    // CHANGED: the subcategory list is read again whenever a category is chosen or the form opens; tests about that
+    // answer it themselves, the others leave it to here.
+    for (const request of http.match((pending) => pending.url.endsWith('/adminsubcat'))) {
+      request.flush({ status: 'SUCCESS', data: SUBCATEGORIES[request.request.params.get('CATEGORY_ID') ?? ''] ?? [] });
+    }
     http.verify();
     localStorage.clear();
   });
@@ -378,8 +392,10 @@ describe('BrandManagement', () => {
 
       await type('#brand-name', '  Sony   India ');
       await choose('#brand-category', '3');
-      // Electronics' subcategories were already read for the table.
-      expect(await flushSubcategories()).toBe(0);
+      // CHANGED: Electronics' subcategories (read for the table) show at once and are read again (it was no request).
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Mobiles', 'Laptops']);
+      expect(select('#brand-subcategory').disabled).toBe(false);
+      expect(await flushSubcategories()).toBe(1);
       expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Mobiles', 'Laptops']);
       await choose('#brand-subcategory', '2');
       await choose('#brand-status', 'INACTIVE');
@@ -415,8 +431,9 @@ describe('BrandManagement', () => {
       await type('#brand-name', 'Lego');
       await choose('#brand-category', '11');
       await flushSubcategories();
+      // CHANGED: names Subcategory Management (it said Category Management).
       expect(text(dialog()?.querySelector('.brand-field__error'))).toBe(
-        'This category has no subcategories. Add one in Category Management first.',
+        'This category has no subcategories. Add one in Subcategory Management first.',
       );
       http.expectNone('/api/brand_management/insert');
     });
@@ -501,6 +518,9 @@ describe('BrandManagement', () => {
       expect(select('#brand-subcategory').value).toBe('2');
       expect(select('#brand-status').value).toBe('ACTIVE');
       expect(dialog()?.querySelector('.brand-upload img')?.getAttribute('src')).toBe('/uploads/brands/samsung.png');
+      // CHANGED (new): the form's category is read again when it opens (the list stays on screen meanwhile).
+      expect(await flushSubcategories()).toBe(1);
+      expect(select('#brand-subcategory').value).toBe('2');
 
       // Another category: its own subcategories are read, and one must be chosen again.
       await choose('#brand-category', '8');
@@ -601,6 +621,139 @@ describe('BrandManagement', () => {
       expect(text(root().querySelector('.brand-dialog--delete .brand-dialog__error'))).toBe('Brand is mapped to products');
       expect(names()).toContain('Samsung');
       http.expectNone((request) => request.url.endsWith('/brand_management/get'));
+    });
+  });
+
+  // CHANGED (new): the subcategory lists are adminsubcat's (as Subcategory Management lists them).
+  describe('subcategories (adminsubcat)', () => {
+    /** The reported row: exactly as the subcategory API sends it. */
+    const AIR_FRYER = { SUB_CATEGORY_ID: 1, SUB_CATEGORY_NAME: 'Air fryer', CATEGORY_ID: 1, STATUS: 'YES' };
+
+    async function openAdd(): Promise<void> {
+      buttonIn(root().querySelector('app-page-heading'), 'Add Brand').click();
+      await settle();
+    }
+
+    async function answerSubcategories(categoryId: number, data: unknown[]): Promise<void> {
+      http.expectOne(subcategoriesUrl(categoryId)).flush({ status: 'SUCCESS', message: 'ok', data });
+      await settle();
+    }
+
+    it('lists a STATUS "YES" subcategory under its category, in the filter and the form, and saves a brand under it', async () => {
+      fixture = TestBed.createComponent(BrandManagement);
+      fixture.detectChanges();
+      http.expectOne('/api/all_category/get').flush({
+        status: 'SUCCESS', data: [{ CATEGORY_ID: 1, CATEGORY_NAME: 'Home Appliances' }, ...CATEGORIES],
+      });
+      await flushList(BRANDS);
+
+      await choose('#brand-category-filter', '1');
+      await answerSubcategories(1, [AIR_FRYER]);
+      await flushList([], listUrl(1, -1));
+      expect(optionLabels('#brand-subcategory-filter')).toEqual(['All subcategories', 'Air fryer']);
+      expect(select('#brand-subcategory-filter').disabled).toBe(false);
+
+      await openAdd();
+      expect(select('#brand-category').value).toBe('1');
+      await answerSubcategories(1, [AIR_FRYER]);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Air fryer']);
+      await choose('#brand-subcategory', '1');
+      await type('#brand-name', 'Philips');
+      buttonIn(dialog(), 'Add Brand').click();
+      await settle();
+
+      const insert = http.expectOne('/api/brand_management/insert');
+      expect(insert.request.body).toMatchObject({ BRAND_NAME: 'Philips', CATEGORY_ID: 1, SUB_CATEGORY_ID: 1 });
+      insert.flush({ status: 'SUCCESS', message: 'Brand inserted successfully' });
+      await settle();
+      await flushList([brand(12, 'Philips', { CATEGORY_ID: 1, SUB_CATEGORY_ID: 1 })], listUrl(1, -1));
+      // The table names the subcategory from the list too.
+      expect(cells(rows()[0])).toContain('Air fryer');
+    });
+
+    it('reads a category\'s subcategories again when it is chosen, so one added meanwhile is listed', async () => {
+      await open();
+      await openAdd();
+      await choose('#brand-category', '8');
+      await answerSubcategories(8, [subcategory(9, 'Sofas', 8)]);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas']);
+      buttonIn(dialog(), 'Cancel').click();
+      await settle();
+
+      // Meanwhile "Recliners" was added (e.g. in Subcategory Management, in another tab).
+      await openAdd();
+      await choose('#brand-category', '8');
+      // The list on screen stays usable while it is read again.
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas']);
+      await answerSubcategories(8, [subcategory(9, 'Sofas', 8), subcategory(14, 'Recliners', 8)]);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas', 'Recliners']);
+    });
+
+    it('offers active subcategories in the form, marks inactive ones in the filter, and keeps a brand\'s own', async () => {
+      const electronics = [subcategory(2, 'Mobiles', 3), subcategory(5, 'Laptops', 3, 'NO')];
+      await open();
+      await choose('#brand-category-filter', '3');
+      await answerSubcategories(3, electronics);
+      await flushList(BRANDS.slice(0, 2), listUrl(3, -1));
+      expect(optionLabels('#brand-subcategory-filter')).toEqual(['All subcategories', 'Mobiles', 'Laptops (inactive)']);
+
+      // Dell is under the now inactive Laptops: its form keeps it.
+      actionButton('Dell', 'Edit').click();
+      await settle();
+      await answerSubcategories(3, electronics);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Mobiles', 'Laptops (inactive)']);
+      expect(select('#brand-subcategory').value).toBe('5');
+      buttonIn(dialog(), 'Cancel').click();
+      await settle();
+
+      // A new brand: active subcategories only.
+      await openAdd();
+      await answerSubcategories(3, electronics);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Mobiles']);
+
+      // A category with inactive subcategories only says so.
+      await type('#brand-name', 'Lego');
+      await choose('#brand-category', '11');
+      await answerSubcategories(11, [subcategory(20, 'Old toys', 11, 'NO')]);
+      buttonIn(dialog(), 'Add Brand').click();
+      await settle();
+      expect(text(dialog()?.querySelector('.brand-field__error'))).toBe(
+        'This category has no active subcategories. Activate one in Subcategory Management first.',
+      );
+      http.expectNone('/api/brand_management/insert');
+    });
+
+    it('lists only the chosen category\'s subcategories', async () => {
+      await open();
+      await openAdd();
+      await choose('#brand-category', '8');
+      await answerSubcategories(8, [subcategory(9, 'Sofas', 8), subcategory(2, 'Mobiles', 3)]);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas']);
+    });
+
+    it('shows a list that could not be read with Retry, and keeps a list on screen when only a refresh fails', async () => {
+      await open();
+      await openAdd();
+      await choose('#brand-category', '8');
+      http.expectOne(subcategoriesUrl(8)).flush({ status: 'FAILED', message: 'Server error' }, {
+        status: 500, statusText: 'Server Error',
+      });
+      await settle();
+      expect(text(dialog()?.querySelector('.brand-field__error'))).toContain('Subcategories could not be loaded.');
+
+      buttonIn(dialog(), 'Retry').click();
+      await settle();
+      await answerSubcategories(8, [subcategory(9, 'Sofas', 8)]);
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas']);
+
+      // A failed refresh leaves Sofas listed.
+      await choose('#brand-category', '3');
+      await answerSubcategories(3, SUBCATEGORIES['3']);
+      await choose('#brand-category', '8');
+      http.expectOne(subcategoriesUrl(8)).flush({ message: 'Server error' }, { status: 500, statusText: 'Server Error' });
+      await settle();
+      expect(optionLabels('#brand-subcategory')).toEqual(['Select subcategory', 'Sofas']);
+      expect(dialog()?.querySelector('.brand-field__error')).toBeNull();
     });
   });
 });

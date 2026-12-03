@@ -31,6 +31,9 @@ export const CATEGORY_IMAGE_FOLDER = 'categories';
 /** S3 folder for brand logos ("brands/<file name>"), saved as BRAND_LOGO. */
 // CHANGED (new)
 export const BRAND_LOGO_FOLDER = 'brands';
+/** S3 folder for Help & Support attachments ("support/<file name>"), saved as ATTACHMENT. */
+// CHANGED (new)
+export const SUPPORT_ATTACHMENT_FOLDER = 'support';
 /** A signed URL is fetched again this long before it expires. */
 const URL_RENEW_MARGIN_MS = 5 * 60 * 1000;
 const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {

@@ -13,6 +13,8 @@ export const API_ENDPOINTS = {
     // The brand dropdowns (Add/Edit Product, All Products, Wishlist). Admin changes made through brandManagement
     // below invalidate its cached responses. (brand/get is not used: the backend has no such route.)
     brands: 'brand_management/get',
+    // The product forms' Tax Rate list. Admin changes made through taxRateManagement below invalidate its cached
+    // response.
     taxRates: 'tax_rate/get',
     productCodes: 'product_code/get',
   },
@@ -36,7 +38,8 @@ export const API_ENDPOINTS = {
   subCategoryManagement: {
     /** GET `?CATEGORY_ID=…&SUB_CATEGORY_ID=-1&STATUS=…` (-1: every category / subcategory / status; STATUS -1 by default). */
     get: 'adminsubcat',
-    /** POST `{ SUB_CATEGORY_NAME, CATEGORY_ID, STATUS, CREATED_BY }` (STATUS "YES" for an active subcategory). */
+    /** POST `{ SUB_CATEGORY_NAME, CATEGORY_ID, STATUS, CREATED_BY }` (STATUS "ACTIVE" or "INACTIVE"). */
+    // CHANGED: STATUS "ACTIVE" / "INACTIVE" (it was "YES" / "NO"), also for update.
     insert: 'sub_category/insert',
     /** PUT `{ SUB_CATEGORY_ID, CATEGORY_ID, SUB_CATEGORY_NAME, STATUS, UPDATED_BY }`. */
     update: 'sub_category/update',
@@ -109,6 +112,18 @@ export const API_ENDPOINTS = {
     update: 'business_type/update',
     /** DELETE with body `{ BUSINESS_TYPE_ID }`. */
     delete: 'business_type/delete',
+  },
+  // CHANGED (new): Admin Tax Rate Management (requires an Admin access token). The product forms' Tax Rate list reads
+  // the same tax_rate/get through productLookups.taxRates; changes made here invalidate its cached response.
+  taxRateManagement: {
+    /** GET `?TAX_RATE_ID=-1` (every tax rate, the whole list in one answer) or `?TAX_RATE_ID=<id>` (one tax rate). */
+    get: 'tax_rate/get',
+    /** POST `{ TAX_PERCENTAGE }`, e.g. `{ TAX_PERCENTAGE: 18 }`. */
+    insert: 'tax_rate/insert',
+    /** PUT `{ TAX_RATE_ID, TAX_PERCENTAGE }`. */
+    update: 'tax_rate/update',
+    /** DELETE with body `{ TAX_RATE_ID }`. */
+    delete: 'tax_rate/delete',
   },
   // CHANGED (new): Home screen banners (Admin Banner Management and the Home carousel). Every route is banner/…: the
   // requested home-banner/update does not exist on the backend (OPTIONS answers 404, as for any unknown route), while
@@ -186,6 +201,15 @@ export const API_ENDPOINTS = {
   sellerDashboard: {
     summary: 'seller_dashboard/dashboard',
   },
+  // CHANGED (new): the Admin Dashboard (requires an Admin access token). GET `?DATE_FILTER_ID=…&LIMIT=…&OFFSET=…`
+  // (DATE_FILTER_ID from date_filter/get, e.g. 2 = 30 Days): DATA `{ SUMMARY { TOTAL_REVENUE, TOTAL_ORDERS,
+  // ACTIVE_SELLERS, TOTAL_CUSTOMERS }, SALES_PERFORMANCE [{ PERIOD, TOTAL_SALES }], ORDERS_PERFORMANCE [{ PERIOD,
+  // TOTAL_ORDERS }], ORDER_STATUS [{ STATUS_NAME, TOTAL_ORDERS }], RECENT_ORDERS [{ ORDER_ID, CUSTOMER, PRODUCT, AMOUNT,
+  // STATUS }], TOP_SELLERS [{ SELLER_NAME, TOTAL_SALES, TOTAL_ORDERS }] }`. LIMIT / OFFSET page the recent orders and
+  // top sellers.
+  adminDashboard: {
+    charts: 'charts',
+  },
   dateFilter: {
     get: 'date_filter/get',
   },
@@ -198,6 +222,13 @@ export const API_ENDPOINTS = {
   },
   customerRegistration: {
     insert: 'customer_registration/insert',
+    // CHANGED (new): My Account → Profile. GET `?CUSTOMER_ID=<signed-in customer>&LIMIT=…&OFFSET=…` (-1 would answer
+    // every customer, so it is never sent): DATA `[{ CUSTOMER_ID, FIRST_NAME, LAST_NAME, EMAIL, MOBILE_NUMBER, USER_ID,
+    // USER_NAME }]`.
+    get: 'customer_registration/get',
+    // CHANGED (new): My Account → Edit Profile. PUT `{ CUSTOMER_ID, FIRST_NAME, LAST_NAME, EMAIL, MOBILE_NUMBER, USER_ID,
+    // USER_NAME, USER_PASSWORD, CONFIRM_PASSWORD, UPDATED_BY }` (the password is saved with the record).
+    update: 'customer_registration/update',
   },
   customerAddress: {
     get: 'customer_address/get',
@@ -284,6 +315,23 @@ export const API_ENDPOINTS = {
   // CHANGED: no LIMIT / OFFSET: the API ignores them. Read by SearchService; the row fields it maps are listed there.
   search: {
     get: 'search',
+  },
+  // CHANGED (new): Help & Support requests: one path for creating and listing, as the backend developer gave it.
+  // NOTE: not deployed on the dev server yet (on 2026-12-03 GET support answered 404 "Cannot GET"), so the create
+  // method is the one MileX's other create routes use (POST, as return_request and place_order). Confirm both.
+  support: {
+    /**
+     * POST `{ CATEGORY_ID, ORDER_NUMBER, SUBJECT, DESCRIPTION, ATTACHMENT }`; the access token identifies the user.
+     * CATEGORY_ID is a category from productLookups.categories (the tickets come back with its CATEGORY_NAME);
+     * ATTACHMENT is the S3 key of the uploaded file ("support/<file name>") or null.
+     */
+    insert: 'support',
+    /**
+     * GET: the support tickets, `{ STATUS, MESSAGE, COUNT, DATA: [{ SUPPORT_ID, USER_ID, CATEGORY_ID, CATEGORY_NAME,
+     * ORDER_NUMBER, SUBJECT, DESCRIPTION, ATTACHMENT, TICKET_STATUS, CREATED_BY, CREATED_DATE, UPDATED_BY,
+     * UPDATED_DATE }] }`.
+     */
+    get: 'support',
   },
   // CHANGED (new): product image storage on AWS S3.
   s3Images: {

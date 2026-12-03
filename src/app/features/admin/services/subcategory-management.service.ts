@@ -8,8 +8,13 @@ import { ProductCatalogService } from '@core/services/product-catalog.service';
 
 // CHANGED (new): Admin Subcategory Management (adminsubcat; sub_category/insert, update, delete).
 
-/** A subcategory's status as the screen shows it. The write APIs take STATUS "YES" (active) or "NO" (inactive). */
+/** A subcategory's status as the screen shows it. The write APIs take STATUS "ACTIVE" or "INACTIVE". */
+// CHANGED: "ACTIVE" / "INACTIVE" (they were "YES" / "NO"; the listing still reads either).
 export type SubcategoryStatus = 'Active' | 'Inactive';
+
+/** STATUS as the insert and update APIs take it. */
+// CHANGED (new)
+export type SubcategoryStatusValue = 'ACTIVE' | 'INACTIVE';
 
 /** The listing's STATUS filter: ACTIVE, INACTIVE, or null for every status (-1, the default). */
 export type SubcategoryStatusFilter = 'ACTIVE' | 'INACTIVE' | null;
@@ -45,7 +50,7 @@ export interface SubcategoryFormValue {
 export interface SubcategoryInsertPayload {
   SUB_CATEGORY_NAME: string;
   CATEGORY_ID: number;
-  STATUS: 'YES' | 'NO';
+  STATUS: SubcategoryStatusValue;
   CREATED_BY: number;
 }
 
@@ -53,7 +58,7 @@ export interface SubcategoryUpdatePayload {
   SUB_CATEGORY_ID: number;
   CATEGORY_ID: number;
   SUB_CATEGORY_NAME: string;
-  STATUS: 'YES' | 'NO';
+  STATUS: SubcategoryStatusValue;
   UPDATED_BY: number;
 }
 
@@ -102,7 +107,10 @@ function isSuccessful(value: unknown): boolean {
   );
 }
 
-/** STATUS (or IS_ACTIVE): "YES" / "ACTIVE" / 1 / true are active, "NO" / "INACTIVE" / 0 / false inactive; none is active. */
+/**
+ * STATUS (or IS_ACTIVE): "ACTIVE" / "YES" / 1 / true are active, "INACTIVE" / "NO" / 0 / false inactive; none is active.
+ * ("YES" / "NO": subcategories saved before STATUS was "ACTIVE" / "INACTIVE".)
+ */
 function subcategoryStatus(record: Record<string, unknown>): SubcategoryStatus {
   const value = firstValue(record, ['STATUS', 'IS_ACTIVE', 'SUB_CATEGORY_STATUS']);
   if (value === false || value === 0) return 'Inactive';
@@ -165,15 +173,20 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
   return text(response, ['message', 'MESSAGE']) || fallback;
 }
 
-/** The form value's checked name, category and STATUS, or the reason it cannot be saved. */
+/** The form value's checked name, category and STATUS (insert and update), or the reason it cannot be saved. */
+// CHANGED: STATUS "ACTIVE" / "INACTIVE" (it was "YES" / "NO").
 function subcategoryFields(
   value: SubcategoryFormValue,
-): { SUB_CATEGORY_NAME: string; CATEGORY_ID: number; STATUS: 'YES' | 'NO' } | string {
+): { SUB_CATEGORY_NAME: string; CATEGORY_ID: number; STATUS: SubcategoryStatusValue } | string {
   const name = value.name.trim().replace(/\s+/g, ' ');
   if (!name) return 'Subcategory name is required.';
   if (!isPositiveId(value.categoryId)) return 'Category must be a positive whole number.';
   if (value.status !== 'Active' && value.status !== 'Inactive') return 'Status must be Active or Inactive.';
-  return { SUB_CATEGORY_NAME: name, CATEGORY_ID: value.categoryId, STATUS: value.status === 'Active' ? 'YES' : 'NO' };
+  return {
+    SUB_CATEGORY_NAME: name,
+    CATEGORY_ID: value.categoryId,
+    STATUS: value.status === 'Active' ? 'ACTIVE' : 'INACTIVE',
+  };
 }
 
 /**

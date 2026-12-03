@@ -1,0 +1,1 @@
+var t=[{path:``,loadComponent:()=>import(`./chunk-B5ANEPxI.js`).then(o=>o.Home)}];export{t as HOME_ROUTES};

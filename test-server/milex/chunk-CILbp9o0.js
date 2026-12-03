@@ -1,0 +1,1 @@
+var t=[{path:``,pathMatch:`full`,redirectTo:`profile`},{path:`profile`,title:`Profile`,loadComponent:()=>import(`./chunk-BQLPrlKN.js`).then(e=>e.Profile)},{path:`addresses`,title:`Addresses`,loadComponent:()=>import(`./chunk-CEuOs8xy.js`).then(e=>e.Addresses)}];export{t as ACCOUNT_ROUTES};

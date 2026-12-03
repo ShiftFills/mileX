@@ -81,14 +81,9 @@ export const routes: Routes = [
       {
         path: 'help',
         title: 'Help & Support',
+        // CHANGED: the Help & Support screen (it was the StorefrontInfo "coming soon" placeholder).
         loadComponent: () =>
-          import('@features/home/pages/storefront-info/storefront-info').then(
-            (m) => m.StorefrontInfo,
-          ),
-        data: {
-          heading: 'Help & Support',
-          subtitle: 'Support information and help resources will be available here soon.',
-        },
+          import('@features/support/pages/help-support/help-support').then((m) => m.HelpSupport),
       },
       {
         path: 'products',

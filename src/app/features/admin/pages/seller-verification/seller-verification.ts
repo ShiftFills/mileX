@@ -163,7 +163,7 @@ const STATS: readonly SellerStat[] = [
     trendDirection: 'up',
     trendTone: 'positive',
     icon: 'pending',
-    iconImage: '/images/returnRequest-Pending.svg',
+    iconImage: './images/returnRequest-Pending.svg',
     tone: 'amber',
   },
   {

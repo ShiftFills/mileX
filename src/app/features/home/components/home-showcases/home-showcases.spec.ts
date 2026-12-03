@@ -355,7 +355,7 @@ describe('HomeShowcases', () => {
       // Recommended Items sorts the same products by price: same images, no second request.
       expect(productNames(RECOMMENDED)).toEqual(['No Image Mouse', 'Old Laptop', 'iPhone 16 Pro', 'Galaxy TV']);
       expect(cardImages(RECOMMENDED)).toEqual(['no image', `/${LEGACY_PATH}`, SIGNED(PHONE_KEY), SIGNED(TV_KEY)]);
-      expect(fixture.nativeElement.querySelectorAll('img[src="/images/latest-gadgets.svg"]').length).toBe(0);
+      expect(fixture.nativeElement.querySelectorAll('img[src="./images/latest-gadgets.svg"]').length).toBe(0);
       const placeholder = fixture.nativeElement.querySelector(`${BEST_DEALS} .product-card__placeholder`) as HTMLElement;
       expect(placeholder.getAttribute('role')).toBe('img');
       expect(placeholder.getAttribute('aria-label')).toBe('No image for No Image Mouse');

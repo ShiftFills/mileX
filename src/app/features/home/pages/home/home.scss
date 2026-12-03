@@ -93,11 +93,20 @@
     background: #fffdf4;
   }
 
-  img {
+  img,
+  &__image-loading {
     width: min(100%, 8rem);
     height: 7.5rem;
     margin-bottom: 0.65rem;
     object-fit: contain;
+  }
+
+  // CHANGED (new): holds the image's place while its S3 URL loads.
+  &__image-loading {
+    display: block;
+    border-radius: 0.4rem;
+    background: var(--color-bg);
+    opacity: 0.55;
   }
 
   h2 {
@@ -278,7 +287,8 @@
   .deal-category {
     min-height: 12rem;
 
-    img {
+    img,
+    .deal-category__image-loading {
       height: 6.5rem;
     }
   }

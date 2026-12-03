@@ -237,6 +237,8 @@ describe('roleMatchGuard', () => {
       '/admin/materials',
       // CHANGED (new): Size Management is Admin only.
       '/admin/sizes',
+      // CHANGED (new): Tax Rate Management is Admin only.
+      '/admin/tax-rates',
       // CHANGED (new): Business Type Management is Admin only.
       '/admin/business-types',
       // CHANGED (new): Banner Management is Admin only.

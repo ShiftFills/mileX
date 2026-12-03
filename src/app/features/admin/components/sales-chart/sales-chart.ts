@@ -22,9 +22,19 @@ export class SalesChart {
   /** Chart coordinates: x and y both in 0-100 (y measured from the top). */
   protected readonly coords = computed(() => {
     const points = this.points();
+    // CHANGED: a single period sits in the middle (it was at the left edge, under a slanted area).
+    if (points.length === 1) return [{ x: 50, y: 100 - points[0].value }];
     const last = Math.max(points.length - 1, 1);
     return points.map((point, index) => ({ x: (index / last) * 100, y: 100 - point.value }));
   });
+
+  /** Every n-th period is named under the chart (all of them up to 7), so many periods never overlap. */
+  // CHANGED (new)
+  protected readonly labelStep = computed(() => Math.max(1, Math.ceil(this.points().length / 7)));
+
+  /** Each period's hover area: its share of the width (it was fixed at 1/6, for six months). */
+  // CHANGED (new)
+  protected readonly hitWidth = computed(() => 100 / Math.max(this.points().length, 1));
 
   protected readonly active = computed(() => {
     const index = this.activeIndex();
@@ -38,11 +48,21 @@ export class SalesChart {
   protected setHovered(index: number | null): void {
     this.hovered.set(index);
   }
+
+  /** Whether a period is named under the chart: every n-th one, but not right beside the highlighted one, which is. */
+  // CHANGED (new)
+  protected labelShown(index: number): boolean {
+    const active = this.activeIndex();
+    const step = this.labelStep();
+    return index === active || (index % step === 0 && Math.abs(index - active) >= step);
+  }
 }
 
 /** Cubic path through the points; slopes are zeroed at turning points so peaks and dips never overshoot. */
 function smoothPath(coords: readonly { x: number; y: number }[]): string {
   if (!coords.length) return '';
+  // CHANGED (new): a single period is a level line across the chart.
+  if (coords.length === 1) return `M 0 ${coords[0].y} L 100 ${coords[0].y}`;
   const slopes = coords.map((current, i) => {
     const prev = coords[i - 1];
     const next = coords[i + 1];

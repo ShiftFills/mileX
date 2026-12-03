@@ -10,7 +10,7 @@ import {
 // CHANGED (new): the Product View's variant picker (swatches, chips and cards).
 function variant(id: string, overrides: Partial<ProductVariant> = {}): ProductVariant {
   return {
-    id, productId: 1, name: `Variant ${id}`, imageUrl: '/images/latest-gadgets.svg', imagePath: '', sku: '—',
+    id, productId: 1, name: `Variant ${id}`, imageUrl: './images/latest-gadgets.svg', imagePath: '', sku: '—',
     barcode: '', color: '', material: '', size: '', weight: '', stock: 5, price: 100, sellerId: null,
     sellerName: '', createdBy: null, status: 'ACTIVE', sizeName: '', colorName: '', materialName: '',
     ...overrides,
@@ -30,7 +30,7 @@ describe('ProductVariantSelector', () => {
   function render(variants: ProductVariant[], selectedId: string | null): void {
     fixture.componentRef.setInput('variants', variants);
     fixture.componentRef.setInput('selectedId', selectedId);
-    fixture.componentRef.setInput('fallbackImage', '/images/product.svg');
+    fixture.componentRef.setInput('fallbackImage', './images/product.svg');
     fixture.detectChanges();
   }
 
@@ -76,7 +76,7 @@ describe('ProductVariantSelector', () => {
 
     expect(labels()).toEqual(['Variant: Basic (2 available)']);
     const cards: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('.variant-selector__card'));
-    expect(cards.map((card) => card.querySelector('img')?.getAttribute('src'))).toEqual(['/images/product.svg', '/uploads/pro.png']);
+    expect(cards.map((card) => card.querySelector('img')?.getAttribute('src'))).toEqual(['./images/product.svg', '/uploads/pro.png']);
     expect(cards[1].classList.contains('is-out')).toBe(true);
 
     cards[0].click();

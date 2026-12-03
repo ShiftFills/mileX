@@ -30,7 +30,14 @@
         } @else {
           @for (category of categories(); track category.id) {
             <a class="deal-category col" [routerLink]="routes.products" [queryParams]="{ category: category.id }">
-              <img src="/images/latest-gadgets.svg" alt="" loading="lazy" decoding="async" />
+              <!-- CHANGED: the category's own image (CATEGORY_IMAGE); the stock image when it has none or it fails. -->
+              @if (categoryImages.src(category); as src) {
+                <img [src]="src" alt="" loading="lazy" decoding="async" (error)="categoryImages.failed(category, src)" />
+              } @else if (categoryImages.loading(category)) {
+                <span class="deal-category__image-loading" aria-hidden="true"></span>
+              } @else {
+                <img src="images/latest-gadgets.svg" alt="" loading="lazy" decoding="async" />
+              }
               <h2>{{ category.label }}</h2>
               <span class="deal-category__discount">Shop now</span>
             </a>
@@ -48,7 +55,7 @@
             Explore now <span aria-hidden="true">→</span>
           </a>
         </div>
-        <img class="promo__art promo__art--fashion" src="/images/trendy-style.svg" alt="" loading="lazy"
+        <img class="promo__art promo__art--fashion" src="images/trendy-style.svg" alt="" loading="lazy"
           decoding="async" />
       </article>
 
@@ -60,7 +67,7 @@
             Shop now <span aria-hidden="true">→</span>
           </a>
         </div>
-        <img class="promo__art promo__art--gadgets" src="/images/gadgets.svg" alt="" loading="lazy" decoding="async" />
+        <img class="promo__art promo__art--gadgets" src="images/gadgets.svg" alt="" loading="lazy" decoding="async" />
       </article>
 
       <article class="promo promo--home">

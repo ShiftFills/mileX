@@ -30,8 +30,10 @@ export class DonutChart {
     const slices = this.slices();
     const total = slices.reduce((sum, slice) => sum + slice.percent, 0) || 1;
     let offset = 0;
-    return slices.map((slice) => {
+    return slices.flatMap((slice) => {
       const length = (slice.percent / total) * CIRCUMFERENCE;
+      // CHANGED (new): a 0% slice draws nothing (its round caps used to leave a dot on the ring); it stays in the legend.
+      if (length <= 0) return [];
       // Round caps stretch each arc by half the stroke on both ends, so shorten it by one stroke plus the gap.
       const visible = Math.max(length - STROKE - GAP, 0.01);
       const segment = {
@@ -40,7 +42,7 @@ export class DonutChart {
         offset: -(offset + (STROKE + GAP) / 2),
       };
       offset += length;
-      return segment;
+      return [segment];
     });
   });
 }

@@ -160,7 +160,7 @@ export class HomeShowcases {
                   map(
                     (page): CategoryShelf => ({
                       title: category.label,
-                      image: '/images/Section - HeroPromoBanner.svg',
+                      image: './images/Section - HeroPromoBanner.svg',
                       category: `category-${category.id}`,
                       categoryId: category.id,
                       products: activeProducts(page.items, SHELF_PRODUCTS),

@@ -137,7 +137,7 @@ describe('Checkout card editing', () => {
     TestBed.inject(CartService).mergeFetchedItems([{
       product: {
         id: '16', name: 'Lenovo IdeaPad Slim 5', description: '', price: 100, currency: 'INR',
-        imageUrl: '/images/latest-gadgets.svg', imageKey: key, category: 'uncategorized', inStock: true,
+        imageUrl: './images/latest-gadgets.svg', imageKey: key, category: 'uncategorized', inStock: true,
       },
       quantity: 1,
       apiDetails: {
@@ -163,6 +163,6 @@ describe('Checkout card editing', () => {
 
     expect(root.querySelector('.checkout-product img')?.getAttribute('src')).toBe(signed);
     expect(root.querySelector('.checkout-product-summary > img')?.getAttribute('src')).toBe(signed);
-    expect(root.querySelector('img[src="/images/latest-gadgets.svg"]')).toBeNull();
+    expect(root.querySelector('img[src="./images/latest-gadgets.svg"]')).toBeNull();
   });
 });

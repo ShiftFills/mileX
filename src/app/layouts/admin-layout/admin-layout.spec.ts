@@ -70,10 +70,12 @@ describe('AdminLayout toolbar', () => {
     // CHANGED: Subcategories (Subcategory Management) between them.
     // CHANGED: Colours (Colour Management) follows Brands, then Materials, Sizes and Business Types.
     // CHANGED: Banners (Banner Management) follows Business Types.
+    // CHANGED: Tax Rates (Tax Rate Management) follows Sizes.
     expect(topLevel).toEqual([
       'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Colours', 'Materials', 'Sizes',
-      'Business Types', 'Banners', 'Order Management', 'Return Request', 'Seller Verification',
+      'Tax Rates', 'Business Types', 'Banners', 'Order Management', 'Return Request', 'Seller Verification',
     ]);
+    expect(root.querySelector('a[href="/admin/tax-rates"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/business-types"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/banners"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/colours"]')).toBeTruthy();
@@ -102,6 +104,8 @@ describe('AdminLayout toolbar', () => {
     expect(sidebar).not.toContain('Materials');
     expect(sidebar).not.toContain('Sizes');
     expect(sidebar).not.toContain('Business Types');
+    // CHANGED (new): Tax Rate Management is Admin only.
+    expect(sidebar).not.toContain('Tax Rates');
     // CHANGED (new): Banner Management is Admin only.
     expect(sidebar).not.toContain('Banners');
   });

@@ -6,10 +6,10 @@ export interface SidebarLink {
   path: string;
   // CHANGED: 'categories' (Category Management), 'brands' (Brand Management), 'colours' (Colour Management),
   // 'materials' (Material Management), 'sizes' (Size Management), 'business-types' (Business Type Management),
-  // 'banners' (Banner Management).
+  // 'banners' (Banner Management), 'tax-rates' (Tax Rate Management).
   icon?:
-    | 'dashboard' | 'products' | 'categories' | 'brands' | 'colours' | 'materials' | 'sizes' | 'business-types'
-    | 'banners' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders';
+    | 'dashboard' | 'products' | 'categories' | 'brands' | 'colours' | 'materials' | 'sizes' | 'tax-rates'
+    | 'business-types' | 'banners' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders';
   children?: SidebarLink[];
 }
 
