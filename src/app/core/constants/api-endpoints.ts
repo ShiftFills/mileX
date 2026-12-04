@@ -319,6 +319,11 @@ export const API_ENDPOINTS = {
   // CHANGED (new): Help & Support requests: one path for creating and listing, as the backend developer gave it.
   // NOTE: not deployed on the dev server yet (on 2026-12-03 GET support answered 404 "Cannot GET"), so the create
   // method is the one MileX's other create routes use (POST, as return_request and place_order). Confirm both.
+  // CHANGED: GET support is deployed on the dev server since (on 2026-12-04 it answered 401 "Access token is required"
+  // without a token). The Admin Help & Support screen reads the same GET.
+  // CHANGED: the Admin screen sends GET support with its filters and paging (SUPPORT_ID, CATEGORY_ID, ORDER_NUMBER,
+  // TICKET_STATUS, LIMIT, OFFSET; -1 = every value) and PUT support/status, as the backend gave them. PUT support/status
+  // is not confirmed on the dev server: a GET probe can't see a PUT route (GET support/status answers "Cannot GET").
   support: {
     /**
      * POST `{ CATEGORY_ID, ORDER_NUMBER, SUBJECT, DESCRIPTION, ATTACHMENT }`; the access token identifies the user.
@@ -330,8 +335,12 @@ export const API_ENDPOINTS = {
      * GET: the support tickets, `{ STATUS, MESSAGE, COUNT, DATA: [{ SUPPORT_ID, USER_ID, CATEGORY_ID, CATEGORY_NAME,
      * ORDER_NUMBER, SUBJECT, DESCRIPTION, ATTACHMENT, TICKET_STATUS, CREATED_BY, CREATED_DATE, UPDATED_BY,
      * UPDATED_DATE }] }`.
+     * CHANGED: the Admin screen adds `SUPPORT_ID, CATEGORY_ID, ORDER_NUMBER, TICKET_STATUS` (-1 = all) and `LIMIT,
+     * OFFSET`; a SUPPORT_ID reads that one ticket.
      */
     get: 'support',
+    /** CHANGED (new): PUT `{ SUPPORT_ID, TICKET_STATUS }` (e.g. "IN_PROGRESS"): the Admin changes a ticket's status. */
+    status: 'support/status',
   },
   // CHANGED (new): product image storage on AWS S3.
   s3Images: {

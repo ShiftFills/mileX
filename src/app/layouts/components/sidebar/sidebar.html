@@ -12,7 +12,8 @@
             } @else {
               <!-- CHANGED: 'colours' (Colour Management) is a palette; 'materials' (Material Management) stacked layers;
                    'sizes' (Size Management) a ruler; 'business-types' (Business Type Management) a briefcase;
-                   'banners' (Banner Management) a picture; 'tax-rates' (Tax Rate Management) a percent sign. -->
+                   'banners' (Banner Management) a picture; 'tax-rates' (Tax Rate Management) a percent sign;
+                   'support' (Help & Support) a headset. -->
               <svg class="sidebar__icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 @switch (link.icon) {
                   @case ('dashboard') { <rect x="2" y="2" width="4" height="4" rx=".7" /><rect x="10" y="2" width="4" height="4" rx=".7" /><rect x="2" y="10" width="4" height="4" rx=".7" /><rect x="10" y="10" width="4" height="4" rx=".7" /> }
@@ -29,6 +30,7 @@
                   @case ('orders') { <path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" /> }
                   @case ('returns') { <path d="M8 1.8 13.5 4.6v6.8L8 14.2 2.5 11.4V4.6zM2.5 4.6 8 7.4l5.5-2.8M8 7.4v6.8" /> }
                   @case ('sellers') { <circle cx="8" cy="5.2" r="2.4" /><path d="M3 13.5c0-2.4 2.2-3.8 5-3.8s5 1.4 5 3.8z" /> }
+                  @case ('support') { <path d="M2.8 10V8a5.2 5.2 0 0 1 10.4 0v2" /><path d="M2.8 9.2h1.6v3.3H3.6a.8.8 0 0 1-.8-.8zM13.2 9.2h-1.6v3.3h.8a.8.8 0 0 0 .8-.8zM11.6 12.5c0 1-.8 1.5-2 1.5H8" /> }
                 }
               </svg>
             }

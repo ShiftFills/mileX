@@ -491,6 +491,18 @@ export class SellerOnboardingService {
   }
 
   /**
+   * SELLER_ID for a request that only a Seller login sends with one (Product Create / Update): the signed-in
+   * Seller's own SELLER_ID (the access token's SELLER_ID claim, else their seller record), and undefined for any
+   * other login (Admin), so the caller leaves SELLER_ID out. Errors when a Seller has no seller account.
+   */
+  // CHANGED (new): unlike getSellerIdForCurrentUser, an Admin gets no placeholder SELLER_ID.
+  getSellerIdIfSeller(): Observable<number | undefined> {
+    if (this.auth.user()?.userType?.trim().toUpperCase() !== 'SELLER') return of(undefined);
+    const sessionSellerId = this.auth.sellerId();
+    return sessionSellerId !== undefined ? of(sessionSellerId) : this.getCurrentSellerId();
+  }
+
+  /**
    * SELLER_ID of the signed-in Seller, resolved from their seller record (cached per session).
    * Errors when the session has no valid USER_ID or the user has no seller account.
    */

@@ -452,6 +452,58 @@ describe('SellerOnboardingService', () => {
     http.expectNone((request) => request.url.endsWith('/seller_onboarding/get'));
   });
 
+  // CHANGED (new): Product Create / Update send SELLER_ID only for a Seller login.
+  describe('getSellerIdIfSeller', () => {
+    const tokenWith = (claims: Record<string, number>) =>
+      `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
+
+    it("gives a Seller login the access token's SELLER_ID claim without a lookup", () => {
+      TestBed.inject(AuthService).setSession(
+        { id: '60', email: '', firstName: 'Seller', lastName: '', userType: 'SELLER' },
+        tokenWith({ USER_ID: 60, USER_TYPE_ID: 2, SELLER_ID: 17 }),
+      );
+      let sellerId: number | undefined;
+      service.getSellerIdIfSeller().subscribe((id) => (sellerId = id));
+
+      expect(sellerId).toBe(17);
+      http.expectNone((request) => request.url.endsWith('/seller_onboarding/get'));
+    });
+
+    it("resolves a Seller login without the claim from their seller record (not the USER_ID)", () => {
+      let sellerId: number | undefined;
+      service.getSellerIdIfSeller().subscribe((id) => (sellerId = id));
+      http
+        .expectOne((request) => request.url.endsWith('/seller_onboarding/get') && request.params.get('USER_ID') === '60')
+        .flush({ STATUS: 'SUCCESS', DATA: [{ USER_ID: 60, SELLER_ID: 42, SELLER_STATUS: 'ACTIVE' }] });
+
+      expect(sellerId).toBe(42);
+    });
+
+    it('errors for a Seller login with no seller account', () => {
+      let error: unknown;
+      service.getSellerIdIfSeller().subscribe({ error: (caught: unknown) => (error = caught) });
+      http
+        .expectOne((request) => request.url.endsWith('/seller_onboarding/get'))
+        .flush({ STATUS: 'SUCCESS', DATA: [] });
+
+      expect(error).toEqual(new Error('The authenticated user does not have a valid seller account.'));
+    });
+
+    it('gives an Admin login no SELLER_ID, even when the token carries one', () => {
+      TestBed.inject(AuthService).setSession(
+        { id: '60', email: '', firstName: 'Admin', lastName: '', userType: 'ADMIN' },
+        tokenWith({ USER_ID: 60, ADMIN_ID: 1, SELLER_ID: 17 }),
+      );
+      let sellerId: number | undefined = -99;
+      let completed = false;
+      service.getSellerIdIfSeller().subscribe({ next: (id) => (sellerId = id), complete: () => (completed = true) });
+
+      expect(sellerId).toBeUndefined();
+      expect(completed).toBe(true);
+      http.expectNone((request) => request.url.endsWith('/seller_onboarding/get'));
+    });
+  });
+
   it('fetches seller status again when the authenticated access token changes', () => {
     const auth = TestBed.inject(AuthService);
     let status: SellerAccountRecord | null | undefined;

@@ -247,6 +247,8 @@ describe('roleMatchGuard', () => {
       '/admin/business-types',
       // CHANGED (new): Banner Management is Admin only.
       '/admin/banners',
+      // CHANGED (new): the Admin Help & Support screen is Admin only.
+      '/admin/support',
     ]) {
       const result = runGuard('ADMIN', path) as UrlTree;
       expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/seller/dashboard');

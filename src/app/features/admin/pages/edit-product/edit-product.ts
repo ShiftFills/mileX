@@ -394,18 +394,23 @@ export class EditProduct extends AddProduct {
       : this.videoRemoved()
         ? null
         : product.PRODUCT_VIDEO;
-    const payload: Omit<ProductUpdatePayload, 'CREATED_BY'> = {
+    const payload: Omit<ProductUpdatePayload, 'CREATED_BY' | 'SELLER_ID'> = {
       PRODUCT_ID: product.PRODUCT_ID,
       ...this.createProductPayload({ imagePath: savedImagePath ?? '', videoPath }),
     };
 
     this.isSubmitting.set(true);
-    this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+    // CHANGED: a Seller sends their own SELLER_ID; an Admin's request has no SELLER_ID (it used to send 1).
+    this.sellerOnboarding.getSellerIdIfSeller().pipe(
       switchMap((sellerId) =>
         (newImage ? this.uploadProductImage(newImage) : of(payload.PRODUCT_IMAGE)).pipe(
           switchMap((imagePath) => {
             this.saveStage.set('saving');
-            return this.editProductCatalog.updateProduct({ ...payload, PRODUCT_IMAGE: imagePath, SELLER_ID: sellerId });
+            return this.editProductCatalog.updateProduct({
+              ...payload,
+              PRODUCT_IMAGE: imagePath,
+              ...(sellerId !== undefined ? { SELLER_ID: sellerId } : {}),
+            });
           }),
         ),
       ),

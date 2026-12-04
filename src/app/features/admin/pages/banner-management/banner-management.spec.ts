@@ -448,6 +448,7 @@ describe('BannerManagement', () => {
       expect(titles()).toEqual(['Winter Deals', 'Everything You Need']);
     });
 
+    // CHANGED: checks every field and the selected File, and that the listing then shows the stored new image.
     it('replaces the image: PUTs `image` with the new file, and can go back to the current one first', async () => {
       const showSuccess = vi.spyOn(toast, 'showSuccess');
       await open();
@@ -463,13 +464,74 @@ describe('BannerManagement', () => {
       expect(dialog()?.querySelector('.banner-upload img')?.getAttribute('src')).toBe('blob:sale.png');
       await submit();
       const request = http.expectOne('/api/banner/update');
-      expect(entries(request)[0]).toEqual(['BANNER_ID', '2']);
-      expect(entries(request).at(-1)).toEqual(['image', 'file:sale.png']);
+      expect(request.request.method).toBe('PUT');
+      expect(request.request.headers.has('Content-Type')).toBe(false);
+      expect(entries(request)).toEqual([
+        ['BANNER_ID', '2'],
+        ['BANNER_TITLE', 'Winter Deals'],
+        ['BANNER_SUBTITLE', ''],
+        ['BANNER_DESCRIPTION', ''],
+        ['BUTTON_TEXT', ''],
+        ['BUTTON_URL', ''],
+        ['DISPLAY_ORDER', '2'],
+        ['STATUS', '0'],
+        ['image', 'file:sale.png'],
+      ]);
+      // The picked file's bytes, as a File (not a name or a key).
+      const sent = (request.request.body as FormData).get('image');
+      expect(sent).toBeInstanceOf(File);
+      expect([(sent as File).name, (sent as File).type, (sent as File).size]).toEqual([image.name, image.type, image.size]);
+      expect(await readText(sent as File)).toBe('png-bytes');
       request.flush({ STATUS: 'SUCCESS' });
       await settle();
       expect(showSuccess).toHaveBeenCalledWith('Banner updated successfully.');
-      await flushPage([SUMMER, WINTER]);
+
+      // The backend stores the upload under a new key: the listing read again shows it, not the old image.
+      await flushPage([SUMMER, { ...WINTER, BANNER_IMAGE: 'home-banners/banner_new.png' }]);
       flushSignedUrls();
+      await settle();
+      expect(rows()[1].querySelector('img.banner-thumb')?.getAttribute('src')).toBe(
+        'https://signed.example/home-banners/banner_new.png',
+      );
+    });
+
+    // CHANGED (new): details and a new image in one save.
+    it('saves changed details together with a new image in one multipart PUT', async () => {
+      await open();
+      await click(actionButton('Everything You Need', 'Edit'));
+      await type('banner-title', 'Updated Banner');
+      await type('banner-subtitle', 'New Collection');
+      await type('banner-description', 'Updated description');
+      await type('banner-button-text', 'Explore Now');
+      await type('banner-button-url', '/products');
+      await pickImage(image);
+      await submit();
+
+      const request = http.expectOne('/api/banner/update');
+      expect(entries(request)).toEqual([
+        ['BANNER_ID', '1'],
+        ['BANNER_TITLE', 'Updated Banner'],
+        ['BANNER_SUBTITLE', 'New Collection'],
+        ['BANNER_DESCRIPTION', 'Updated description'],
+        ['BUTTON_TEXT', 'Explore Now'],
+        ['BUTTON_URL', '/products'],
+        ['DISPLAY_ORDER', '1'],
+        ['STATUS', '1'],
+        ['image', 'file:sale.png'],
+      ]);
+      request.flush({ STATUS: 'SUCCESS', MESSAGE: 'Banner updated successfully' });
+      await settle();
+      expect(dialog()).toBeNull();
+      await flushPage([
+        banner(1, { BANNER_TITLE: 'Updated Banner', BANNER_IMAGE: 'home-banners/banner_updated.png' }),
+        WINTER,
+      ]);
+      flushSignedUrls();
+      await settle();
+      expect(titles()).toEqual(['Updated Banner', 'Winter Deals']);
+      expect(rows()[0].querySelector('img.banner-thumb')?.getAttribute('src')).toBe(
+        'https://signed.example/home-banners/banner_updated.png',
+      );
     });
 
     // CHANGED (new)

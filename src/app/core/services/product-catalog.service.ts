@@ -66,7 +66,9 @@ export interface ProductInsertPayload {
   LENGTH: number | null;
   WIDTH: number | null;
   HEIGHT: number | null;
-  SELLER_ID: number;
+  /** Only for a Seller login (their own SELLER_ID); an Admin's request has no SELLER_ID property at all. */
+  // CHANGED: optional (Admin used to send a placeholder SELLER_ID of 1).
+  SELLER_ID?: number;
   CREATED_BY: number;
 }
 

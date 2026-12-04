@@ -152,6 +152,8 @@ export class AdminLayout {
     this.returnRequestLink,
     // CHANGED: Admin only (not in the Seller menu).
     { label: 'Seller Verification', path: '/admin/sellers', icon: 'sellers' },
+    // CHANGED (new): Admin only (not in the Seller menu). The customers' support requests.
+    { label: 'Help & Support', path: '/admin/support', icon: 'support' },
     // CHANGED: My Orders is removed: it is a customer screen (/orders, customer login only). Admins manage
     // orders in Order Management.
   ];

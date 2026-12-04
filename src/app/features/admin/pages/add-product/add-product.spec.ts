@@ -73,6 +73,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
   let router: { navigateByUrl: ReturnType<typeof vi.fn> };
   let s3Images: { uploadImage: ReturnType<typeof vi.fn>; uploadErrorMessage: ReturnType<typeof vi.fn> };
+  // CHANGED (new): undefined = an Admin login (no SELLER_ID); a number = a Seller login's own SELLER_ID.
+  let sellerOnboarding: { getSellerIdIfSeller: ReturnType<typeof vi.fn> };
   const createObjectURL = vi.fn((file: File) => `blob:${file.name}`);
   const revokeObjectURL = vi.fn();
 
@@ -96,11 +98,12 @@ describe('AddProduct Pricing & Inventory validation', () => {
       insertProduct: vi.fn(() => of('Product inserted successfully')),
     };
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
+    sellerOnboarding = { getSellerIdIfSeller: vi.fn(() => of(undefined)) };
     await TestBed.configureTestingModule({
       imports: [AddProduct],
       providers: [
         { provide: ProductCatalogService, useValue: productCatalog },
-        { provide: SellerOnboardingService, useValue: { getSellerIdForCurrentUser: (id: number) => of(id) } },
+        { provide: SellerOnboardingService, useValue: sellerOnboarding },
         { provide: ToastService, useValue: toast },
         { provide: Router, useValue: router },
         { provide: S3ImageService, useValue: s3Images },
@@ -270,7 +273,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect(component.valueFor('brand')).toBe('');
   });
 
-  it('builds product fields from the form and keeps only seller and creator IDs static', () => {
+  // CHANGED: an Admin login sends no SELLER_ID at all (it used to send SELLER_ID: 1).
+  it('builds product fields from the form and sends no SELLER_ID for an Admin login', () => {
     const submit = fixture.componentInstance as unknown as {
       values: { set(value: Record<string, string>): void };
       productImages: { set(files: File[]): void };
@@ -302,8 +306,9 @@ describe('AddProduct Pricing & Inventory validation', () => {
       PRODUCT_DESCRIPTION: 'Wireless audio', HSN_CODE: '851830', TAX_RATE: 18,
       SELLING_PRICE: 1800, PRICE: 2200, DISCOUNT: 400,
       STOCK_QUANTITY: 18, MINIMUM_ORDER_QUANTITY: 1, MAXIMUM_ORDER_QUANTITY: 4,
-      WEIGHT: 0.3, LENGTH: 18, WIDTH: 8, HEIGHT: 4, SELLER_ID: 1,
+      WEIGHT: 0.3, LENGTH: 18, WIDTH: 8, HEIGHT: 4,
     });
+    expect(productCatalog.insertProduct.mock.calls[0][0]).not.toHaveProperty('SELLER_ID');
     expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
     expect(toast.showError).not.toHaveBeenCalled();
     // CHANGED (new): the inline confirmation under the form appears too.
@@ -319,6 +324,35 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect((fixture.componentInstance as unknown as { productImages(): File[] }).productImages()).toEqual([]);
     expect((fixture.componentInstance as unknown as { productVideo(): File | null }).productVideo()).toBeNull();
     expect((fixture.componentInstance as unknown as { attemptedSave(): boolean }).attemptedSave()).toBe(false);
+  });
+
+  // CHANGED (new)
+  it("sends the Seller login's own SELLER_ID with the product", () => {
+    sellerOnboarding.getSellerIdIfSeller.mockReturnValue(of(42));
+    const submit = fixture.componentInstance as unknown as SubmitHarness;
+    fillValidForm(submit);
+    submit.saveProduct();
+
+    expect(sellerOnboarding.getSellerIdIfSeller).toHaveBeenCalledTimes(1);
+    expect(productCatalog.insertProduct).toHaveBeenCalledWith(expect.objectContaining({
+      PRODUCT_NAME: 'Bluetooth Headphones', PRODUCT_IMAGE: IMAGE_KEY, SELLER_ID: 42,
+    }));
+    expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
+  });
+
+  // CHANGED (new)
+  it('creates nothing when the Seller login has no seller account', () => {
+    sellerOnboarding.getSellerIdIfSeller.mockReturnValue(
+      throwError(() => new Error('The authenticated user does not have a valid seller account.')),
+    );
+    const submit = fixture.componentInstance as unknown as SubmitHarness;
+    fillValidForm(submit);
+    submit.saveProduct();
+
+    expect(s3Images.uploadImage).not.toHaveBeenCalled();
+    expect(productCatalog.insertProduct).not.toHaveBeenCalled();
+    expect(toast.showError).toHaveBeenCalledWith('The authenticated user does not have a valid seller account.');
+    expect(submit.isSubmitting()).toBe(false);
   });
 
   it('does not navigate, clear the form, or show success when product creation fails', () => {

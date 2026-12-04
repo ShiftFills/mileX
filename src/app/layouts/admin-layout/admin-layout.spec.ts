@@ -73,10 +73,13 @@ describe('AdminLayout toolbar', () => {
     // CHANGED: Colours (Colour Management) follows Brands, then Materials, Sizes and Business Types.
     // CHANGED: Banners (Banner Management) follows Business Types.
     // CHANGED: Tax Rates (Tax Rate Management) follows Sizes.
+    // CHANGED: Help & Support (the customers' support requests) follows Seller Verification.
     expect(topLevel).toEqual([
       'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Colours', 'Materials', 'Sizes',
       'Tax Rates', 'Business Types', 'Banners', 'Order Management', 'Return Request', 'Seller Verification',
+      'Help & Support',
     ]);
+    expect(root.querySelector('a[href="/admin/support"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/tax-rates"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/business-types"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/banners"]')).toBeTruthy();
@@ -112,6 +115,9 @@ describe('AdminLayout toolbar', () => {
     expect(sidebar).not.toContain('Tax Rates');
     // CHANGED (new): Banner Management is Admin only.
     expect(sidebar).not.toContain('Banners');
+    // CHANGED (new): the Admin Help & Support screen is Admin only.
+    expect(sidebar).not.toContain('Help & Support');
+    expect(root.querySelector('a[href="/admin/support"]')).toBeNull();
   });
 
   it('derives initials from user names that are not two plain words', () => {

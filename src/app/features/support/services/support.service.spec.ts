@@ -1,7 +1,9 @@
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { SupportRequestPayload, SupportRequestResult, SupportService, SupportTicket } from './support.service';
+import {
+  AdminSupportTicket, AdminSupportTicketPage, SupportRequestPayload, SupportRequestResult, SupportService, SupportTicket,
+} from './support.service';
 
 // CHANGED (new): Help & Support requests (api/support). Response shapes as the backend developer gave them.
 
@@ -155,6 +157,149 @@ describe('SupportService', () => {
       service.loadTickets(0).subscribe({ error: (failure: unknown) => (error = failure) });
       expect(error).toBeInstanceOf(RangeError);
       http.expectNone(SUPPORT_URL);
+    });
+  });
+
+  // CHANGED (new): the Admin Help & Support listing, a page at a time (it was loadAllTickets, one unpaged GET).
+  describe('loadTicketPage', () => {
+    const pageUrl = (offset: number): string =>
+      `${SUPPORT_URL}?SUPPORT_ID=-1&CATEGORY_ID=-1&ORDER_NUMBER=-1&TICKET_STATUS=-1&LIMIT=10&OFFSET=${offset}`;
+    const rows = (count: number, from = 1): Record<string, unknown>[] =>
+      Array.from({ length: count }, (_, index) => ticketRow({ SUPPORT_ID: from + index }));
+
+    function ticketPage(offset: number, body: unknown): { page?: AdminSupportTicketPage; error?: unknown } {
+      const outcome: { page?: AdminSupportTicketPage; error?: unknown } = {};
+      service.loadTicketPage(10, offset).subscribe({
+        next: (page) => (outcome.page = page),
+        error: (error: unknown) => (outcome.error = error),
+      });
+      const request = http.expectOne(pageUrl(offset));
+      expect(request.request.method).toBe('GET');
+      request.flush(body as Record<string, unknown>);
+      return outcome;
+    }
+
+    it("sends the backend's query and maps the page in the API's order (each ticket once), with who raised it", () => {
+      const outcome = ticketPage(0, {
+        STATUS: 'SUCCESS',
+        COUNT: 23,
+        DATA: [
+          ticketRow(),
+          ticketRow({ SUPPORT_ID: 2, USER_ID: 15, CUSTOMER_NAME: 'Asha K', CREATED_DATE: '2026-12-04T08:00:00.000Z' }),
+          ticketRow({ SUPPORT_ID: 3, USER_ID: null, FIRST_NAME: 'Ravi', LAST_NAME: 'Kumar', CREATED_DATE: '2026-12-02T08:00:00.000Z' }),
+          ticketRow(),
+        ],
+      });
+
+      expect(outcome.page?.total).toBe(23);
+      expect(outcome.page?.tickets.map(({ id, userId, customerName }) => ({ id, userId, customerName }))).toEqual([
+        { id: 1, userId: 92, customerName: '' },
+        { id: 2, userId: 15, customerName: 'Asha K' },
+        { id: 3, userId: null, customerName: 'Ravi Kumar' },
+      ]);
+      expect(outcome.page?.tickets[0]).toEqual({
+        id: 1, userId: 92, customerName: '', categoryName: 'Electronics', orderNumber: 'ORD0014',
+        subject: 'Order not delivered', description: 'My order has not been delivered yet.', attachment: '',
+        status: 'IN_PROGRESS', createdAt: '2026-12-03T08:01:50.000Z', updatedAt: '2026-12-03T08:02:55.000Z',
+      });
+      expect(ticketPage(0, { STATUS: 'SUCCESS', DATA: [ticketRow({ USER_NAME: 'asha_k' })] }).page?.tickets[0].customerName).toBe('asha_k');
+    });
+
+    it('reads the total from TOTAL_RECORDS, a COUNT above the page, or a short last page; else it is not known', () => {
+      expect(ticketPage(20, { STATUS: 'SUCCESS', TOTAL_RECORDS: 25, COUNT: 5, DATA: rows(5, 21) }).page?.total).toBe(25);
+      expect(ticketPage(10, { STATUS: 'SUCCESS', total_records: '31', DATA: rows(10, 11) }).page?.total).toBe(31);
+      // COUNT equal to a full page may be the page's own count: more pages may follow.
+      expect(ticketPage(10, { STATUS: 'SUCCESS', COUNT: 10, DATA: rows(10, 11) }).page?.total).toBeNull();
+      expect(ticketPage(10, { STATUS: 'SUCCESS', DATA: rows(10, 11) }).page?.total).toBeNull();
+      expect(ticketPage(10, { STATUS: 'SUCCESS', COUNT: 4, DATA: rows(4, 11) }).page?.total).toBe(14);
+      expect(ticketPage(0, { STATUS: 'SUCCESS', COUNT: 0, DATA: null }).page).toEqual({ tickets: [], total: 0 });
+    });
+
+    it('fails on a failure envelope or a body that is not a list, and sends nothing for a bad LIMIT or OFFSET', () => {
+      expect((ticketPage(0, { STATUS: 'FAILED' }).error as Error).message).toBe('Support tickets could not be loaded.');
+      expect((ticketPage(0, { STATUS: 'SUCCESS', DATA: {} }).error as Error).message).toBe(
+        'The support API returned an invalid response.',
+      );
+
+      const errors: unknown[] = [];
+      service.loadTicketPage(0, 0).subscribe({ error: (error: unknown) => errors.push(error) });
+      service.loadTicketPage(10, -10).subscribe({ error: (error: unknown) => errors.push(error) });
+      expect(errors.map((error) => error instanceof RangeError)).toEqual([true, true]);
+    });
+  });
+
+  // CHANGED (new): the Admin's View reads one ticket by its SUPPORT_ID.
+  describe('loadTicket', () => {
+    const ticketUrl = (id: number): string =>
+      `${SUPPORT_URL}?SUPPORT_ID=${id}&CATEGORY_ID=-1&ORDER_NUMBER=-1&TICKET_STATUS=-1&LIMIT=10&OFFSET=0`;
+
+    function ticket(id: number, body: unknown): { ticket?: AdminSupportTicket; error?: unknown } {
+      const outcome: { ticket?: AdminSupportTicket; error?: unknown } = {};
+      service.loadTicket(id).subscribe({
+        next: (value) => (outcome.ticket = value),
+        error: (error: unknown) => (outcome.error = error),
+      });
+      const request = http.expectOne(ticketUrl(id));
+      expect(request.request.method).toBe('GET');
+      request.flush(body as Record<string, unknown>);
+      return outcome;
+    }
+
+    it('sends its SUPPORT_ID and reads that ticket, even when the response holds others', () => {
+      const outcome = ticket(7, {
+        STATUS: 'SUCCESS',
+        DATA: [ticketRow({ SUPPORT_ID: 3 }), ticketRow({ SUPPORT_ID: 7, CUSTOMER_NAME: 'Asha K', ATTACHMENT: 'support/a.png' })],
+      });
+      expect(outcome.ticket).toEqual(expect.objectContaining({ id: 7, customerName: 'Asha K', attachment: 'support/a.png' }));
+    });
+
+    it('fails when the ticket is not in the response or the response reports a failure', () => {
+      expect((ticket(7, { STATUS: 'SUCCESS', COUNT: 0, DATA: [] }).error as Error).message).toBe('Support ticket #7 was not found.');
+      expect((ticket(7, { STATUS: 'ERROR', MESSAGE: 'Not allowed' }).error as Error).message).toBe('Not allowed');
+      expect((ticket(7, { STATUS: 'FAILED' }).error as Error).message).toBe('The support ticket could not be loaded.');
+
+      let error: unknown;
+      service.loadTicket(0).subscribe({ error: (failure: unknown) => (error = failure) });
+      expect(error).toBeInstanceOf(RangeError);
+    });
+  });
+
+  // CHANGED (new): the Admin changes a ticket's status.
+  describe('updateTicketStatus', () => {
+    const STATUS_URL = '/api/support/status';
+
+    function update(id: number, status: string): { message?: string; error?: unknown } {
+      const outcome: { message?: string; error?: unknown } = {};
+      service.updateTicketStatus(id, status).subscribe({
+        next: (message) => (outcome.message = message),
+        error: (error: unknown) => (outcome.error = error),
+      });
+      return outcome;
+    }
+
+    it('puts the SUPPORT_ID and TICKET_STATUS and emits the API message', () => {
+      const outcome = update(7, ' IN_PROGRESS ');
+      const request = http.expectOne(STATUS_URL);
+      expect(request.request.method).toBe('PUT');
+      expect(request.request.body).toEqual({ SUPPORT_ID: 7, TICKET_STATUS: 'IN_PROGRESS' });
+      request.flush({ STATUS: 'SUCCESS', MESSAGE: 'Ticket status updated successfully' });
+      expect(outcome.message).toBe('Ticket status updated successfully');
+    });
+
+    it('counts a 2xx answer without a message as updated, and fails on a failure envelope', () => {
+      const updated = update(7, 'RESOLVED');
+      http.expectOne(STATUS_URL).flush(null, { status: 204, statusText: 'No Content' });
+      expect(updated.message).toBe('The ticket status has been updated.');
+
+      const failed = update(7, 'RESOLVED');
+      http.expectOne(STATUS_URL).flush({ STATUS: 'FAILED', MESSAGE: 'Invalid ticket status' });
+      expect((failed.error as Error).message).toBe('Invalid ticket status');
+    });
+
+    it('sends nothing without a ticket or a status', () => {
+      expect(update(0, 'OPEN').error).toBeInstanceOf(RangeError);
+      expect((update(7, '  ').error as Error).message).toBe('Choose a status.');
+      http.expectNone(STATUS_URL);
     });
   });
 

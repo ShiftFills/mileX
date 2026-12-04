@@ -96,6 +96,8 @@ describe('EditProduct', () => {
     getErrorMessage: ReturnType<typeof vi.fn>;
   };
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
+  // CHANGED (new): undefined = an Admin login (no SELLER_ID); a number = a Seller login's own SELLER_ID.
+  let sellerOnboarding: { getSellerIdIfSeller: ReturnType<typeof vi.fn> };
   let s3Images: {
     imageUrl: ReturnType<typeof vi.fn>;
     uploadImage: ReturnType<typeof vi.fn>;
@@ -147,12 +149,13 @@ describe('EditProduct', () => {
       updateProduct: vi.fn(() => of('Product updated successfully')),
       getErrorMessage: vi.fn(() => 'Lookup failed'),
     };
+    sellerOnboarding = { getSellerIdIfSeller: vi.fn(() => of(undefined)) };
     await TestBed.configureTestingModule({
       imports: [EditProduct],
       providers: [
         provideRouter([]),
         { provide: ProductCatalogService, useValue: catalog },
-        { provide: SellerOnboardingService, useValue: { getSellerIdForCurrentUser: (id: number) => of(id) } },
+        { provide: SellerOnboardingService, useValue: sellerOnboarding },
         { provide: ToastService, useValue: toast },
         { provide: S3ImageService, useValue: s3Images },
       ],
@@ -239,7 +242,8 @@ describe('EditProduct', () => {
     expect(fixture.nativeElement.textContent).toContain('Product not found');
   });
 
-  it('sends the selected product ID and retained media with updated form fields', () => {
+  // CHANGED: an Admin login sends no SELLER_ID at all (it used to send SELLER_ID: 1).
+  it('sends the selected product ID and retained media with updated form fields, and no SELLER_ID for an Admin login', () => {
     component.updateValue('productName', inputEvent('Updated earbuds'));
     component.updateValue('sellingPrice', inputEvent('2300'));
     component.updateValue('stockQuantity', inputEvent('64'));
@@ -266,10 +270,37 @@ describe('EditProduct', () => {
       LENGTH: 5,
       WIDTH: 5,
       HEIGHT: 3,
-      SELLER_ID: 1,
     });
+    expect(catalog.updateProduct.mock.calls[0][0]).not.toHaveProperty('SELLER_ID');
     expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully');
     expect(TestBed.inject(Router).navigateByUrl).toHaveBeenCalledWith('/admin/products/all');
+  });
+
+  // CHANGED (new)
+  it("sends the Seller login's own SELLER_ID with the update", () => {
+    sellerOnboarding.getSellerIdIfSeller.mockReturnValue(of(42));
+    component.updateValue('stockQuantity', inputEvent('64'));
+    component.saveProduct();
+
+    expect(sellerOnboarding.getSellerIdIfSeller).toHaveBeenCalledTimes(1);
+    expect(catalog.updateProduct).toHaveBeenCalledWith(expect.objectContaining({
+      PRODUCT_ID: 1, PRODUCT_NAME: 'Wireless Earbuds', STOCK_QUANTITY: 64,
+      PRODUCT_IMAGE: 'uploads/products/earbuds.png', SELLER_ID: 42,
+    }));
+    expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully');
+  });
+
+  // CHANGED (new)
+  it('updates nothing when the Seller login has no seller account', () => {
+    sellerOnboarding.getSellerIdIfSeller.mockReturnValue(
+      throwError(() => new Error('The authenticated user does not have a valid seller account.')),
+    );
+    catalog.getErrorMessage.mockImplementation((error: unknown) => (error as Error).message);
+    component.saveProduct();
+
+    expect(catalog.updateProduct).not.toHaveBeenCalled();
+    expect(toast.showError).toHaveBeenCalledWith('The authenticated user does not have a valid seller account.');
+    expect(component.isSubmitting()).toBe(false);
   });
 
   it('prevents a second update while the first request is processing', () => {

@@ -1,0 +1,140 @@
+<!-- CHANGED (new): Admin Help & Support: the support requests customers raise from Help & Support (GET api/support). -->
+<!-- CHANGED: paged by the API (LIMIT / OFFSET; no in-browser search), View reads the ticket by its SUPPORT_ID, and its
+     status can be changed there (PUT api/support/status). -->
+<main class="admin-content admin-list-page">
+  <app-page-heading heading="Help &amp; Support" subtitle="View customer support requests and update their status." />
+
+  <section appCard class="admin-list-panel" aria-label="Support tickets">
+    <ng-template #idCell let-row><span class="support-ticket-id">#{{ row.id }}</span></ng-template>
+    <ng-template #subjectCell let-row>
+      <span class="support-ticket-subject">{{ row.subject }}</span>
+      @if (row.ticket.orderNumber) { <small class="support-ticket-detail">Order {{ row.ticket.orderNumber }}</small> }
+    </ng-template>
+    <ng-template #statusCell let-row><app-badge [tone]="row.tone" size="compact">{{ row.statusLabel }}</app-badge></ng-template>
+    <ng-template #actionCell let-row>
+      <app-button variant="outline" size="small" ariaHaspopup="dialog" [ariaLabel]="'View ticket #' + row.id"
+        (clicked)="openTicket(row, $event.currentTarget)">View</app-button>
+    </ng-template>
+
+    @if (loadStatus() === 'loading') {
+      <div class="d-flex justify-content-center align-items-center gap-2 py-4" role="status">
+        <app-loading-spinner /> Loading support tickets…
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="alert alert-danger d-flex justify-content-between align-items-center gap-3 mb-0" role="alert">
+        <span>{{ loadError() }}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" (click)="retryPage()">Try again</button>
+      </div>
+    } @else if (!rows().length) {
+      <div class="support-ticket-empty" role="status">
+        <h2>No support tickets yet</h2>
+        <p>Requests customers raise from Help &amp; Support will appear here.</p>
+      </div>
+    } @else {
+      <app-table class="admin-list-table support-ticket-table" ariaLabel="Support tickets" [columns]="tableColumns()"
+        [rows]="rows()" emptyMessage="No support tickets." />
+      <!-- The total when the API tells it; else Next stays on until a page comes back empty. -->
+      <app-pagination ariaLabel="Support ticket pages" itemLabel="tickets" [page]="page()" [pageSize]="pageSize"
+        [total]="total() ?? undefined" [hasNext]="total() === null ? hasNextPage() : undefined"
+        (pageChange)="setPage($event)" />
+    }
+  </section>
+</main>
+
+<!-- A ticket's details (read by its SUPPORT_ID) and its status update. -->
+@if (shownRow(); as row) {
+  <app-dialog (closed)="closeTicket()">
+    <section #ticketDialog class="support-ticket-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="support-ticket-title" aria-describedby="support-ticket-subtitle" tabindex="-1"
+      [attr.aria-busy]="detail().status === 'loading' || updating() ? 'true' : null"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeTicket()">
+      <header class="support-ticket-dialog__heading">
+        <div>
+          <h2 id="support-ticket-title">Ticket #{{ row.id }}</h2>
+          <p id="support-ticket-subtitle">{{ row.subject }}</p>
+        </div>
+        <button type="button" class="support-ticket-dialog__close" aria-label="Close" [disabled]="updating()"
+          (click)="closeTicket()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+
+      @let view = detail();
+      @if (view.status === 'loading') {
+        <p class="support-ticket-dialog__loading" role="status"><app-loading-spinner /> Loading ticket details…</p>
+      } @else if (view.status === 'error') {
+        <div class="support-ticket-dialog__alert support-ticket-dialog__alert--spaced" role="alert">
+          <span>{{ view.message }}</span>
+          <button type="button" class="btn btn-link btn-sm" (click)="retryDetail()">Try again</button>
+        </div>
+      } @else {
+        <!-- CHANGED (new): the current status and the status update. -->
+        <div class="support-ticket-status">
+          <p class="support-ticket-status__current">
+            <span>Current status</span>
+            <app-badge [tone]="row.tone" size="compact">{{ row.statusLabel }}</app-badge>
+          </p>
+          <div class="support-ticket-status__form">
+            <label for="support-ticket-status">Change status</label>
+            <app-select class="support-ticket-status__select" inputId="support-ticket-status" name="ticketStatus"
+              size="compact" [value]="statusChoice()" [disabled]="updating()"
+              [ariaDescribedBy]="updateError() ? 'support-ticket-status-error' : null"
+              (valueChange)="setStatusChoice($event)">
+              @for (option of statusOptions(); track option.value) {
+                <option [value]="option.value" [selected]="option.value === statusChoice()">{{ option.label }}</option>
+              }
+            </app-select>
+            <app-button variant="accent" size="small" [disabled]="!canUpdate()" [loading]="updating()"
+              (clicked)="updateStatus()">{{ updating() ? 'Updating…' : 'Update Status' }}</app-button>
+          </div>
+          @if (updateError()) {
+            <div class="support-ticket-dialog__alert" id="support-ticket-status-error" role="alert">
+              <span>{{ updateError() }}</span>
+            </div>
+          }
+        </div>
+
+        <dl class="support-ticket-info row g-0 row-cols-1 row-cols-sm-2">
+          @for (field of detailFields(); track field.label) {
+            <div class="col"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>
+          }
+        </dl>
+
+        <h3 class="support-ticket-dialog__section">Issue description</h3>
+        <p class="support-ticket-description">{{ row.ticket.description || 'No description was given.' }}</p>
+
+        <h3 class="support-ticket-dialog__section">Attachment</h3>
+        @let file = attachment();
+        @if (file.status === 'ready') {
+          <div class="support-ticket-attachment">
+            @if (file.isImage) {
+              <a class="support-ticket-attachment__preview" [href]="file.url" target="_blank" rel="noopener noreferrer">
+                <img [src]="file.url" [alt]="'Attachment of ticket #' + row.id" (error)="previewFailed()" />
+              </a>
+            }
+            <a class="support-ticket-attachment__open" [href]="file.url" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9.5 2.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6zM9.5 2.5V6H13" /></svg>
+              <span>Open attachment in a new tab</span>
+              <small>{{ file.name }}</small>
+            </a>
+          </div>
+        } @else if (file.status === 'loading') {
+          <p class="support-ticket-dialog__note" role="status"><app-loading-spinner /> Loading the attachment…</p>
+        } @else if (file.status === 'error') {
+          <div class="support-ticket-dialog__alert" role="alert">
+            <span>The attachment could not be loaded.</span>
+            <button type="button" class="btn btn-link btn-sm" (click)="retryAttachment()">Try again</button>
+          </div>
+        } @else if (file.status === 'unavailable') {
+          <p class="support-ticket-dialog__note">{{ file.name }} is not stored in the file storage, so it cannot be opened here.</p>
+        } @else {
+          <p class="support-ticket-dialog__note">No attachment.</p>
+        }
+      }
+
+      <footer class="support-ticket-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="updating()" (clicked)="closeTicket()">Close</app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

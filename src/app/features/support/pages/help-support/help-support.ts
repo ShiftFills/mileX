@@ -21,7 +21,7 @@ import { AuthService } from '@core/services/auth.service';
 import { ToastService } from '@core/services/toast.service';
 import { LoadingSpinner } from '@shared';
 import { Alert } from '@shared/components/alert/alert';
-import { Badge, BadgeTone } from '@shared/components/badge/badge';
+import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
 import { FileUpload } from '@shared/components/file-upload/file-upload';
@@ -45,6 +45,8 @@ import {
   SupportIcon,
 } from '../../data/help-support';
 import { SupportCategoryOption, SupportService, SupportTicket } from '../../services/support.service';
+// CHANGED: the ticket status label and colour are shared with the Admin Help & Support screen (same functions).
+import { ticketStatusLabel, ticketTone } from '../../utils/ticket-status';
 
 // CHANGED (new): the Help & Support screen (it was a "coming soon" placeholder). The FAQ, topics and contact details
 // are static (data/help-support.ts); the support request form sends to api/support (SupportService).
@@ -222,22 +224,7 @@ function attachmentProblem(file: File): string {
   return '';
 }
 
-/** TICKET_STATUS as words: "IN_PROGRESS" → "In Progress". */
-function ticketStatusLabel(status: string): string {
-  return status
-    ? status.toLowerCase().replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
-    : 'Submitted';
-}
-
-/** The badge colour of a TICKET_STATUS (any other status is neutral). */
-function ticketTone(status: string): BadgeTone {
-  const value = status.toUpperCase();
-  if (/RESOLV|CLOS|COMPLET|DONE/.test(value)) return 'success';
-  if (/REJECT|CANCEL|FAIL/.test(value)) return 'danger';
-  if (/PROGRESS|PENDING|HOLD|REVIEW|WAIT/.test(value)) return 'warning';
-  if (/OPEN|NEW|SUBMIT/.test(value)) return 'info';
-  return 'neutral';
-}
+// CHANGED: ticketStatusLabel and ticketTone moved to ../../utils/ticket-status (unchanged).
 
 /** The FAQ's topic filter from `?topic=`: a support area's id, else all topics. */
 function topicFrom(value: string | undefined): SupportTopicFilter {

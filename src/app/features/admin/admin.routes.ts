@@ -108,6 +108,13 @@ export const ADMIN_ROUTES: Routes = [
         title: 'Seller Verification',
         loadComponent: () => import('./pages/seller-verification/seller-verification').then((m) => m.SellerVerification),
       },
+      // CHANGED (new): Admin only (roleMatchGuard does not let Sellers open it). The support requests customers raise
+      // from Help & Support.
+      {
+        path: 'support',
+        title: 'Help & Support',
+        loadComponent: () => import('./pages/support-tickets/support-tickets').then((m) => m.SupportTickets),
+      },
       // CHANGED: My Orders is a customer screen (/orders), so Admins no longer have a route to it; an old link or
       // bookmark to /admin/my-orders opens Order Management instead. (The MyOrders component is kept.)
       { path: 'my-orders', pathMatch: 'full', redirectTo: 'orders' },

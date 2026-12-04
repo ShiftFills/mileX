@@ -219,7 +219,8 @@ describe('BannerService', () => {
       expect(message).toBe('Banner inserted successfully');
     });
 
-    it('PUTs banner/update without `image` when the image is kept, and with it when it is replaced', () => {
+    // CHANGED: also checks the replaced image's whole body and that it is the selected File (not a name or S3 key).
+    it('PUTs banner/update without `image` when the image is kept, and with the File when it is replaced', () => {
       const messages: string[] = [];
       const value: BannerFormValue = { ...FORM, buttonText: '', buttonUrl: '', displayOrder: 3, status: 0 };
       service.updateBanner(4, value).subscribe((message) => messages.push(message));
@@ -241,8 +242,22 @@ describe('BannerService', () => {
 
       service.updateBanner(4, FORM, image).subscribe((message) => messages.push(message));
       const replaced = http.expectOne('/api/banner/update');
-      expect(entries(replaced.request.body).at(-1)).toEqual(['image', 'file:summer-sale.png']);
-      expect(entries(replaced.request.body)[0]).toEqual(['BANNER_ID', '4']);
+      expect(replaced.request.method).toBe('PUT');
+      expect(replaced.request.headers.has('Content-Type')).toBe(false);
+      expect(entries(replaced.request.body)).toEqual([
+        ['BANNER_ID', '4'],
+        ['BANNER_TITLE', 'Everything You Need'],
+        ['BANNER_SUBTITLE', 'All in One Place'],
+        ['BANNER_DESCRIPTION', 'Fashion, Electronics, Home'],
+        ['BUTTON_TEXT', 'Shop Now'],
+        ['BUTTON_URL', '/products'],
+        ['DISPLAY_ORDER', '1'],
+        ['STATUS', '1'],
+        ['image', 'file:summer-sale.png'],
+      ]);
+      const sentImage = (replaced.request.body as FormData).get('image');
+      expect(sentImage).toBeInstanceOf(File);
+      expect([(sentImage as File).name, (sentImage as File).type, (sentImage as File).size]).toEqual([image.name, image.type, image.size]);
       replaced.flush({ STATUS: 'SUCCESS', MESSAGE: 'Banner updated' });
 
       expect(messages).toEqual(['Banner updated successfully.', 'Banner updated']);

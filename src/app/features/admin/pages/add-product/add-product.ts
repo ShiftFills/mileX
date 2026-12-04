@@ -19,7 +19,7 @@ export const REQUIRED_FIELDS = [
   'sellingPrice', 'mrp', 'stockQuantity', 'minimumOrderQuantity', 'maximumOrderQuantity',
 ] as const;
 const ADD_PRODUCT_REQUIRED_FIELDS = REQUIRED_FIELDS.filter((field) => field !== 'sku');
-const PRODUCT_SELLER_ID = 1;
+// CHANGED: PRODUCT_SELLER_ID (1, sent by an Admin) removed; only a Seller's request has a SELLER_ID.
 // CHANGED (new): product image rules (the types and size limit are unchanged).
 export const PRODUCT_IMAGE_TYPES = 'image/png,image/jpeg,image/webp';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -418,13 +418,18 @@ export class AddProduct implements OnInit {
     if (validationFields.some((field) => this.fieldError(field) !== null) || !image) return;
     const payload = this.createProductPayload();
     this.isSubmitting.set(true);
-    this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+    // CHANGED: a Seller sends their own SELLER_ID; an Admin's request has no SELLER_ID (it used to send 1).
+    this.sellerOnboarding.getSellerIdIfSeller().pipe(
       // CHANGED: the image is uploaded to S3 first; the product is created only with the returned key.
       switchMap((sellerId) =>
         this.uploadProductImage(image).pipe(
           switchMap((imageKey) => {
             this.saveStage.set('saving');
-            return this.productCatalog.insertProduct({ ...payload, PRODUCT_IMAGE: imageKey, SELLER_ID: sellerId });
+            return this.productCatalog.insertProduct({
+              ...payload,
+              PRODUCT_IMAGE: imageKey,
+              ...(sellerId !== undefined ? { SELLER_ID: sellerId } : {}),
+            });
           }),
         ),
       ),
@@ -446,9 +451,10 @@ export class AddProduct implements OnInit {
     ).subscribe();
   }
 
+  // CHANGED: no SELLER_ID here; saveProduct adds it for a Seller login only.
   protected createProductPayload(
     media: { imagePath?: string; videoPath?: string | null } = {},
-  ): Omit<ProductInsertPayload, 'CREATED_BY'> {
+  ): Omit<ProductInsertPayload, 'CREATED_BY' | 'SELLER_ID'> {
     const values = this.values();
     const taxRateLabel = this.taxRateLookup().options.find((option) => option.id === values['taxRate'])?.label ?? '';
     const numeric = (name: string): number => Number(values[name]);
@@ -481,7 +487,6 @@ export class AddProduct implements OnInit {
       LENGTH: optionalNumeric('length'),
       WIDTH: optionalNumeric('width'),
       HEIGHT: optionalNumeric('height'),
-      SELLER_ID: PRODUCT_SELLER_ID,
     };
   }
 
