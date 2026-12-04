@@ -4,9 +4,12 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, injec
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { CHECKOUT_CART_ID_PARAM } from '@core/constants/checkout';
+import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
+import { StorageService } from '@core/services/storage.service';
 import { ToastService } from '@core/services/toast.service';
 import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
@@ -18,7 +21,7 @@ import { Dialog } from '@shared/components/dialog/dialog';
 import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { ProductCard } from '@shared/components/product-card/product-card';
-import { Product } from '@shared/models';
+import { CartInsertPayload, CartItem, Product } from '@shared/models';
 import { EMPTY, catchError, distinctUntilChanged, finalize, map, of, switchMap, tap } from 'rxjs';
 import { ProductGallery } from '../../components/product-gallery/product-gallery';
 import { ProductInfoNames, ProductInfoTabs } from '../../components/product-info-tabs/product-info-tabs';
@@ -56,6 +59,57 @@ interface CartAmounts {
   total: number;
 }
 
+/** The shopping_cart/insert body for one product (the service adds CUSTOMER_ID and CREATED_BY). */
+// CHANGED (new)
+type CartRequest = Omit<CartInsertPayload, 'CUSTOMER_ID' | 'CREATED_BY'>;
+
+// ---- CHANGED (new): Buy Now ----
+
+/** Shown when Buy Now added the item but its cart row could not be read back, so checkout cannot open. */
+const BUY_NOW_CHECKOUT_ERROR = 'The item is in your cart, but checkout could not be opened. Please continue from your cart.';
+/** Shown when a Buy Now resumed after Login asks for an option this product no longer offers. */
+const BUY_NOW_OPTION_GONE = 'The option you chose is no longer available. Please choose again.';
+/** How long a guest's Buy Now waits for them to sign in. */
+const BUY_NOW_RESUME_MS = 15 * 60 * 1000;
+
+/** A guest's Buy Now, kept while they sign in (STORAGE_KEYS.buyNow), so this page can carry on to checkout. */
+interface PendingBuyNow {
+  productId: string;
+  /** The selected variant's ID; null when none was selected (a guest's options do not load). */
+  variantId: string | null;
+  size: string | null;
+  quantity: number;
+  /** Date.now() when it was saved. */
+  savedAt: number;
+}
+
+function pendingBuyNow(value: unknown): PendingBuyNow | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { productId, variantId, size, quantity, savedAt } = value as Record<string, unknown>;
+  const optionalText = (entry: unknown): entry is string | null => entry === null || typeof entry === 'string';
+  return typeof productId === 'string' && optionalText(variantId) && optionalText(size) &&
+    Number.isSafeInteger(quantity) && (quantity as number) > 0 && typeof savedAt === 'number'
+    ? { productId, variantId, size, quantity: quantity as number, savedAt }
+    : null;
+}
+
+/**
+ * The cart row a Buy Now insert made: shopping_cart/insert returns no CART_ID, so it is looked up in shopping_cart/get
+ * as a row of this product and variant (not saved for later) that was not in the cart before, the newest when there
+ * are several (the same rule AddressService.add uses for a new address). When the backend added to a row that was
+ * already there, it is the newest such row.
+ */
+function buyNowRow(items: readonly CartItem[], request: CartRequest, knownCartIds: ReadonlySet<string>): CartItem | undefined {
+  const rows = items.filter(({ product, apiDetails }) =>
+    apiDetails !== undefined && !apiDetails.saveForLater && product.id === String(request.PRODUCT_ID) &&
+    (apiDetails.variant?.id === undefined || apiDetails.variant.id === String(request.PRODUCT_VARIANT_ID)));
+  const added = rows.filter((row) => !knownCartIds.has(row.apiDetails!.cartId));
+  return (added.length ? added : rows).reduce<CartItem | undefined>(
+    (newest, row) => (!newest || Number(row.apiDetails!.cartId) > Number(newest.apiDetails!.cartId) ? row : newest),
+    undefined,
+  );
+}
+
 @Component({
   selector: 'app-product-detail',
   imports: [Alert, Badge, Button, Card, CurrencyPipe, Dialog, Input, LoadingSpinner, ProductCard, ProductGallery, ProductInfoTabs, ProductVariantDetails, ProductVariantSelector, RouterLink],
@@ -72,6 +126,9 @@ export class ProductDetail {
   protected readonly addedToCart = signal(false);
   /** True while the shopping_cart/insert request is in flight; blocks duplicate clicks. */
   protected readonly adding = signal(false);
+  /** True while Buy Now adds the item and reads its cart row back (its button shows the loader). */
+  // CHANGED (new)
+  protected readonly buyingNow = signal(false);
   protected readonly selectedColor = signal<string | null>(null);
   protected readonly selectedSize = signal<string | null>(null);
   protected readonly pincode = signal('');
@@ -91,6 +148,8 @@ export class ProductDetail {
   private readonly shoppingCart = inject(ShoppingCartService);
   private readonly auth = inject(AuthService);
   private readonly toast = inject(ToastService);
+  // CHANGED (new): keeps a guest's Buy Now while they sign in.
+  private readonly storage = inject(StorageService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly productService = inject(ProductService);
@@ -234,6 +293,12 @@ export class ProductDetail {
       const related = this.related();
       untracked(() => this.productImages.show(related));
     });
+    // CHANGED (new): a Buy Now started before signing in carries on once this product and its options are loaded.
+    effect(() => {
+      const item = this.product();
+      if (!item || this.variantStatus() !== 'success' || !this.auth.isAuthenticated()) return;
+      untracked(() => this.resumeBuyNow(item));
+    });
 
     // CHANGED (new): loads the viewed product by its PRODUCT_ID (again for another product, or on Try again).
     toObservable(computed(() => ({ id: this.id(), retry: this.productRetry() })))
@@ -369,13 +434,74 @@ export class ProductDetail {
     this.submitToCart(item, this.quantity(), () => this.addedToCart.set(true), this.selectedVariant());
   }
 
+  /**
+   * Buy Now orders just this item, with the selected option and quantity. place_order orders cart rows, so the item is
+   * added to the cart (shopping_cart/insert, the same body as Add to Cart), its new row is read back
+   * (shopping_cart/get), and checkout opens for that row only: Delivery Address, then Payment (`?cartId=`), which
+   * orders it with its CART_ID and leaves the rest of the cart as it is. A guest signs in first and comes back here,
+   * where it carries on (resumeBuyNow).
+   */
+  // CHANGED: opened the old demo checkout page (/checkout), which places no real order, after an Add to Cart.
   protected buyNow(): void {
     const item = this.product();
     if (!item || this.cartBlocked() || !this.hasValidSelection(item)) return;
-    // Go to checkout only after the cart API has accepted the item.
-    this.submitToCart(item, this.quantity(), () => {
-      void this.router.navigateByUrl(this.routes.checkout);
-    }, this.selectedVariant());
+    const variant = this.selectedVariant();
+    const quantity = this.quantity();
+    if (!this.auth.isAuthenticated()) {
+      this.signInToBuyNow(item, variant, quantity);
+      return;
+    }
+    const request = this.cartRequest(item, quantity, variant);
+    const customerId = this.auth.customerId();
+    if (!request || customerId === undefined) return;
+
+    const knownCartIds = new Set(this.cart.items().flatMap(({ apiDetails }) => (apiDetails ? [apiDetails.cartId] : [])));
+    let added = false;
+    this.adding.set(true);
+    this.buyingNow.set(true);
+    this.shoppingCart
+      .addItem(request.payload)
+      .pipe(
+        tap(() => (added = true)),
+        switchMap(() => this.shoppingCart.getCart(customerId)),
+        finalize(() => {
+          this.adding.set(false);
+          this.buyingNow.set(false);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (items) => {
+          // The header count and the checkout pages see the new row.
+          this.cart.mergeFetchedItems(items);
+          const row = buyNowRow(items, request.payload, knownCartIds);
+          if (!row?.apiDetails) {
+            this.toast.showError(BUY_NOW_CHECKOUT_ERROR);
+            return;
+          }
+          if (row.quantity !== quantity) {
+            // The backend added to a row of this option that was already in the cart: that row is what is ordered.
+            this.toast.showError(`${request.itemName} was already in your cart, so this order is for a quantity of ${row.quantity}.`);
+          }
+          void this.router.navigate([this.routes.deliveryAddress], {
+            queryParams: { [CHECKOUT_CART_ID_PARAM]: row.apiDetails.cartId },
+          });
+        },
+        error: (error: unknown) => {
+          // Added, but the cart could not be read back: the row's CART_ID is unknown, so checkout cannot open.
+          if (added) {
+            this.toast.showError(BUY_NOW_CHECKOUT_ERROR);
+            return;
+          }
+          // The same messages as Add to Cart; an ended session signs in and carries on afterwards.
+          if (isAuthError(error)) {
+            if (this.auth.isAuthenticated()) this.toast.showError(CART_ERROR);
+            else this.signInToBuyNow(item, variant, quantity);
+            return;
+          }
+          this.toast.showError(this.errorMessage(error));
+        },
+      });
   }
 
   protected addRelatedToCart(id: string): void {
@@ -465,37 +591,13 @@ export class ProductDetail {
       this.signInAndReturn();
       return;
     }
-    if (this.auth.customerId() === undefined) {
-      this.toast.showError('Only customer accounts can add items to the cart.');
-      return;
-    }
-    // CHANGED: the selected variant's seller, ID and price; the product's when no variant is selected.
-    const sellerId = variant?.sellerId ?? item.sellerId;
-    const variantId = variant ? Number(variant.id) : item.variantId;
-    const unitPrice = variant ? variant.price : item.price;
-    if (sellerId === undefined) {
-      this.toast.showError('This product cannot be added to the cart right now. Seller details are missing.');
-      return;
-    }
-    if (variantId === undefined || !Number.isSafeInteger(variantId)) {
-      this.toast.showError('This product cannot be added to the cart right now. Variant details are missing.');
-      return;
-    }
-
-    const amounts = this.cartAmounts(unitPrice, quantity);
-    const itemName = variant ? `${item.name} (${variant.name})` : item.name;
+    // CHANGED: the checks and the body moved to cartRequest (shared with Buy Now); unchanged.
+    const request = this.cartRequest(item, quantity, variant);
+    if (!request) return;
+    const { payload, itemName } = request;
     this.adding.set(true);
     this.shoppingCart
-      .addItem({
-        PRODUCT_ID: Number(item.id),
-        SELLER_ID: sellerId,
-        PRODUCT_VARIANT_ID: variantId,
-        QUANTITY: quantity,
-        UNIT_PRICE: unitPrice,
-        DISCOUNT: amounts.discount,
-        TAX: amounts.tax,
-        TOTAL_AMOUNT: amounts.total,
-      })
+      .addItem(payload)
       .pipe(
         finalize(() => this.adding.set(false)),
         takeUntilDestroyed(this.destroyRef),
@@ -519,10 +621,90 @@ export class ProductDetail {
       });
   }
 
+  /**
+   * The shopping_cart/insert body for `item`: the selected `variant`'s seller, ID and price, else the product's. Null,
+   * after telling the customer why, when it cannot be sent (not a customer account, seller or variant details missing).
+   */
+  // CHANGED (new): moved out of submitToCart (same checks, messages and body) so Buy Now sends the same body.
+  private cartRequest(
+    item: Product,
+    quantity: number,
+    variant: ProductVariant | null,
+  ): { payload: CartRequest; itemName: string } | null {
+    if (this.auth.customerId() === undefined) {
+      this.toast.showError('Only customer accounts can add items to the cart.');
+      return null;
+    }
+    // CHANGED: the selected variant's seller, ID and price; the product's when no variant is selected.
+    const sellerId = variant?.sellerId ?? item.sellerId;
+    const variantId = variant ? Number(variant.id) : item.variantId;
+    const unitPrice = variant ? variant.price : item.price;
+    if (sellerId === undefined) {
+      this.toast.showError('This product cannot be added to the cart right now. Seller details are missing.');
+      return null;
+    }
+    if (variantId === undefined || !Number.isSafeInteger(variantId)) {
+      this.toast.showError('This product cannot be added to the cart right now. Variant details are missing.');
+      return null;
+    }
+
+    const amounts = this.cartAmounts(unitPrice, quantity);
+    return {
+      payload: {
+        PRODUCT_ID: Number(item.id),
+        SELLER_ID: sellerId,
+        PRODUCT_VARIANT_ID: variantId,
+        QUANTITY: quantity,
+        UNIT_PRICE: unitPrice,
+        DISCOUNT: amounts.discount,
+        TAX: amounts.tax,
+        TOTAL_AMOUNT: amounts.total,
+      },
+      itemName: variant ? `${item.name} (${variant.name})` : item.name,
+    };
+  }
+
   /** Login, then back to this product page (Login reads returnUrl). */
   // CHANGED (new): shared by the guest check and an ended session.
   private signInAndReturn(): void {
     void this.router.navigate([this.routes.login], { queryParams: { returnUrl: this.router.url } });
+  }
+
+  /** Keeps this Buy Now (product, option, size and quantity), then Login; back here, resumeBuyNow carries on. */
+  // CHANGED (new)
+  private signInToBuyNow(item: Product, variant: ProductVariant | null, quantity: number): void {
+    const pending: PendingBuyNow = {
+      productId: item.id,
+      variantId: variant?.id ?? null,
+      size: this.selectedSize(),
+      quantity,
+      savedAt: Date.now(),
+    };
+    this.storage.set(STORAGE_KEYS.buyNow, pending);
+    this.signInAndReturn();
+  }
+
+  /**
+   * Carries on with the Buy Now a guest started on this product before signing in (signInToBuyNow): the same option
+   * (when one was chosen), size and quantity (at most what can be ordered now) are selected and Buy Now runs once.
+   * It is dropped when it is older than BUY_NOW_RESUME_MS, or when its option is no longer offered (with a message).
+   */
+  // CHANGED (new)
+  private resumeBuyNow(item: Product): void {
+    const pending = pendingBuyNow(this.storage.get<unknown>(STORAGE_KEYS.buyNow));
+    if (!pending || pending.productId !== item.id) return;
+    this.storage.remove(STORAGE_KEYS.buyNow);
+    if (Date.now() - pending.savedAt > BUY_NOW_RESUME_MS) return;
+    if (pending.variantId !== null) {
+      if (!this.variants().some((variant) => variant.id === pending.variantId)) {
+        this.toast.showError(BUY_NOW_OPTION_GONE);
+        return;
+      }
+      this.selectVariant(pending.variantId);
+    }
+    if (pending.size) this.selectSize(pending.size);
+    this.quantity.set(Math.min(pending.quantity, this.maxQuantity()));
+    this.buyNow();
   }
 
   /**

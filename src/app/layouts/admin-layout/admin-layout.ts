@@ -26,7 +26,7 @@ interface HeaderSearchTarget {
 
 /**
  * The modules each role can open, in dropdown order. A Seller only has the screens roleMatchGuard lets them open
- * (products, variants, orders, returns, sellers). CUSTOMERS, REFUNDS and SHIPMENTS have no screen in this area, so
+ * (products, variants, orders, returns). CUSTOMERS, REFUNDS and SHIPMENTS have no screen in this area, so
  * they are not listed. Any other session (e.g. a customer on Checkout, which uses this layout) searches products in the store.
  */
 const ADMIN_TARGETS: readonly HeaderSearchTarget[] = [
@@ -38,8 +38,8 @@ const ADMIN_TARGETS: readonly HeaderSearchTarget[] = [
   { module: 'BRANDS', label: 'Brands', path: '/admin/brands' },
   { module: 'SELLERS', label: 'Sellers', path: '/admin/sellers' },
 ];
-// CHANGED: SELLERS too (Sellers may open Seller Verification).
-const SELLER_MODULES: readonly SearchModule[] = ['PRODUCTS', 'VARIANTS', 'ORDERS', 'RETURNS', 'SELLERS'];
+// CHANGED: no SELLERS: Seller Verification is Admin only.
+const SELLER_MODULES: readonly SearchModule[] = ['PRODUCTS', 'VARIANTS', 'ORDERS', 'RETURNS'];
 const STORE_TARGETS: readonly HeaderSearchTarget[] = [
   { module: 'PRODUCTS', label: 'Products', path: APP_ROUTES.products },
 ];
@@ -126,13 +126,6 @@ export class AdminLayout {
     icon: 'returns',
   };
 
-  // CHANGED (new): shared by the Admin and Seller menus.
-  private readonly sellerVerificationLink: SidebarLink = {
-    label: 'Seller Verification',
-    path: '/admin/sellers',
-    icon: 'sellers',
-  };
-
   private readonly adminLinks: SidebarLink[] = [
     { label: 'Dashboard', path: '/admin/dashboard', icon: 'dashboard' },
     this.productLinks,
@@ -157,19 +150,19 @@ export class AdminLayout {
     // { label: 'Shopping Cart', path: '/cart', icon: 'cart' },/
     this.orderManagementLink,
     this.returnRequestLink,
-    this.sellerVerificationLink,
+    // CHANGED: Admin only (not in the Seller menu).
+    { label: 'Seller Verification', path: '/admin/sellers', icon: 'sellers' },
     // CHANGED: My Orders is removed: it is a customer screen (/orders, customer login only). Admins manage
     // orders in Order Management.
   ];
 
-  // CHANGED: Sellers may use product management, order management, return requests and seller verification in
-  // this area (see roleMatchGuard), so only those menus are shown to them, in the same order as the Admin menu;
-  // every other entry would just bounce them back out. Admins keep the full menu. Admin menu items are unchanged.
+  // CHANGED: Sellers may use product management, order management and return requests in this area (see
+  // roleMatchGuard), so only those menus are shown to them, in the same order as the Admin menu; every other entry
+  // (Seller Verification included) would just bounce them back out. Admins keep the full menu.
   private readonly sellerLinks: SidebarLink[] = [
     this.productLinks,
     this.orderManagementLink,
     this.returnRequestLink,
-    this.sellerVerificationLink,
   ];
 
   protected readonly links: SidebarLink[] =
@@ -189,7 +182,8 @@ export class AdminLayout {
   protected readonly searchPlaceholder = computed(() => {
     const role = this.auth.userType()?.trim().toUpperCase();
     if (role === 'ADMIN') return 'Search products, orders, returns, sellers...';
-    if (role === 'SELLER') return 'Search products, variants, orders, returns, sellers...';
+    // CHANGED: no "sellers" (Seller Verification is Admin only).
+    if (role === 'SELLER') return 'Search products, variants, orders, returns...';
     return 'Search products...';
   });
   protected readonly searchTerm = signal('');

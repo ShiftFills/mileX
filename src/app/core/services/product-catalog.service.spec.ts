@@ -386,6 +386,38 @@ describe('ProductCatalogService', () => {
     expect(catalog.getErrorMessage(failure)).toBe('Brand is not valid for this category.');
   });
 
+  // CHANGED (new): the Add Product success toast reads as a sentence, never a bare status.
+  it('words the product added message for the user, and fails a 200 reply that reports a failure', () => {
+    const payload = {
+      PRODUCT_NAME: 'Wireless Earbuds', CATEGORY_ID: 3, SUB_CATEGORY_ID: 2, BRAND_ID: 4,
+      PRODUCT_IMAGE: 'products/earbuds.png', PRODUCT_VIDEO: null, PRODUCT_DESCRIPTION: 'Audio', HSN_CODE: '851762',
+      TAX_RATE: 18, SELLING_PRICE: 2222, PRICE: 3333, DISCOUNT: 0, STOCK_QUANTITY: 33,
+      MINIMUM_ORDER_QUANTITY: 1, MAXIMUM_ORDER_QUANTITY: 3, WEIGHT: null, LENGTH: null, WIDTH: null, HEIGHT: null,
+      SELLER_ID: 2,
+    } satisfies Omit<ProductInsertPayload, 'CREATED_BY'>;
+    const reply = (body: string): { message?: string; error?: unknown } => {
+      const outcome: { message?: string; error?: unknown } = {};
+      catalog.insertProduct(payload).subscribe({
+        next: (message) => (outcome.message = message),
+        error: (error: unknown) => (outcome.error = error),
+      });
+      http.expectOne((req) => req.url.endsWith('/products/insert')).flush(body);
+      return outcome;
+    };
+
+    for (const body of [
+      'SUCCESS', 'ok', '201', '{"status":"SUCCESS"}', '{"STATUS":"SUCCESS","MESSAGE":"SUCCESS"}', '{"success":true,"message":"OK"}',
+    ]) {
+      expect(reply(body), body).toEqual({ message: 'Product added successfully.' });
+    }
+    expect(reply('{"STATUS":"SUCCESS","MESSAGE":"Product inserted successfully"}'))
+      .toEqual({ message: 'Product inserted successfully' });
+
+    const failed = reply('{"STATUS":"FAILED","MESSAGE":"HSN code is required."}');
+    expect(failed.message).toBeUndefined();
+    expect(catalog.getErrorMessage(failed.error)).toBe('HSN code is required.');
+  });
+
   it('updates the selected product and invalidates cached listing pages', () => {
     const payload: Omit<ProductUpdatePayload, 'CREATED_BY'> = {
       PRODUCT_ID: 83,

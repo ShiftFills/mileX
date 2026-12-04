@@ -5,13 +5,12 @@ import { AuthService } from '../services/auth.service';
 
 /**
  * Admin-area pages a Seller may open: product management (list, add, edit, variants), the
- * Order Management screen, the Return Request listing and Seller Verification. Checked against the
+ * Order Management screen and the Return Request listing. Checked against the
  * path without its leading `admin/`.
  */
-// CHANGED: Sellers may open the product pages (list, add, edit, variants), Order Management,
-// Return Request and Seller Verification (`sellers`, with the Admin's actions) under /admin.
-// Everything else stays Admin-only.
-const SELLER_ADMIN_PATH = /^(products(\/(all|new|variants|[^/]+\/edit))?|orders|returns|sellers)$/;
+// CHANGED: Sellers may open the product pages (list, add, edit, variants), Order Management and
+// Return Request under /admin. Everything else stays Admin-only, Seller Verification (`sellers`) included.
+const SELLER_ADMIN_PATH = /^(products(\/(all|new|variants|[^/]+\/edit))?|orders|returns)$/;
 
 function defaultRouteFor(userType: string | undefined): string {
   switch (userType?.trim().toUpperCase()) {

@@ -64,6 +64,8 @@ describe('AdminLayout toolbar', () => {
     );
     expect(root.querySelector('.admin-icon-button[aria-label="Notifications"]')).toBeTruthy();
     expect(root.querySelector('.admin-sidebar')?.textContent).toContain('Seller Verification');
+    // CHANGED: Seller Verification stays in the Admin menu.
+    expect(root.querySelector('a[href="/admin/sellers"]')).toBeTruthy();
     // CHANGED (new): the Admin menu, without My Orders (a customer screen); Order Management stays.
     const topLevel = Array.from(root.querySelectorAll('.admin-sidebar nav > ul > li > a span'), (label) => label.textContent?.trim());
     // CHANGED: Brands (Brand Management) follows Categories.
@@ -94,9 +96,11 @@ describe('AdminLayout toolbar', () => {
     expect(root.textContent).not.toContain('Sujan Saha');
     const sidebar = root.querySelector('.admin-sidebar')?.textContent ?? '';
     expect(sidebar).toContain('Order Management');
-    // CHANGED: Seller Verification is in the Seller menu too.
+    // CHANGED: Seller Verification is Admin only (not in the Seller menu).
     const topLevel = Array.from(root.querySelectorAll('.admin-sidebar nav > ul > li > a span'), (label) => label.textContent?.trim());
-    expect(topLevel).toEqual(['Products', 'Order Management', 'Return Request', 'Seller Verification']);
+    expect(topLevel).toEqual(['Products', 'Order Management', 'Return Request']);
+    expect(sidebar).not.toContain('Seller Verification');
+    expect(root.querySelector('a[href="/admin/sellers"]')).toBeNull();
     // CHANGED (new): Brand Management is Admin only.
     expect(sidebar).not.toContain('Brands');
     // CHANGED (new): Colour, Material, Size and Business Type Management are Admin only.
@@ -260,9 +264,10 @@ describe('AdminLayout global search', () => {
     await render('SELLER');
     await type('le');
 
-    // CHANGED: Sellers too (Sellers may open Seller Verification).
-    expect(groups()).toEqual(['Products', 'Product variants', 'Orders', 'Return requests', 'Sellers']);
-    expect(field().getAttribute('placeholder')).toBe('Search products, variants, orders, returns, sellers...');
+    // CHANGED: no Sellers (Seller Verification is Admin only).
+    expect(groups()).toEqual(['Products', 'Product variants', 'Orders', 'Return requests']);
+    expect(root.querySelector('.search-box__panel')?.textContent).not.toContain('GreenMart Supplies');
+    expect(field().getAttribute('placeholder')).toBe('Search products, variants, orders, returns...');
   });
 
   it('opens a chosen record\'s screen with its title as the search (?q=)', async () => {

@@ -53,6 +53,8 @@ const USER_DATA_KEYS = [
   STORAGE_KEYS.wishlist,
   STORAGE_KEYS.addresses,
   STORAGE_KEYS.selectedAddress,
+  // CHANGED (new): a Buy Now waiting for sign-in is never carried on by the next account.
+  STORAGE_KEYS.buyNow,
 ] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -85,10 +85,11 @@
       </div>
 
       <!-- CHANGED: also disabled while the variants load. -->
+      <!-- CHANGED: Buy Now shows its own loader while it adds the item and opens checkout (Add to Cart's is its own). -->
       <div class="product-detail__actions">
-        <app-button variant="accent" [disabled]="cartBlocked()" [loading]="adding()"
+        <app-button variant="accent" [disabled]="cartBlocked()" [loading]="adding() && !buyingNow()"
           (clicked)="addToCart()">Add to Cart</app-button>
-        <app-button [disabled]="cartBlocked()" (clicked)="buyNow()">Buy Now</app-button>
+        <app-button [disabled]="cartBlocked()" [loading]="buyingNow()" (clicked)="buyNow()">Buy Now</app-button>
       </div>
       @if (addedToCart()) {
       <app-alert class="product-detail__success" tone="success">Added to cart. <a [routerLink]="routes.cart">View

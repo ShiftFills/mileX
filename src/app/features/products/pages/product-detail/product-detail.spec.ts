@@ -3,8 +3,10 @@ import { provideHttpClientTesting, HttpTestingController } from '@angular/common
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
+import { CartService } from '@core/services/cart.service';
 import { ToastService } from '@core/services/toast.service';
 import { WishlistService } from '@core/services/wishlist.service';
+import { CartItem } from '@shared/models';
 import { ProductDetail } from './product-detail';
 
 interface ProductDetailHarness {
@@ -789,6 +791,233 @@ describe('ProductDetail', () => {
           'Seller', 'Arun Kumar',
         ],
       ]);
+    });
+  });
+
+  // CHANGED (new): Buy Now adds the item, reads its cart row back and opens checkout for that row only
+  // (/checkout/address?cartId=…, then Payment). A guest signs in first and the page carries on afterwards.
+  describe('Buy Now', () => {
+    /** One shopping_cart/get row of product 5 for customer 4. */
+    const cartRow = (cartId: number, variantId: number, quantity: number, extra: Record<string, unknown> = {}) => ({
+      CART_ID: cartId, PRODUCT_ID: 5, SELLER_ID: 44, CUSTOMER_ID: 4, PRODUCT_VARIANT_ID: variantId,
+      CART_QUANTITY: quantity, PRODUCT_NAME: 'Wireless Mouse', UNIT_PRICE: '899.00', SAVE_FOR_LATER: 0, ...extra,
+    });
+    let navigate: ReturnType<typeof vi.spyOn>;
+    let toast: ToastService;
+
+    beforeEach(() => {
+      navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      toast = TestBed.inject(ToastService);
+    });
+
+    function signIn(): void {
+      TestBed.inject(AuthService).setSession(
+        { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+      );
+    }
+
+    /** Answers the products/get?PRODUCT_ID=<id> status checks the cart makes for the rows it reads. */
+    function flushProductChecks(): void {
+      for (const request of http.match((req) => req.url === '/api/products/get' && !req.params.has('STATUS') && req.params.has('PRODUCT_ID'))) {
+        request.flush({ status: 'SUCCESS', data: PRODUCT_ROWS.filter((row) => String(row['PRODUCT_ID']) === request.request.params.get('PRODUCT_ID')) });
+      }
+    }
+
+    /** Presses Buy Now, answers shopping_cart/insert, and returns its body. */
+    function buyNow(): unknown {
+      actionButtons()[1].click();
+      fixture.detectChanges();
+      const insert = http.expectOne('/api/shopping_cart/insert');
+      insert.flush('Shopping cart item added successfully');
+      return insert.request.body;
+    }
+
+    it('adds the selected option and quantity, then opens Delivery Address for that cart row only', () => {
+      signIn();
+      openProduct5();
+      component.changeQuantity(1);
+
+      actionButtons()[1].click();
+      fixture.detectChanges();
+      // Both buttons are off while it runs; only Buy Now shows the loader.
+      expect(actionButtons().map((button) => button.disabled)).toEqual([true, true]);
+      expect(actionButtons().map((button) => button.getAttribute('aria-busy'))).toEqual([null, 'true']);
+
+      const insert = http.expectOne('/api/shopping_cart/insert');
+      expect(insert.request.body).toMatchObject({
+        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, QUANTITY: 2, UNIT_PRICE: 899, TOTAL_AMOUNT: 1798, CUSTOMER_ID: 4,
+      });
+      insert.flush('Shopping cart item added successfully');
+      // The cart also holds another option (90) and this option saved for later (95); the insert made 101.
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({
+        success: true,
+        data: [cartRow(90, 33, 1), cartRow(95, 32, 1, { SAVE_FOR_LATER: 1 }), cartRow(101, 32, 2)],
+      });
+      flushProductChecks();
+      fixture.detectChanges();
+
+      expect(navigate).toHaveBeenCalledWith(['/checkout/address'], { queryParams: { cartId: '101' } });
+      expect(TestBed.inject(CartService).checkoutItems('101').map((line) => line.quantity)).toEqual([2]);
+      expect(toast.current()).toBeNull();
+      expect(actionButtons().map((button) => button.disabled)).toEqual([false, false]);
+    });
+
+    it('takes the row the insert added, not one of this option that was already in the cart', () => {
+      signIn();
+      openProduct5();
+      // Row 120 of this option was in the cart before; the insert made row 101.
+      const known = {
+        product: { id: '5', name: 'Wireless Mouse', description: '', price: 899, currency: 'INR', imageUrl: '', category: 'c', inStock: true },
+        quantity: 1,
+        apiDetails: {
+          cartId: '120', sellerId: 44, customerId: 4, originalQuantity: 1, unitPrice: 899, cartDiscount: 0,
+          productDiscount: 0, tax: 0, totalAmount: 899, saveForLater: false, variant: { id: '32' },
+        },
+      } as CartItem;
+      TestBed.inject(CartService).mergeFetchedItems([known]);
+      flushProductChecks();
+
+      buyNow();
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(120, 32, 1), cartRow(101, 32, 1)] });
+      flushProductChecks();
+
+      expect(navigate).toHaveBeenCalledWith(['/checkout/address'], { queryParams: { cartId: '101' } });
+    });
+
+    it('says so when the backend added to a row already in the cart, and orders that row', () => {
+      signIn();
+      openProduct5();
+
+      buyNow();
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(99, 32, 3)] });
+      flushProductChecks();
+
+      expect(navigate).toHaveBeenCalledWith(['/checkout/address'], { queryParams: { cartId: '99' } });
+      expect(toast.current()).toEqual({
+        type: 'error',
+        message: 'Wireless Mouse (Brown) was already in your cart, so this order is for a quantity of 3.',
+      });
+    });
+
+    it('stays on the product with a message when the item is not added, or its row cannot be read back', () => {
+      signIn();
+      openProduct5();
+
+      actionButtons()[1].click();
+      http.expectOne('/api/shopping_cart/insert').flush({ message: 'Only 1 left in stock.' }, { status: 400, statusText: 'Bad Request' });
+      fixture.detectChanges();
+      expect(toast.current()).toEqual({ type: 'error', message: 'Only 1 left in stock.' });
+      expect(actionButtons().map((button) => button.disabled)).toEqual([false, false]);
+
+      buyNow();
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ message: 'down' }, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+      expect(toast.current()?.message).toBe(
+        'The item is in your cart, but checkout could not be opened. Please continue from your cart.',
+      );
+      expect(actionButtons().map((button) => button.disabled)).toEqual([false, false]);
+
+      buyNow();
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+      expect(toast.current()?.message).toBe(
+        'The item is in your cart, but checkout could not be opened. Please continue from your cart.',
+      );
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    describe('as a guest', () => {
+      /** The page as it opens again after Login (returnUrl), for a signed-in customer. */
+      function reopenSignedIn(productId: number): void {
+        fixture.destroy();
+        signIn();
+        fixture = TestBed.createComponent(ProductDetail);
+        component = fixture.componentInstance as unknown as ProductDetailHarness;
+        fixture.componentRef.setInput('id', String(productId));
+        fixture.detectChanges();
+        http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+        flushProduct(productId);
+        http.expectOne(variantUrl(productId)).flush({ status: 'SUCCESS', data: PRODUCT_5_VARIANTS });
+        fixture.detectChanges();
+      }
+
+      /** Answers the Buy Now that carried on after Login: insert, then the cart with its new row. */
+      function expectResumedBuyNow(body: object, row: object): void {
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(insert.request.body).toMatchObject(body);
+        insert.flush('Shopping cart item added successfully');
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [row] });
+        flushProductChecks();
+      }
+
+      it('signs in, then carries on to checkout with the same quantity', () => {
+        vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/5');
+        // A guest sees no options (product_variant/get needs a token), so none is chosen.
+        fixture.componentRef.setInput('id', '5');
+        fixture.detectChanges();
+        flushProduct(5);
+        http.expectOne(variantUrl(5)).flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+        fixture.detectChanges();
+        component.changeQuantity(1);
+
+        actionButtons()[1].click();
+        expect(navigate).toHaveBeenLastCalledWith(['/auth/login'], { queryParams: { returnUrl: '/products/5' } });
+        http.expectNone('/api/shopping_cart/insert');
+        expect(JSON.parse(localStorage.getItem('milex.buyNow') ?? 'null')).toMatchObject({
+          productId: '5', variantId: null, size: null, quantity: 2,
+        });
+
+        // Back after Login: the options load, the default one (Brown) is selected, and Buy Now carries on.
+        reopenSignedIn(5);
+        expectResumedBuyNow({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 32, QUANTITY: 2, UNIT_PRICE: 899 }, cartRow(130, 32, 2));
+
+        expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '130' } });
+        expect(localStorage.getItem('milex.buyNow')).toBeNull();
+      });
+
+      it('signs a customer whose session ended back in, then carries on with the chosen option', () => {
+        vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/5');
+        signIn();
+        openProduct5();
+        cards()[2].click(); // Grey
+        fixture.detectChanges();
+        component.changeQuantity(1);
+        component.changeQuantity(1);
+
+        actionButtons()[1].click();
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        // The error interceptor ends a session it cannot renew before the request fails.
+        TestBed.inject(AuthService).clearSession();
+        insert.flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+        expect(navigate).toHaveBeenLastCalledWith(['/auth/login'], { queryParams: { returnUrl: '/products/5' } });
+        expect(toast.current()?.message ?? '').not.toContain('Access token');
+
+        reopenSignedIn(5);
+        expectResumedBuyNow({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 33, QUANTITY: 3, UNIT_PRICE: 850 }, cartRow(131, 33, 3));
+        expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '131' } });
+      });
+
+      it('does not carry on with an option that is gone, an old Buy Now, or another product\'s', () => {
+        const save = (pending: object) => localStorage.setItem('milex.buyNow', JSON.stringify({
+          productId: '5', variantId: '33', size: null, quantity: 1, savedAt: Date.now(), ...pending,
+        }));
+
+        save({ variantId: '34' }); // INACTIVE, so not offered
+        reopenSignedIn(5);
+        expect(toast.current()).toEqual({ type: 'error', message: 'The option you chose is no longer available. Please choose again.' });
+        expect(localStorage.getItem('milex.buyNow')).toBeNull();
+
+        save({ savedAt: Date.now() - 16 * 60 * 1000 });
+        reopenSignedIn(5);
+        expect(localStorage.getItem('milex.buyNow')).toBeNull();
+
+        save({ productId: '6' });
+        reopenSignedIn(5);
+        expect(localStorage.getItem('milex.buyNow')).not.toBeNull();
+
+        http.expectNone('/api/shopping_cart/insert');
+        expect(navigate).not.toHaveBeenCalled();
+      });
     });
   });
 

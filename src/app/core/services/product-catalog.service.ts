@@ -442,6 +442,19 @@ function isProductInsertSuccessMessage(message: string): boolean {
     /\b(?:product )?(?:inserted|added) successfully\b/i.test(message);
 }
 
+// CHANGED (new): the success toast's text when the API sends no sentence of its own.
+const PRODUCT_ADDED_MESSAGE = 'Product added successfully.';
+
+/**
+ * The message for the success toast: the API's own sentence, or PRODUCT_ADDED_MESSAGE when it sent none or only a
+ * bare status ("SUCCESS", "OK", "200", "201"), which would otherwise be shown to the user as is. Same rule as the
+ * Admin master-data services (e.g. "Category added successfully.").
+ */
+// CHANGED (new)
+function productAddedMessage(message: string | undefined): string {
+  return message && !/^(?:SUCCESS|OK|200|201)\.?$/i.test(message) ? message : PRODUCT_ADDED_MESSAGE;
+}
+
 function productInsertMessage(response: unknown): string {
   if (typeof response === 'string') {
     const message = response.trim();
@@ -455,7 +468,8 @@ function productInsertMessage(response: unknown): string {
       }
     }
     if (isProductInsertFailureMessage(message)) throw new Error(message);
-    if (isProductInsertSuccessMessage(message)) return message;
+    // CHANGED: a bare status ("SUCCESS", "201"…) becomes PRODUCT_ADDED_MESSAGE.
+    if (isProductInsertSuccessMessage(message)) return productAddedMessage(message);
     throw new Error(message || 'The product API returned an empty response.');
   }
   if (!isRecord(response)) {
@@ -491,7 +505,8 @@ function productInsertMessage(response: unknown): string {
     throw new Error(validationMessages.join(' ') || message || 'The product could not be added.');
   }
   if (hasSuccessfulStatus || hasSuccessFlag || (message !== undefined && isProductInsertSuccessMessage(message))) {
-    return message ?? 'Product added successfully.';
+    // CHANGED: also when MESSAGE is only a bare status (was shown as is).
+    return productAddedMessage(message);
   }
   throw new Error(message || 'The product API returned an unrecognized response.');
 }

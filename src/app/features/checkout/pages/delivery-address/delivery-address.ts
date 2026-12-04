@@ -3,10 +3,11 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, injec
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
-import { CHECKOUT_STEPS, FREE_SHIPPING_THRESHOLD, MOBILE_PATTERN, PINCODE_PATTERN } from '@core/constants/checkout';
+import {
+  CHECKOUT_CART_ID_PARAM, CHECKOUT_STEPS, FREE_SHIPPING_THRESHOLD, MOBILE_PATTERN, PINCODE_PATTERN,
+} from '@core/constants/checkout';
 import { INDIAN_STATES } from '@core/constants/indian-states';
 import { AddressInput, AddressService } from '@core/services/address.service';
-import { CartService } from '@core/services/cart.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
@@ -24,6 +25,7 @@ import { Stepper } from '@shared/components/stepper/stepper';
 import { AddressType, DeliveryAddress, Product } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
 import { finalize } from 'rxjs';
+import { CheckoutLinesService } from '../../services/checkout-lines.service';
 
 type FieldKey = 'fullName' | 'mobile' | 'pincode' | 'house' | 'street' | 'landmark' | 'city' | 'state' | 'country';
 type AddressForm = Record<FieldKey, string> & { type: AddressType; isDefault: boolean };
@@ -94,10 +96,21 @@ const EMPTY_FORM: AddressForm = {
   styleUrl: './delivery-address.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   // CHANGED (new): each Order Summary row shows its product's own image (signed S3 URL).
-  providers: [ProductImageDisplayService],
+  // CHANGED: CheckoutLinesService, the rows this checkout orders (shared with Payment).
+  providers: [ProductImageDisplayService, CheckoutLinesService],
 })
 export class DeliveryAddressPage {
-  protected readonly cart = inject(CartService);
+  // CHANGED: no CartService here any more; the rows come from CheckoutLinesService.
+  /**
+   * The rows this checkout is for: the whole cart, or with `?cartId=` (Buy Now) that one cart row, which is then the
+   * only row summarised and checked here, and the cartId is passed on to Payment.
+   */
+  // CHANGED (new)
+  private readonly checkout = inject(CheckoutLinesService);
+  protected readonly lines = this.checkout.lines;
+  protected readonly hasUnavailableItems = this.checkout.hasUnavailableItems;
+  protected readonly cartSync = this.checkout.syncStatus;
+  protected readonly cartSyncError = this.checkout.syncError;
   protected readonly catalog = inject(ProductCatalogService);
   // CHANGED (new)
   protected readonly productImages = inject(ProductImageDisplayService);
@@ -135,11 +148,15 @@ export class DeliveryAddressPage {
 
   // ---- Order summary ----
   // CHANGED: delisted products are left out, like cart.subtotal (checkout stays blocked until they are removed).
+  // CHANGED: counts this checkout's rows (the whole cart as before, or the Buy Now row).
   protected readonly listTotal = computed(() =>
-    this.cart.purchasableItems().reduce((sum, { product, quantity }) => sum + (product.originalPrice ?? product.price) * quantity, 0),
+    this.checkout.purchasableLines().reduce((sum, { product, quantity }) => sum + (product.originalPrice ?? product.price) * quantity, 0),
   );
-  protected readonly productDiscount = computed(() => this.listTotal() - this.cart.subtotal());
-  protected readonly orderTotal = this.cart.subtotal;
+  // CHANGED: this checkout's rows (for the whole cart the same value as cart.subtotal).
+  protected readonly orderTotal = computed(() =>
+    this.checkout.purchasableLines().reduce((sum, { product, quantity }) => sum + product.price * quantity, 0),
+  );
+  protected readonly productDiscount = computed(() => this.listTotal() - this.orderTotal());
   protected readonly qualifiesForFreeShipping = computed(() => this.orderTotal() > FREE_SHIPPING_THRESHOLD);
 
   // ---- Form state ----
@@ -174,9 +191,12 @@ export class DeliveryAddressPage {
     this.catalog.load();
     // Fetch the logged-in customer's saved addresses; the service selects the default (or the first).
     this.addressBook.load();
+    // CHANGED (new): a Buy Now row that is not in memory (e.g. after a reload) is read from the cart.
+    this.checkout.loadMissingRow();
     // CHANGED (new): loads the S3 image URLs of the cart rows (cached URLs make no request).
+    // CHANGED: this checkout's rows.
     effect(() => {
-      const products = this.cart.items().map((item) => item.product);
+      const products = this.lines().map((item) => item.product);
       untracked(() => this.productImages.show(products));
     });
   }
@@ -331,7 +351,8 @@ export class DeliveryAddressPage {
 
   // ---- Confirm ----
   protected confirmToPayment(): void {
-    if (this.cart.hasUnavailableItems()) return;
+    // CHANGED: this checkout's rows only (the whole cart as before, or the Buy Now row).
+    if (this.hasUnavailableItems()) return;
     if (this.saving() || this.defaultingId() !== null) return;
     if (this.isDirty()) {
       // Something was typed or changed and not saved: do not continue.
@@ -342,7 +363,11 @@ export class DeliveryAddressPage {
       this.selectionError.set(true);
       return;
     }
-    void this.router.navigate([this.routes.payment]);
+    // CHANGED: a Buy Now checkout keeps its cartId on Payment, which then orders only that row.
+    const cartId = this.checkout.cartId;
+    void (cartId === null
+      ? this.router.navigate([this.routes.payment])
+      : this.router.navigate([this.routes.payment], { queryParams: { [CHECKOUT_CART_ID_PARAM]: cartId } }));
   }
 
   protected retryLoad(): void {

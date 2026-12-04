@@ -1,16 +1,14 @@
 import { CurrencyPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { CHECKOUT_STEPS, FREE_SHIPPING_THRESHOLD } from '@core/constants/checkout';
 import { AddressService } from '@core/services/address.service';
-import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { PaymentMethodService } from '@core/services/payment-method.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
-import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { OrderService } from '@features/orders/services/order.service';
 import { Alert } from '@shared/components/alert/alert';
 import { Button } from '@shared/components/button/button';
@@ -20,6 +18,7 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Stepper } from '@shared/components/stepper/stepper';
 import { CartItem, PlaceOrderPayload, PlaceOrderResult, Product } from '@shared/models';
 import { finalize } from 'rxjs';
+import { CheckoutLinesService } from '../../services/checkout-lines.service';
 
 /** Which logos the template shows for a method; the API only returns the id and the name. */
 export type PaymentMethodKind = 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
@@ -63,8 +62,7 @@ const DISPLAY_ORDER: readonly number[] = [2, 3, 4, 5, 6, 1];
  */
 const COD_NAME = /^\s*(?:cash\s*on\s*delivery|cod)\s*$/i;
 
-/** A CART_ID in the checkout URL must be a positive whole number. */
-const CART_ID_PATTERN = /^[1-9]\d{0,14}$/;
+// CHANGED: CART_ID_PATTERN moved to @core/constants/checkout (used through CheckoutLinesService).
 
 const PLACE_ORDER_FAILED = 'The order could not be placed. Please try again.';
 
@@ -81,7 +79,8 @@ function displayRank(id: number): number {
   styleUrl: './payment.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   // CHANGED (new): each Order Summary row shows its product's own image (signed S3 URL).
-  providers: [ProductImageDisplayService],
+  // CHANGED: CheckoutLinesService, the rows this checkout orders (shared with Delivery Address).
+  providers: [ProductImageDisplayService, CheckoutLinesService],
 })
 export class PaymentPage {
   protected readonly cart = inject(CartService);
@@ -91,8 +90,12 @@ export class PaymentPage {
   private readonly paymentMethods = inject(PaymentMethodService);
   private readonly addressBook = inject(AddressService);
   private readonly orders = inject(OrderService);
-  private readonly shoppingCart = inject(ShoppingCartService);
-  private readonly auth = inject(AuthService);
+  /**
+   * `?cartId=` is set for a single-product order (Buy Now): only that cart row is ordered and
+   * summarised. Without it the whole cart is ordered (CART_ID 0). A malformed value orders nothing.
+   */
+  // CHANGED: the cartId, its rows and the cart re-read moved to CheckoutLinesService (same rules).
+  private readonly checkout = inject(CheckoutLinesService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
 
@@ -100,20 +103,13 @@ export class PaymentPage {
   protected readonly steps = CHECKOUT_STEPS;
   protected readonly freeShippingThreshold = FREE_SHIPPING_THRESHOLD;
 
-  /**
-   * `?cartId=` is set for a single-product order (Buy Now): only that cart row is ordered and
-   * summarised. Without it the whole cart is ordered (CART_ID 0). A malformed value orders nothing.
-   */
-  private readonly cartIdParam = inject(ActivatedRoute).snapshot.queryParamMap.get('cartId');
-  private readonly cartIdValid = this.cartIdParam === null || CART_ID_PATTERN.test(this.cartIdParam);
-
   /** Loading state of the payment_method API: 'idle' | 'loading' | 'success' | 'error'. */
   protected readonly methodsStatus = this.paymentMethods.status;
   protected readonly methodsError = this.paymentMethods.error;
 
   /** Loading state of the cart re-read a single-product order needs after a page reload. */
-  protected readonly cartSync = signal<'idle' | 'loading' | 'error'>('idle');
-  protected readonly cartSyncError = signal('');
+  protected readonly cartSync = this.checkout.syncStatus;
+  protected readonly cartSyncError = this.checkout.syncError;
 
   /** The methods from the API in display order. Empty while loading, on error, or when none are offered. */
   protected readonly methods = computed<readonly PaymentMethodOption[]>(() =>
@@ -159,15 +155,11 @@ export class PaymentPage {
 
   // ---- Order summary: the cart rows this checkout is for ----
   /** The whole cart, or just the one row of a single-product order. */
-  protected readonly lines = computed(() =>
-    this.cartIdValid ? this.cart.checkoutItems(this.cartIdParam) : [],
-  );
-  protected readonly hasUnavailableItems = computed(() =>
-    this.lines().some((line) => !line.product.inStock),
-  );
+  protected readonly lines = this.checkout.lines;
+  protected readonly hasUnavailableItems = this.checkout.hasUnavailableItems;
   /** The rows the totals count: delisted products are left out (and block the order, as out-of-stock rows). */
   // CHANGED (new)
-  private readonly purchasableLines = computed(() => this.lines().filter((line) => line.product.isActive !== false));
+  private readonly purchasableLines = this.checkout.purchasableLines;
   // CHANGED: listTotal, subtotal and shippingCharges count purchasableLines.
   protected readonly listTotal = computed(() =>
     this.purchasableLines().reduce((sum, { product, quantity }) => sum + (product.originalPrice ?? product.price) * quantity, 0),
@@ -209,9 +201,7 @@ export class PaymentPage {
     // CHANGED: loads the catalog for the cart rows (CartService no longer loads it on every page).
     this.catalog.load();
     this.paymentMethods.load();
-    if (this.cartIdParam !== null && this.cartIdValid && !this.cart.checkoutItems(this.cartIdParam).length) {
-      this.loadCartRow();
-    }
+    this.checkout.loadMissingRow();
   }
 
   protected selectMethod(id: number): void {
@@ -244,7 +234,7 @@ export class PaymentPage {
 
     const deliveryAddressId = Number(address.id);
     const payload: PlaceOrderPayload = {
-      CART_ID: this.cartIdParam === null ? 0 : Number(this.cartIdParam),
+      CART_ID: this.checkout.cartId === null ? 0 : Number(this.checkout.cartId),
       DELIVERY_ADDRESS_ID: deliveryAddressId,
       BILLING_ADDRESS_ID: this.billingAddressId(deliveryAddressId),
       PAYMENT_METHOD: methodId,
@@ -269,35 +259,14 @@ export class PaymentPage {
 
   /** The whole cart is emptied after a CART_ID 0 order; a single-product order removes only its row. */
   private removeOrderedLines(lines: readonly CartItem[]): void {
-    if (this.cartIdParam === null) {
+    if (this.checkout.cartId === null) {
       this.cart.clear();
       return;
     }
     for (const line of lines) this.cart.remove(line.product.id, line.apiDetails?.cartId);
   }
 
-  /** A single-product order needs the cart row's CART_ID, which only the server cart carries. */
-  private loadCartRow(): void {
-    const customerId = this.auth.customerId();
-    if (customerId === undefined) {
-      this.cartSync.set('error');
-      this.cartSyncError.set('A valid customer ID is unavailable. Sign in again to continue.');
-      return;
-    }
-    this.cartSync.set('loading');
-    this.shoppingCart.getCart(customerId).subscribe({
-      next: (items) => {
-        this.cart.mergeFetchedItems(items);
-        this.cartSync.set('idle');
-      },
-      error: (error: unknown) => {
-        this.cartSyncError.set(
-          error instanceof Error ? error.message : 'The shopping cart could not be loaded.',
-        );
-        this.cartSync.set('error');
-      },
-    });
-  }
+  // CHANGED: loadCartRow moved to CheckoutLinesService.loadMissingRow (same request and messages).
 
   protected retryLoad(): void {
     this.catalog.load();

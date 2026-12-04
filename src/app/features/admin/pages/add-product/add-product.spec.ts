@@ -305,6 +305,10 @@ describe('AddProduct Pricing & Inventory validation', () => {
       WEIGHT: 0.3, LENGTH: 18, WIDTH: 8, HEIGHT: 4, SELLER_ID: 1,
     });
     expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
+    expect(toast.showError).not.toHaveBeenCalled();
+    // CHANGED (new): the inline confirmation under the form appears too.
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.save-message')?.textContent?.trim()).toBe('Product added successfully.');
     expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/products/new');
     expect((fixture.componentInstance as unknown as {
       valueFor(name: string): string;
@@ -347,6 +351,9 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect(toast.showSuccess).not.toHaveBeenCalled();
     expect(toast.showError).toHaveBeenCalledWith('Create failed');
     expect(submit.valueFor('productName')).toBe('Bluetooth Headphones');
+    // CHANGED (new): nor the inline confirmation under the form.
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.save-message')).toBeNull();
   });
 
   // CHANGED (new): image selection, preview, validation and the S3 upload.

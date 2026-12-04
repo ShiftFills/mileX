@@ -3,15 +3,19 @@
     <app-stepper ariaLabel="Checkout progress" [steps]="steps" [current]="1" />
   </app-page-heading>
 
-  @if (catalog.status() === 'loading' || catalog.status() === 'idle') {
+  <!-- CHANGED: also while a Buy Now row is read from the cart (cartSync), as on Payment. -->
+  @if (catalog.status() === 'loading' || catalog.status() === 'idle' || cartSync() === 'loading') {
     <div class="address-loading-state" role="status"><app-loading-spinner /> Loading your cart…</div>
   } @else if (catalog.status() === 'error') {
     <app-alert tone="danger" role="alert">
       {{ catalog.error() }}
       <button type="button" (click)="retryLoad()">Try again</button>
     </app-alert>
-  } @else if (cart.items().length) {
-    @if (cart.hasUnavailableItems()) {
+  } @else if (cartSync() === 'error') {
+    <app-alert tone="danger" role="alert">{{ cartSyncError() }}</app-alert>
+  } @else if (lines().length) {
+    <!-- CHANGED: lines() / hasUnavailableItems(): this checkout's rows (the whole cart, or the Buy Now row). -->
+    @if (hasUnavailableItems()) {
       <!-- CHANGED: also covers products that are no longer available (delisted). -->
       <app-alert tone="warning" role="alert">Remove out-of-stock or unavailable items from your cart before continuing.</app-alert>
     }
@@ -175,7 +179,7 @@
         <section appCard class="order-summary" aria-labelledby="summary-title">
           <h2 id="summary-title" class="order-summary__title">Order Summary</h2>
 
-          @for (item of cart.items(); track item.product.id) {
+          @for (item of lines(); track item.product.id) {
             <div class="order-summary__item">
               <!-- CHANGED: the product's own image (signed S3 URL); an empty image box while it loads or when there is none. -->
               @if (productImages.src(item.product); as src) {
@@ -207,7 +211,7 @@
             <app-alert class="order-summary__alert" tone="danger" role="alert">Please save your address before continuing.</app-alert>
           }
 
-          <app-button class="order-summary__confirm" variant="accent" [disabled]="cart.hasUnavailableItems() || saving() || defaultingId() !== null" (clicked)="confirmToPayment()">Confirm to Payment</app-button>
+          <app-button class="order-summary__confirm" variant="accent" [disabled]="hasUnavailableItems() || saving() || defaultingId() !== null" (clicked)="confirmToPayment()">Confirm to Payment</app-button>
           <small class="order-summary__secure">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
             Safe and secure checkout
