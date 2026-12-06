@@ -1,8 +1,10 @@
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpBackend, HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, map, tap, throwError } from 'rxjs';
+import { API_BASE_URL } from '@core/config/api.config';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import { AuthService } from '@core/services/auth.service';
 import { ProductVariantService } from './product-variant.service';
 
 // CHANGED (new): Admin Size Management (sizes/get, insert, update, delete).
@@ -14,6 +16,12 @@ export interface Size {
   /** CREATED_AT / UPDATED_AT as the API sends them; null when it sends none. */
   createdAt: string | null;
   updatedAt: string | null;
+  /**
+   * False when the size's STATUS (or IS_ACTIVE) says it is inactive. sizes/get sends no status today (sizes are added,
+   * renamed or deleted), so every listed size is active.
+   */
+  // CHANGED (new): the Product View offers active sizes only.
+  active: boolean;
 }
 
 export interface SizeInsertPayload {
@@ -85,7 +93,16 @@ function mapSize(value: unknown): Size {
     name,
     createdAt: text(value, ['CREATED_AT', 'CREATED_DATE']) || null,
     updatedAt: text(value, ['UPDATED_AT', 'UPDATED_DATE']) || null,
+    active: isActiveStatus(firstValue(value, ['STATUS', 'IS_ACTIVE', 'SIZE_STATUS'])),
   };
+}
+
+/** A size's STATUS / IS_ACTIVE: inactive only when it says so ("INACTIVE", "NO", 0, false); no status is active. */
+// CHANGED (new)
+function isActiveStatus(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (value === false || value === 0) return false;
+  return typeof value !== 'string' || !['INACTIVE', 'NO', 'N', '0', 'FALSE', 'DISABLED'].includes(value.trim().toUpperCase());
 }
 
 /** Checks the `status` / `success` envelope; throws the API's message (or `fallback`) when it reports a failure. */
@@ -135,12 +152,34 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
 export class SizeManagementService {
   private readonly api = inject(ApiService);
   private readonly variants = inject(ProductVariantService);
+  // CHANGED (new): for loadActiveSizes, which goes around the app's interceptors.
+  private readonly auth = inject(AuthService);
+  private readonly plainHttp = new HttpClient(inject(HttpBackend));
+  private readonly apiBaseUrl = inject(API_BASE_URL).replace(/\/+$/, '');
 
   /** Every size: GET sizes/get?SIZE_ID=-1, one request for the whole list (the screen pages it). */
   loadAll(): Observable<Size[]> {
     return this.api
       .get<unknown>(API_ENDPOINTS.sizeManagement.get, { SIZE_ID: ALL_SIZES })
       .pipe(map((response) => mapSizeList(response, 'Sizes could not be loaded.')));
+  }
+
+  /**
+   * The active sizes for the storefront's Product View: the same GET sizes/get?SIZE_ID=-1 as this screen (in the API's
+   * order), read fresh each time, so a size added, renamed or deleted here shows on the next product opened. sizes/get
+   * asks for an access token, so the request carries the signed-in customer's own token (none for a guest) and goes
+   * around the app's interceptors: if the API refuses a customer (401), the token-refresh handling would otherwise end
+   * their session. A refusal or failure is the request's error (HttpErrorResponse) for the caller to handle.
+   */
+  // CHANGED (new): replaces ProductVariantService.loadSizeNames (same request, now with the size list and STATUS).
+  loadActiveSizes(): Observable<Size[]> {
+    const token = this.auth.token();
+    return this.plainHttp
+      .get<unknown>(`${this.apiBaseUrl}/${API_ENDPOINTS.sizeManagement.get}`, {
+        params: { SIZE_ID: ALL_SIZES },
+        ...(token ? { headers: new HttpHeaders({ Authorization: `Bearer ${token}` }) } : {}),
+      })
+      .pipe(map((response) => mapSizeList(response, 'Sizes could not be loaded.').filter((size) => size.active)));
   }
 
   /** One size: GET sizes/get?SIZE_ID=<id>. Null when the API does not have it (any more). */

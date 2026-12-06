@@ -1,5 +1,6 @@
 import { Routes } from '@angular/router';
 import { authGuard } from '@core/guards/auth.guard';
+import { guestCartCheckoutGuard } from '@core/guards/guest-cart-checkout.guard';
 import { guestGuard } from '@core/guards/guest.guard';
 import { roleMatchGuard, storefrontHomeGuard } from '@core/guards/role-match.guard';
 import { publicSellerOnboardingGuard } from '@core/guards/seller-account.guard';
@@ -26,6 +27,8 @@ export const routes: Routes = [
   {
     path: 'checkout/address',
     component: MainLayout,
+    // CHANGED (new): a guest's cart rows are moved into the customer's cart (through Login) before checkout.
+    canActivate: [guestCartCheckoutGuard],
     children: [
       {
         path: '',
@@ -42,6 +45,8 @@ export const routes: Routes = [
   {
     path: 'checkout/payment',
     component: MainLayout,
+    // CHANGED (new): as Delivery Address.
+    canActivate: [guestCartCheckoutGuard],
     children: [
       {
         path: '',

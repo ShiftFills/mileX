@@ -22,10 +22,10 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Radio } from '@shared/components/radio/radio';
 import { Select } from '@shared/components/select/select';
 import { Stepper } from '@shared/components/stepper/stepper';
-import { AddressType, DeliveryAddress, Product } from '@shared/models';
+import { AddressType, CartItem, DeliveryAddress } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
 import { finalize } from 'rxjs';
-import { CheckoutLinesService } from '../../services/checkout-lines.service';
+import { CheckoutLinesService, cartRowOptions } from '../../services/checkout-lines.service';
 
 type FieldKey = 'fullName' | 'mobile' | 'pincode' | 'house' | 'street' | 'landmark' | 'city' | 'state' | 'country';
 type AddressForm = Record<FieldKey, string> & { type: AddressType; isDefault: boolean };
@@ -206,8 +206,12 @@ export class DeliveryAddressPage {
     return this.submitted() || this.touched().has(key) ? (this.errors()[key] ?? null) : null;
   }
 
-  protected variantOf(product: Product): string {
-    return [product.colors?.[0]?.name, product.sizes?.[0] && `Size ${product.sizes[0]}`].filter(Boolean).join(' • ');
+  // CHANGED: the colour and size of the variant in the cart row (COLOUR_NAME / SIZE_NAME of shopping_cart/get), e.g.
+  // "White • Size M"; the product's own colour / size only for a row without them. Cart rows have no product
+  // colours or sizes, so the chosen ones were never shown.
+  protected variantOf(item: CartItem): string {
+    const { color, size } = cartRowOptions(item);
+    return [color, size && `Size ${size}`].filter(Boolean).join(' • ');
   }
 
   protected formatMobile(mobile: string): string {

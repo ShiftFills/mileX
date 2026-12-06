@@ -180,6 +180,57 @@ describe('HomeShowcases', () => {
     expect(texts('.category-shelf__item strong')).toEqual(['Steel Kettle']);
   });
 
+  // CHANGED (new): the shelves' artwork is the design's static images (no API request); each is used once.
+  describe('shelf artwork', () => {
+    /** Each shelf's title, artwork src and whether it has the living-room photo's treatment. */
+    const shelfArt = (): [string, string | null, boolean][] =>
+      Array.from(fixture.nativeElement.querySelectorAll('.category-shelf__feature') as NodeListOf<HTMLElement>, (feature) => [
+        feature.querySelector('.category-shelf__title')?.textContent?.trim() ?? '',
+        feature.querySelector('img.category-shelf__art')?.getAttribute('src') ?? null,
+        feature.classList.contains('category-shelf__feature--home'),
+      ]);
+
+    async function showShelves(categories: { id: string; label: string }[]): Promise<void> {
+      await flushPage(0, [productRow(4)]);
+      fixture.componentRef.setInput('categories', categories);
+      await settle();
+      for (const category of categories) {
+        http.expectOne(shelfUrl(Number(category.id))).flush({ status: 'SUCCESS', data: [productRow(Number(category.id))] });
+      }
+      await settle();
+    }
+
+    it('gives an electronics category the electronics artwork and the other shelf the home photo', async () => {
+      await showShelves([
+        { id: '12', label: 'Electronics' },
+        { id: '13', label: 'Fashion' },
+      ]);
+
+      expect(shelfArt()).toEqual([
+        ['Electronics', './images/consumer-electronics.svg', false],
+        ['Fashion', './images/home-outdoor.jpg', true],
+      ]);
+      // Decorative: the link carries the label.
+      const art = fixture.nativeElement.querySelector('img.category-shelf__art') as HTMLImageElement;
+      expect(art.getAttribute('alt')).toBe('');
+      expect(art.closest('a')?.getAttribute('aria-label')).toBe('Shop Electronics');
+      // Static files: no image URL is asked of the API for them.
+      http.expectNone((request) => request.url.includes('/s3/'));
+    });
+
+    it('with no electronics category, puts the artwork in the design order: home photo first, electronics second', async () => {
+      await showShelves([
+        { id: '31', label: 'Housewares' },
+        { id: '44', label: 'Outdoor' },
+      ]);
+
+      expect(shelfArt()).toEqual([
+        ['Housewares', './images/home-outdoor.jpg', true],
+        ['Outdoor', './images/consumer-electronics.svg', false],
+      ]);
+    });
+  });
+
   // CHANGED: the Home page cards have no wishlist heart, so a customer's Home reads no cart rows for it.
   it('shows no wishlist heart on the product cards, and makes no wishlist or cart calls for a customer', async () => {
     // The Home page request (cached, so the customer's Home below reuses it).

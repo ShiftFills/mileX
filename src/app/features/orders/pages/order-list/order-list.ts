@@ -16,6 +16,8 @@ import { isS3ImageKey } from '@core/services/s3-image.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
+import { variantImageSource } from '@features/products/components/product-variant-selector/product-variant-selector';
 import { Alert } from '@shared/components/alert/alert';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { OrderCard } from '@shared/components/order-card/order-card';
@@ -73,6 +75,9 @@ export class OrderList {
   // CHANGED (new): the global search (GET search, its ORDERS).
   private readonly searchService = inject(SearchService);
   private readonly productDetails = new Map<number, ProductDetails | null>();
+  // CHANGED (new): the variants of ordered products (product_variant/get), for the image of the variant ordered.
+  private readonly variantService = inject(ProductVariantService);
+  private readonly productVariants = new Map<number, readonly ProductVariant[]>();
   private request?: Subscription;
 
   // ---- CHANGED (new): search your orders ----
@@ -185,31 +190,58 @@ export class OrderList {
     );
   }
 
+  /**
+   * Adds each item's product name and image (products/get), and for an item ordered with a variant, that variant's
+   * image (product_variant/get, once per product). Products and variants already read are not read again.
+   */
+  // CHANGED: also the variants of products ordered with one (their image is the item's image).
   private loadProductDetails(page: CustomerOrdersPage): Observable<CustomerOrdersPage> {
-    const productIds = [
+    const items = page.orders.flatMap((order) => order.items);
+    const productIds = [...new Set(items.flatMap((item) => item.productId === undefined ? [] : [item.productId]))];
+    const variantProductIds = [
       ...new Set(
-        page.orders.flatMap((order) =>
-          order.items.flatMap((item) => item.productId === undefined ? [] : [item.productId]),
+        items.flatMap((item) =>
+          item.productId === undefined || item.productVariantId === null || item.productVariantId === undefined
+            ? []
+            : [item.productId],
         ),
       ),
     ];
     const missingIds = productIds.filter((id) => !this.productDetails.has(id));
-    if (!missingIds.length) return of(this.attachProductDetails(page));
+    const missingVariantIds = variantProductIds.filter((id) => !this.productVariants.has(id));
+    if (!missingIds.length && !missingVariantIds.length) return of(this.attachProductDetails(page));
 
-    const failedIds = new Set<number>();
-    return forkJoin(
-      missingIds.map((id) =>
-        this.products.loadProductById(id).pipe(
-          catchError(() => {
-            failedIds.add(id);
-            return of(null);
-          }),
-        ),
-      ),
-    ).pipe(
-      map((details) => {
+    let incomplete = false;
+    const details$ = missingIds.length
+      ? forkJoin(
+          missingIds.map((id) =>
+            this.products.loadProductById(id).pipe(
+              catchError(() => {
+                incomplete = true;
+                return of(null);
+              }),
+            ),
+          ),
+        )
+      : of<(ProductDetails | null)[]>([]);
+    // A product whose variants could not be read shows its product image.
+    const variants$ = missingVariantIds.length
+      ? forkJoin(
+          missingVariantIds.map((id) =>
+            this.variantService.loadProductVariants(id).pipe(
+              catchError(() => {
+                incomplete = true;
+                return of<ProductVariant[]>([]);
+              }),
+            ),
+          ),
+        )
+      : of<ProductVariant[][]>([]);
+    return forkJoin([details$, variants$]).pipe(
+      map(([details, variantLists]) => {
         details.forEach((detail, index) => this.productDetails.set(missingIds[index], detail));
-        if (failedIds.size) {
+        variantLists.forEach((variants, index) => this.productVariants.set(missingVariantIds[index], variants));
+        if (incomplete) {
           this.toast.showError('Some product details could not be loaded. Order totals are still available.');
         }
         return this.attachProductDetails(page);
@@ -225,11 +257,17 @@ export class OrderList {
         items: order.items.map((item) => {
           const details =
             item.productId === undefined ? null : this.productDetails.get(item.productId);
+          // CHANGED (new): the ordered variant's own image when it has one (e.g. the white shirt), else the product's.
+          const variant =
+            item.productId === undefined || item.productVariantId === null || item.productVariantId === undefined
+              ? undefined
+              : this.productVariants.get(item.productId)?.find((entry) => entry.id.trim() === String(item.productVariantId));
+          const variantImage = variant ? variantImageSource(variant) : {};
           // CHANGED: an S3 key is passed as imageKey (the card shows its signed URL) instead of being turned
           // into the broken relative URL "/products/<file>". Legacy "uploads/..." paths keep their URL.
           const productImage = details?.PRODUCT_IMAGE?.trim() ?? '';
-          const imageKey = isS3ImageKey(productImage) ? productImage : '';
-          const image = imageKey ? undefined : productImageUrl(productImage);
+          const imageKey = variantImage.imageKey ?? (isS3ImageKey(productImage) ? productImage : '');
+          const image = imageKey ? undefined : variantImage.imageUrl ?? productImageUrl(productImage);
           return {
             ...item,
             ...(details?.PRODUCT_NAME.trim() ? { name: details.PRODUCT_NAME.trim() } : {}),

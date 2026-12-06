@@ -10,15 +10,16 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
-import { CHECKOUT_STEPS, FREE_SHIPPING_THRESHOLD, PINCODE_PATTERN } from '@core/constants/checkout';
+import { CART_CHECKOUT_PARAM, CHECKOUT_STEPS, FREE_SHIPPING_THRESHOLD, PINCODE_PATTERN } from '@core/constants/checkout';
 import { AuthService } from '@core/services/auth.service';
-import { CartService } from '@core/services/cart.service';
+import { CartService, guestRowKey } from '@core/services/cart.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
 import { WishlistService } from '@core/services/wishlist.service';
+import { GuestCartMergeResult, GuestCartMergeService } from '@features/cart/services/guest-cart-merge.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { OfferService } from '@features/offers/services/offer.service';
 import { Alert } from '@shared/components/alert/alert';
@@ -31,7 +32,7 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Stepper } from '@shared/components/stepper/stepper';
 import { CartItem } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
-import { finalize, of, switchMap, tap } from 'rxjs';
+import { Observable, finalize, map, of, switchMap, tap } from 'rxjs';
 
 /** Stock counts at or below this are surfaced as "Only N left". */
 const LOW_STOCK_LIMIT = 10;
@@ -60,6 +61,10 @@ export class Cart {
   private readonly offers = inject(OfferService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
+  // CHANGED (new)
+  private readonly route = inject(ActivatedRoute);
+  // CHANGED (new): moves a guest's rows into the customer's cart once they are signed in.
+  private readonly guestCartMerge = inject(GuestCartMergeService);
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly routes = APP_ROUTES;
@@ -69,6 +74,9 @@ export class Cart {
   private readonly apiCartError = signal('');
   /** CART_IDs with a save-for-later or delete request in flight; blocks repeat clicks on the same row. */
   private readonly pendingCartActions = signal<ReadonlyMap<string, PendingCartAction>>(new Map());
+  /** True while Proceed to Checkout moves a guest's rows into the customer's cart. */
+  // CHANGED (new)
+  protected readonly movingGuestRows = signal(false);
   protected readonly isCustomer = computed(() =>
     this.auth.user()?.userType?.trim().toUpperCase() === 'CUSTOMER',
   );
@@ -141,7 +149,18 @@ export class Cart {
     // CHANGED: the cart loads the catalog itself (CartService no longer loads it on every page) so the
     // saved cart rows are restored with the latest product values. load() is a no-op once loaded.
     this.catalog.load();
-    if (this.isCustomer()) this.loadCustomerCart();
+    // CHANGED: back from Login after Proceed to Checkout (`?checkout=1`), checkout continues once the cart is loaded
+    // (and the guest's rows are moved into it). The parameter leaves the URL, so a reload does not continue again.
+    const continueToCheckout = this.route.snapshot.queryParamMap.has(CART_CHECKOUT_PARAM);
+    if (continueToCheckout) {
+      void this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: { [CART_CHECKOUT_PARAM]: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      });
+    }
+    if (this.isCustomer()) this.loadCustomerCart(continueToCheckout);
     // CHANGED (new): Save for later skips the wishlist add for a variant that is already saved (one wishlist/get read
     // per session, shared with the hearts).
     this.wishlist.sync();
@@ -159,14 +178,26 @@ export class Cart {
     size?: string;
     material?: string;
   } {
-    const variant = item.apiDetails?.variant;
-    const productVariant = item.product.variantDetails?.split('·')[0]?.trim();
+    // CHANGED: a guest's row names the variant and size chosen on the Product View.
+    const variant = item.apiDetails?.variant ?? item.guest?.variant;
+    // CHANGED: the variantDetails fallback only for a row without variant details: a main product row (no
+    // VARIANT_NAME) would otherwise show its size twice ("Size M" and "Size: M").
+    const name = variant ? variant.name : item.product.variantDetails?.split('·')[0]?.trim();
     return {
-      ...(variant?.name || productVariant ? { name: variant?.name ?? productVariant } : {}),
+      ...(name ? { name } : {}),
       ...(variant?.color ? { color: variant.color } : {}),
       ...(variant?.size ? { size: variant.size } : {}),
       ...(variant?.material ? { material: variant.material } : {}),
     };
+  }
+
+  /**
+   * The row's key on the page: its CART_ID, a guest's product, variant and size (a guest can have the same product in
+   * two sizes), or the product ID of a row saved on this device.
+   */
+  // CHANGED (new)
+  protected rowKey(item: CartItem): string {
+    return item.apiDetails?.cartId ?? (item.guest ? `guest-${guestRowKey(item).replaceAll(':', '-')}` : item.product.id);
   }
 
   /** The product was delisted (inactive): shown as no longer available and left out of the totals. */
@@ -194,7 +225,8 @@ export class Cart {
     // CHANGED: a delisted row's quantity cannot change (it can only be removed).
     if (this.isBusy(item) || this.isDelisted(item)) return;
     if (quantity < 1 || quantity > this.maxQuantity(item)) return;
-    this.cart.setQuantity(item.product.id, quantity, item.apiDetails?.cartId);
+    // CHANGED: setItemQuantity (a guest's row is found by its product, variant and size).
+    this.cart.setItemQuantity(item, quantity);
   }
 
   protected isSaving(item: CartItem): boolean {
@@ -223,7 +255,8 @@ export class Cart {
       // Local-only row (guest, or added on this device): it has no CART_ID, so the API cannot be called.
       // CHANGED: hasOnDevice (has() now takes the product and its variant).
       if (!this.wishlist.hasOnDevice(item.product.id)) this.wishlist.toggle(item.product.id);
-      this.cart.remove(item.product.id);
+      // CHANGED: removeItem (only this row: a guest can have the same product in another size).
+      this.cart.removeItem(item);
       return;
     }
     if (this.pendingCartActions().has(cartId)) return;
@@ -262,7 +295,8 @@ export class Cart {
     const cartId = item.apiDetails?.cartId;
     if (cartId === undefined) {
       // Local-only row (guest, or added on this device): nothing exists in the backend cart to delete.
-      this.cart.remove(item.product.id);
+      // CHANGED: removeItem (only this row: a guest can have the same product in another size).
+      this.cart.removeItem(item);
       return;
     }
     if (this.pendingCartActions().has(cartId)) return;
@@ -339,8 +373,30 @@ export class Cart {
     this.pincodeState.set(PINCODE_PATTERN.test(this.pincode()) ? 'available' : 'invalid');
   }
 
+  // CHANGED: a guest is asked to sign in here (and only here): Login returns to `/cart?checkout=1`, which moves their
+  // rows into their cart and continues to checkout. A customer's rows still waiting to be moved are moved first.
   protected proceedToCheckout(): void {
-    if (this.cart.hasUnavailableItems()) return;
+    if (this.cart.hasUnavailableItems() || this.movingGuestRows()) return;
+    if (!this.auth.isAuthenticated()) {
+      void this.router.navigate([this.routes.login], {
+        queryParams: { returnUrl: `${this.routes.cart}?${CART_CHECKOUT_PARAM}=1` },
+      });
+      return;
+    }
+    if (this.isCustomer() && this.cart.guestItems().length) {
+      this.movingGuestRows.set(true);
+      this.guestCartMerge.merge().pipe(
+        finalize(() => this.movingGuestRows.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      ).subscribe({
+        next: (result) => {
+          this.reportMovedRows(result);
+          if (!result.failed.length) this.continueToCheckout();
+        },
+        error: (error: unknown) => this.toast.showError(this.catalog.getErrorMessage(error)),
+      });
+      return;
+    }
     void this.router.navigate([this.routes.deliveryAddress]);
   }
 
@@ -363,7 +419,13 @@ export class Cart {
     this.catalog.load();
   }
 
-  private loadCustomerCart(): void {
+  /**
+   * Loads the customer's cart. Rows they added as a guest are moved into it first (GuestCartMergeService), so the page
+   * shows one cart. With `continueToCheckout` (back from Login after Proceed to Checkout), checkout continues once
+   * every row is in the cart.
+   */
+  // CHANGED: moves a guest's rows, and can continue to checkout.
+  private loadCustomerCart(continueToCheckout = false): void {
     const customerId = this.auth.customerId();
     if (customerId === undefined) {
       this.apiCartStatus.set('error');
@@ -373,12 +435,19 @@ export class Cart {
 
     this.apiCartStatus.set('loading');
     this.apiCartError.set('');
-    this.shoppingCart.getCart(customerId).pipe(
+    const load: Observable<GuestCartMergeResult | null> = this.cart.guestItems().length
+      ? this.guestCartMerge.merge()
+      : this.shoppingCart.getCart(customerId).pipe(
+          tap((items) => this.cart.mergeFetchedItems(items)),
+          map(() => null),
+        );
+    load.pipe(
       takeUntilDestroyed(this.destroyRef),
     ).subscribe({
-      next: (items) => {
-        this.cart.mergeFetchedItems(items);
+      next: (moved) => {
         this.apiCartStatus.set('success');
+        if (moved) this.reportMovedRows(moved);
+        if (continueToCheckout && !moved?.failed.length) this.continueToCheckout();
       },
       error: (error: unknown) => {
         const message =
@@ -388,6 +457,28 @@ export class Cart {
         this.toast.showError(message);
       },
     });
+  }
+
+  /** Goes on to the delivery address step, unless the cart is empty or has rows that cannot be ordered. */
+  // CHANGED (new)
+  private continueToCheckout(): void {
+    if (!this.cart.items().length || this.cart.hasUnavailableItems()) return;
+    void this.router.navigate([this.routes.deliveryAddress]);
+  }
+
+  /** Says which of a guest's rows reached the customer's cart, were in it already, or could not be added. */
+  // CHANGED (new)
+  private reportMovedRows({ moved, alreadyInCart, failed }: GuestCartMergeResult): void {
+    if (moved || alreadyInCart.length) {
+      const already = alreadyInCart.length
+        ? ` ${alreadyInCart.join(', ')} ${alreadyInCart.length === 1 ? 'was' : 'were'} already in your cart.`
+        : '';
+      this.toast.showSuccess(`The items you added before signing in are in your cart.${already}`);
+    }
+    if (failed.length) {
+      const names = failed.map(({ name }) => name).join(', ');
+      this.toast.showError(`${names} could not be added to your cart. ${this.catalog.getErrorMessage(failed[0].error)}`);
+    }
   }
 
   private pendingAction(item: CartItem): PendingCartAction | undefined {

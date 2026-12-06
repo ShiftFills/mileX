@@ -465,12 +465,15 @@ describe('AuthService', () => {
       ];
     }
 
-    it('clears the session, every ID and the stored cart and wishlist on logout', () => {
+    // CHANGED: the cart stays on this device (CartService keeps it as the guest's cart); the rest is cleared.
+    it('clears the session, every ID and the stored wishlist and addresses on logout, but keeps the cart', () => {
       service.setSession(
         { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER', userTypeId: 2 },
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1 }),
       );
       storePersonalData();
+      localStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
+      localStorage.setItem(STORAGE_KEYS.buyNow, '{"action":"buy"}');
 
       service.clearSession();
 
@@ -485,15 +488,19 @@ describe('AuthService', () => {
       expect(service.userTypeId()).toBeUndefined();
       expect(localStorage.getItem(STORAGE_KEYS.user)).toBeNull();
       expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
-      expect(personalDataKeys()).toEqual([null, null, null, null]);
+      expect(personalDataKeys()).toEqual(['[{"product":{"id":"1"}}]', null, null, null]);
+      expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBe('[{"product":{"id":"2"}}]');
+      expect(localStorage.getItem(STORAGE_KEYS.buyNow)).toBeNull();
     });
 
+    // CHANGED: the cart (and a guest's cart) too.
     it('clears the previous person’s stored data when a different account signs in', () => {
       service.setSession(
         { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER' },
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1 }),
       );
       storePersonalData();
+      localStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
 
       service.setSession(
         { id: '9', email: '', firstName: 'ravi', lastName: '', userType: 'CUSTOMER' },
@@ -503,6 +510,7 @@ describe('AuthService', () => {
       expect(service.userId()).toBe(9);
       expect(service.customerId()).toBe(4);
       expect(personalDataKeys()).toEqual([null, null, null, null]);
+      expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBeNull();
     });
 
     it('keeps the stored data when the same account signs in again', () => {
@@ -544,7 +552,8 @@ describe('AuthService', () => {
       expect(service.user()).toBeNull();
       expect(localStorage.getItem(STORAGE_KEYS.user)).toBeNull();
       expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.cart)).toBeNull();
+      // CHANGED: the cart stays on this device, as at logout.
+      expect(localStorage.getItem(STORAGE_KEYS.cart)).toBe('[]');
     });
   });
 

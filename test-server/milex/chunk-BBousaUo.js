@@ -1,1 +1,0 @@
-function n(t){let e=t.target;return e instanceof HTMLInputElement||e instanceof HTMLSelectElement||e instanceof HTMLTextAreaElement?e.value:null}export{n as t};

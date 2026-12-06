@@ -1,7 +1,7 @@
 <!-- CHANGED: shows visibleImages (failed images are skipped) and reports load errors. -->
 <div class="gallery__main">
   <!-- CHANGED: a "no image" / loading placeholder when there is no image to show. -->
-  @if (visibleImages()[index()]; as image) {
+  @if (shownImage(); as image) {
     <img [src]="image" [alt]="name()" (error)="markFailed(image)" />
   } @else {
     <span class="gallery__placeholder" [class.is-loading]="loading()" role="img" [attr.aria-label]="(loading() ? 'Loading image of ' : 'No image for ') + name()">

@@ -3,7 +3,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ToastService } from '@core/services/toast.service';
@@ -57,10 +57,11 @@ const priceRow = (card: HTMLElement): string =>
   Array.from(card.querySelectorAll('.product-card__price > *'), (part) => (part.textContent ?? '').trim()).join(' ');
 
 /** product_variant/get rows of product 3: the saved variant 9 (with its own image) and variant 10 (out of stock). */
+// CHANGED: variant 9 also has its size ID (SIZE 2, the sizes/get SIZE_ID of "M"), which Move to Cart sends as SIZE.
 const PRODUCT_3_VARIANTS = [
   {
     VARIANT_ID: 9, VARIANT_NAME: 'Classic', PRODUCT_ID: 3, SELLER_ID: 6, PRICE: '949.00', STOCK_QUANTITY: 5,
-    COLOUR_NAME: 'Brown', SIZE_NAME: 'M', MATERIAL_NAME: null, VARIANT_IMAGE: 'variants/brown.png', STATUS: 'ACTIVE',
+    COLOUR_NAME: 'Brown', SIZE: 2, SIZE_NAME: 'M', MATERIAL_NAME: null, VARIANT_IMAGE: 'variants/brown.png', STATUS: 'ACTIVE',
   },
   {
     VARIANT_ID: 10, VARIANT_NAME: 'Slim', PRODUCT_ID: 3, SELLER_ID: 6, PRICE: '899.00', STOCK_QUANTITY: 0,
@@ -320,15 +321,30 @@ describe('Wishlist', () => {
       ignoreImages();
     }
 
+    /**
+     * Answers the category list Move to Cart reads (once per page): the wallet's category 1 is "Fashion" (clothing, so
+     * its size is sent) unless named otherwise; the mug's category 2 is "Kitchen".
+     */
+    // CHANGED (new): only clothing is moved with its size.
+    async function flushCategories(walletCategory = 'Fashion'): Promise<void> {
+      http.expectOne((request) => request.url.endsWith('/all_category/get')).flush({
+        status: 'SUCCESS',
+        data: [{ CATEGORY_ID: 1, CATEGORY_NAME: walletCategory }, { CATEGORY_ID: 2, CATEGORY_NAME: 'Kitchen' }],
+      });
+      await settle();
+    }
+
     it('adds the item to the cart, removes it from the wishlist, then refreshes the wishlist and the cart', async () => {
       await openWithWallet();
       const cart = TestBed.inject(CartService);
 
       moveButton(cards()[0]).click();
       await settle();
+      await flushCategories(); // CHANGED
       const insert = http.expectOne(INSERT_URL);
+      // CHANGED: with SIZE, the saved variant's size ID.
       expect(insert.request.body).toEqual({
-        PRODUCT_ID: 3, SELLER_ID: 6, PRODUCT_VARIANT_ID: 9, QUANTITY: 1, UNIT_PRICE: 899, DISCOUNT: 0, TAX: 0,
+        PRODUCT_ID: 3, SELLER_ID: 6, PRODUCT_VARIANT_ID: 9, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 899, DISCOUNT: 0, TAX: 0,
         TOTAL_AMOUNT: 899, CUSTOMER_ID, CREATED_BY: USER_ID,
       });
       expect(moveButton(cards()[0]).getAttribute('aria-busy')).toBe('true');
@@ -362,6 +378,7 @@ describe('Wishlist', () => {
 
       moveButton(cards()[0]).click();
       await settle();
+      await flushCategories(); // CHANGED
       http.expectOne(INSERT_URL).flush({ message: 'Product is out of stock' }, { status: 400, statusText: 'Bad Request' });
       await settle();
 
@@ -376,6 +393,7 @@ describe('Wishlist', () => {
 
       moveButton(cards()[0]).click();
       await settle();
+      await flushCategories(); // CHANGED
       http.expectOne(INSERT_URL).flush('Shopping cart item added successfully');
       http.expectOne(MANAGE_URL).flush({ message: 'Server busy' }, { status: 503, statusText: 'Service Unavailable' });
       await settle();
@@ -395,6 +413,75 @@ describe('Wishlist', () => {
       moveButton(cards()[1]).click();
       await settle();
       http.expectNone(INSERT_URL);
+    });
+
+    // CHANGED (new): SIZE for each kind of saved variant.
+    describe('SIZE', () => {
+      /** Opens the wallet with these product 3 variants (or a failed product_variant/get), then presses Move to Cart. */
+      // CHANGED: with the wallet's category name ("Fashion": clothing).
+      async function moveWallet(variants: Record<string, unknown>[] | 'error', walletCategory = 'Fashion'): Promise<void> {
+        await openAsCustomer([wishlistRow()]);
+        http.expectOne(BRANDS_URL).flush({ status: 'SUCCESS', data: [] });
+        if (variants === 'error') {
+          http.expectOne(variantUrl(3)).flush('Server error', { status: 500, statusText: 'Server Error' });
+        } else {
+          http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: variants });
+        }
+        await settle();
+        ignoreImages();
+        moveButton(cards()[0]).click();
+        await settle();
+        await flushCategories(walletCategory);
+      }
+      /** The insert body; the insert then fails, so nothing else is requested. */
+      const insertBody = (): unknown => {
+        const insert = http.expectOne(INSERT_URL);
+        insert.flush({ message: 'Product is out of stock' }, { status: 400, statusText: 'Bad Request' });
+        return insert.request.body;
+      };
+
+      // CHANGED: by the product's category (it sent the variant's size for any product).
+      it('sends SIZE null for a product that is not clothing, even when its variant was saved with a size', async () => {
+        await moveWallet(PRODUCT_3_VARIANTS, 'Accessories');
+
+        expect(insertBody()).toMatchObject({ PRODUCT_VARIANT_ID: 9, SIZE: null });
+      });
+
+      // CHANGED (new)
+      // CHANGED: its size is chosen on the product page (from Size Management's sizes), which opens.
+      it('moves nothing when a clothing item\'s variant has no size, and opens its page to choose one', async () => {
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        await moveWallet([{ ...PRODUCT_3_VARIANTS[0], SIZE: null, SIZE_NAME: null }]);
+
+        http.expectNone(INSERT_URL);
+        http.expectNone(MANAGE_URL);
+        expect(toast.current()).toEqual({ type: 'error', message: 'Please select a size for Leather Wallet.' });
+        expect(navigate).toHaveBeenCalledWith(['/products', '3']);
+        expect(cards()).toHaveLength(1);
+        expect(moveButton(cards()[0]).disabled).toBe(false);
+      });
+
+      it('reads the variants again when the page could not, and sends the saved variant\'s size', async () => {
+        await moveWallet('error');
+
+        http.expectNone(INSERT_URL);
+        http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: PRODUCT_3_VARIANTS });
+        expect(insertBody()).toMatchObject({ PRODUCT_VARIANT_ID: 9, SIZE: 2 });
+      });
+
+      it('moves nothing when the saved variant\'s size has no ID', async () => {
+        await moveWallet([{ ...PRODUCT_3_VARIANTS[0], SIZE: null }]);
+        // The page could not tell its SIZE, so the variants are read again before saying so.
+        http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: [{ ...PRODUCT_3_VARIANTS[0], SIZE: null }] });
+        await settle();
+
+        http.expectNone(INSERT_URL);
+        expect(toast.current()).toEqual({
+          type: 'error', message: 'Leather Wallet cannot be moved to your cart right now. Size details are missing.',
+        });
+        expect(cards()).toHaveLength(1);
+        expect(moveButton(cards()[0]).disabled).toBe(false);
+      });
     });
   });
 
@@ -450,5 +537,64 @@ describe('Wishlist', () => {
     expect(cards()).toHaveLength(1);
     expect(text(cards()[0].querySelector('h2'))).toBe('Leather Wallet');
     expect(moveButton(cards()[0]).textContent).toContain('Add to Cart');
+  });
+
+  // CHANGED (new): a guest's Add to Cart adds a guest row (no Login); clothing opens its page to choose a size.
+  describe('a guest\'s Add to Cart', () => {
+    async function openAsGuest(): Promise<void> {
+      localStorage.setItem('milex.wishlist', JSON.stringify(['3', '4']));
+      fixture = TestBed.createComponent(Wishlist);
+      fixture.detectChanges();
+      http.expectOne('/api/products/get?STATUS=ACTIVE').flush({
+        status: 'SUCCESS',
+        data: [
+          { PRODUCT_ID: 3, VARIANT_ID: 9, SELLER_ID: 6, CATEGORY_ID: 1, PRODUCT_NAME: 'Leather Wallet', SELLING_PRICE: '999.00', PRICE: '1299.00', STOCK_QUANTITY: 20, IS_ACTIVE: 'ACTIVE' },
+          { PRODUCT_ID: 4, VARIANT_ID: 12, SELLER_ID: 7, CATEGORY_ID: 2, PRODUCT_NAME: 'Travel Mug', SELLING_PRICE: '450.00', PRICE: '500.00', STOCK_QUANTITY: 8, IS_ACTIVE: 'ACTIVE' },
+        ],
+      });
+      await settle();
+      ignoreImages();
+    }
+    const cardNamed = (name: string): HTMLElement => cards().find((card) => text(card.querySelector('h2')) === name)!;
+    const flushCategories = async (): Promise<void> => {
+      http.expectOne((request) => request.url.endsWith('/all_category/get')).flush({
+        status: 'SUCCESS',
+        data: [{ CATEGORY_ID: 1, CATEGORY_NAME: 'Fashion' }, { CATEGORY_ID: 2, CATEGORY_NAME: 'Kitchen' }],
+      });
+      await settle();
+    };
+
+    it('adds a product that is not clothing to the guest\'s cart with its own variant, seller and price', async () => {
+      await openAsGuest();
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+
+      moveButton(cardNamed('Travel Mug')).click();
+      await settle();
+      await flushCategories();
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(TestBed.inject(CartService).guestItems()).toEqual([
+        expect.objectContaining({
+          product: expect.objectContaining({ id: '4', price: 450 }),
+          quantity: 1,
+          guest: expect.objectContaining({ variantId: 12, sellerId: 7, sizeId: null, unitPrice: 450 }),
+        }),
+      ]);
+      expect(text()).toContain('Travel Mug added to your cart');
+      http.expectNone((request) => request.url.includes('/shopping_cart/'));
+    });
+
+    it('opens a clothing product\'s page to choose its size, adding nothing', async () => {
+      await openAsGuest();
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+
+      moveButton(cardNamed('Leather Wallet')).click();
+      await settle();
+      await flushCategories();
+
+      expect(navigate).toHaveBeenCalledWith(['/products', '3']);
+      expect(toast.current()).toEqual({ type: 'error', message: 'Please select a size for Leather Wallet.' });
+      expect(TestBed.inject(CartService).items()).toEqual([]);
+    });
   });
 });

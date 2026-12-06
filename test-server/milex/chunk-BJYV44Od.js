@@ -1,1 +1,0 @@
-var o=[{path:``,title:`Place Order`,loadComponent:()=>import(`./chunk-DtIjTFMN.js`).then(t=>t.Checkout)}];export{o as CHECKOUT_ROUTES};

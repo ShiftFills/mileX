@@ -2,6 +2,8 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
+import { CartItem } from '@shared/models';
+import { AuthService } from './auth.service';
 import { ProductCatalogService } from './product-catalog.service';
 import { CartService } from './cart.service';
 
@@ -43,6 +45,7 @@ describe('CartService', () => {
 
   beforeEach(() => {
     localStorage.removeItem(STORAGE_KEYS.cart);
+    localStorage.removeItem(STORAGE_KEYS.guestCart);
     TestBed.configureTestingModule({
       providers: [provideHttpClient(), provideHttpClientTesting()],
     });
@@ -55,6 +58,7 @@ describe('CartService', () => {
   afterEach(() => {
     http.verify();
     localStorage.removeItem(STORAGE_KEYS.cart);
+    localStorage.removeItem(STORAGE_KEYS.guestCart);
   });
 
   it('keeps cart state and derived totals synchronized after add, quantity update, and remove', () => {
@@ -299,5 +303,282 @@ describe('CartService', () => {
 
     cart.remove(product.id, '70');
     expect(cart.items().map((item) => item.apiDetails?.cartId)).toEqual(['71']);
+  });
+
+  // CHANGED (new): a guest adds to the cart without signing in.
+  describe('a guest\'s rows', () => {
+    /** A guest's row of product `productId`, variant `variantId` and size `sizeId`: ₹500 each, 4 in stock. */
+    function guestRow(productId: string, variantId: number, sizeId: number | null, quantity = 1): CartItem {
+      return {
+        product: { ...productById(catalog, productId), price: 500, stockLeft: 4 },
+        quantity,
+        guest: {
+          variantId, sellerId: 44, sizeId, unitPrice: 500,
+          variant: { id: String(variantId), name: 'Black', ...(sizeId !== null ? { size: 'M', sizeId } : {}) },
+          addedAt: 1,
+        },
+      };
+    }
+
+    it('keeps one row per product, variant and size, adding to its quantity up to what can be ordered', () => {
+      expect(cart.addGuestItem(guestRow('5', 6, 2))).toBe(true);
+      expect(cart.addGuestItem(guestRow('5', 6, 3))).toBe(true);
+      expect(cart.addGuestItem(guestRow('5', 6, 2, 2))).toBe(true);
+      // 3 + 2 is more than the 4 in stock; an out-of-stock product is never added.
+      expect(cart.addGuestItem(guestRow('5', 6, 2, 2))).toBe(false);
+      const outOfStock = guestRow('4', 15, null);
+      expect(cart.addGuestItem({ ...outOfStock, product: { ...outOfStock.product, inStock: false } })).toBe(false);
+
+      expect(cart.guestItems().map((row) => [row.guest?.sizeId, row.quantity])).toEqual([[2, 3], [3, 1]]);
+      expect(cart.count()).toBe(4);
+      expect(cart.subtotal()).toBe(2000);
+      // Saved under their own key, never the customer's cart key.
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(2);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]')).toEqual([]);
+    });
+
+    it('changes and removes only the row of that variant and size', () => {
+      cart.addGuestItem(guestRow('5', 6, 2));
+      cart.addGuestItem(guestRow('5', 6, 3));
+
+      cart.setItemQuantity(cart.guestItems()[1]!, 4);
+      cart.setItemQuantity(cart.guestItems()[1]!, 5); // more than the stock: unchanged
+      expect(cart.guestItems().map((row) => row.quantity)).toEqual([1, 4]);
+
+      cart.removeItem(cart.guestItems()[0]!);
+      expect(cart.guestItems().map((row) => row.guest?.sizeId)).toEqual([3]);
+      cart.removeItem(cart.guestItems()[0]!);
+      expect(cart.items()).toEqual([]);
+      expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBeNull();
+    });
+
+    it('restores them at once after a reload (before any catalog load), skipping invalid entries', () => {
+      cart.addGuestItem(guestRow('5', 6, 2, 2));
+      const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]') as unknown[];
+      localStorage.setItem(
+        STORAGE_KEYS.guestCart,
+        JSON.stringify([...stored, { product: { id: '4', name: 'x', price: 1 }, quantity: 1, guest: { variantId: 0 } }, 'junk']),
+      );
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      const restored = TestBed.inject(CartService);
+      const controller = TestBed.inject(HttpTestingController);
+
+      expect(restored.guestItems()).toHaveLength(1);
+      expect(restored.items()[0]).toMatchObject({
+        product: { id: '5', price: 500 },
+        quantity: 2,
+        guest: { variantId: 6, sellerId: 44, sizeId: 2, unitPrice: 500, variant: { size: 'M', sizeId: 2 } },
+      });
+      expect(restored.badgeCount()).toBe(2);
+
+      // The catalog load keeps them as they were added (the variant's price, not the product's).
+      TestBed.inject(ProductCatalogService).load();
+      controller.expectOne((request) => request.url.endsWith('/products/get')).flush(PRODUCTS_RESPONSE);
+      expect(restored.items().map((row) => [row.product.id, row.product.price, row.quantity])).toEqual([['5', 500, 2]]);
+      controller.verify();
+    });
+
+    // CHANGED (new): the main product (no variant), of a product without a seller.
+    it('keeps a main product row (no variant or seller) apart from its variant\'s row, also after a reload', () => {
+      const variantRow = guestRow('5', 6, 2);
+      const mainRow: CartItem = { ...variantRow, guest: { ...variantRow.guest!, variantId: null, sellerId: null, variant: { size: 'M', sizeId: 2 } } };
+      cart.addGuestItem(mainRow);
+      cart.addGuestItem(variantRow);
+      cart.addGuestItem(mainRow);
+      expect(cart.guestItems().map((row) => [row.guest?.variantId, row.quantity])).toEqual([[null, 2], [6, 1]]);
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      const restored = TestBed.inject(CartService);
+      expect(restored.guestItems().map((row) => [row.guest?.variantId, row.guest?.sellerId, row.quantity])).toEqual([
+        [null, null, 2],
+        [6, 44, 1],
+      ]);
+    });
+
+    it('keeps them next to a customer\'s rows from shopping_cart/get, even for the same product', () => {
+      cart.addGuestItem(guestRow('4', 15, null));
+      const product = productById(catalog, '4');
+      cart.mergeFetchedItems([{
+        product,
+        quantity: 1,
+        apiDetails: {
+          cartId: '70', sellerId: 12, customerId: 3, originalQuantity: 1, unitPrice: product.price,
+          cartDiscount: 0, productDiscount: 0, tax: 0, totalAmount: product.price, saveForLater: false,
+        },
+      }]);
+      answerStatus(4);
+
+      expect(cart.items().map((row) => row.apiDetails?.cartId ?? 'guest')).toEqual(['70', 'guest']);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(1);
+    });
+  });
+
+  // CHANGED (new): signing out keeps the customer's cart on this device; signing in gives it back to that account only.
+  describe('sign-out and sign-in', () => {
+    const SESSION_KEYS = [STORAGE_KEYS.user, STORAGE_KEYS.accessToken, STORAGE_KEYS.cartImages];
+    afterEach(() => SESSION_KEYS.forEach((key) => localStorage.removeItem(key)));
+
+    function signIn(customerId: number, userId = 3): void {
+      const claims = btoa(JSON.stringify({ USER_ID: userId, CUSTOMER_ID: customerId })).replace(/=/g, '');
+      TestBed.inject(AuthService).setSession(
+        { id: String(userId), email: '', firstName: 'asha', lastName: '', userType: 'CUSTOMER' },
+        `header.${claims}.signature`,
+      );
+      TestBed.tick();
+    }
+
+    function signOut(): void {
+      TestBed.inject(AuthService).clearSession();
+      TestBed.tick();
+    }
+
+    /**
+     * Customer 4's shopping_cart/get row `cartId`: product `productId` (its own image `imageKey`), variant `variantId`
+     * (null: the main product) in size `sizeId`, `quantity` × `unitPrice`, seller 44 (none for the main product).
+     */
+    function customerRow(
+      cartId: string, productId: string, variantId: number | null, sizeId: number | null, quantity: number, unitPrice: number,
+      saveForLater = false,
+    ): CartItem {
+      return {
+        product: { ...productById(catalog, productId), price: unitPrice, originalPrice: 999, imageKey: `products/${productId}.png`, stockLeft: 6 },
+        quantity,
+        apiDetails: {
+          cartId, customerId: 4, originalQuantity: quantity, unitPrice, cartDiscount: 0, productDiscount: 0, tax: 0,
+          totalAmount: unitPrice * quantity, saveForLater,
+          ...(variantId !== null ? { sellerId: 44 } : {}),
+          ...(variantId !== null
+            ? { variant: { id: String(variantId), name: 'Blue', ...(sizeId !== null ? { size: 'M', sizeId } : {}) } }
+            : {}),
+        },
+      };
+    }
+
+    /** Loads customer 4's cart (rows 70 and 71, and 72 saved for later) as a page would. */
+    function loadCustomerCart(): void {
+      cart.mergeFetchedItems([
+        customerRow('70', '5', 32, 2, 2, 899),
+        customerRow('71', '3', null, null, 1, 75000),
+        customerRow('72', '4', 15, null, 1, 749, true),
+      ]);
+      answerStatus(5);
+      answerStatus(3);
+    }
+
+    const guestView = (rows: readonly CartItem[]) => rows.map((row) => ({
+      product: row.product.id, variantId: row.guest?.variantId, sellerId: row.guest?.sellerId, sizeId: row.guest?.sizeId,
+      quantity: row.quantity, unitPrice: row.guest?.unitPrice, price: row.product.price, image: row.product.imageKey,
+      from: row.guest?.fromCustomerId,
+    }));
+    const KEPT = [
+      { product: '5', variantId: 32, sellerId: 44, sizeId: 2, quantity: 2, unitPrice: 899, price: 899, image: 'products/5.png', from: 4 },
+      { product: '3', variantId: null, sellerId: null, sizeId: null, quantity: 1, unitPrice: 75000, price: 75000, image: 'products/3.png', from: 4 },
+    ];
+
+    /** A new page load (the services are created again from what is saved on this device). */
+    function reload(): CartService {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      const restored = TestBed.inject(CartService);
+      http = TestBed.inject(HttpTestingController);
+      TestBed.tick();
+      return restored;
+    }
+
+    it('keeps the customer\'s rows as guest rows at logout, with their variant, size, image, quantity and price, after a reload too', () => {
+      signIn(4);
+      loadCustomerCart();
+      expect(cart.savedItems()).toHaveLength(1);
+
+      signOut();
+
+      expect(guestView(cart.items())).toEqual(KEPT);
+      expect(cart.items().every((row) => row.apiDetails === undefined)).toBe(true);
+      expect(cart.items()[0]?.guest?.variant).toMatchObject({ id: '32', name: 'Blue', size: 'M', sizeId: 2 });
+      expect(cart.count()).toBe(3);
+      expect(cart.subtotal()).toBe(2 * 899 + 75000);
+      // Saved for later is the account's.
+      expect(cart.savedItems()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? 'null')).toEqual([]);
+
+      const restored = reload();
+      expect(guestView(restored.items())).toEqual(KEPT);
+      expect(restored.badgeCount()).toBe(3);
+    });
+
+    it('keeps the rows saved on this device when no page read the cart after a reload', () => {
+      signIn(4);
+      loadCustomerCart();
+      const local = { product: { id: '6' }, quantity: 1 };
+      localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify([...JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]'), local]));
+
+      // Signed in after a reload (Home page: neither the catalog nor the cart is loaded), then logout.
+      const restored = reload();
+      TestBed.inject(AuthService).clearSession();
+      TestBed.tick();
+
+      expect(guestView(restored.items())).toEqual(KEPT);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? 'null')).toEqual([local]);
+      // The catalog load restores the device's own row once; the customer's rows are not added again.
+      TestBed.inject(ProductCatalogService).load();
+      http.expectOne((request) => request.url.endsWith('/products/get')).flush(PRODUCTS_RESPONSE);
+      expect(restored.items().map((row) => [row.product.id, row.guest ? 'guest' : 'local', row.quantity])).toEqual([
+        ['5', 'guest', 2], ['3', 'guest', 1], ['6', 'local', 1],
+      ]);
+      expect(restored.count()).toBe(4);
+    });
+
+    it('lets the guest add, change and remove rows after logout, and keeps every change after a reload', () => {
+      signIn(4);
+      loadCustomerCart();
+      signOut();
+
+      const [kept5, kept3] = cart.items();
+      cart.setItemQuantity(kept5!, 3);
+      cart.removeItem(kept3!);
+      cart.addGuestItem({
+        product: { ...productById(catalog, '10'), price: 75000 }, quantity: 1,
+        guest: { variantId: null, sellerId: 9, sizeId: null, unitPrice: 75000, addedAt: 1 },
+      });
+
+      const restored = reload();
+      expect(restored.items().map((row) => [row.product.id, row.quantity, row.guest?.fromCustomerId])).toEqual([
+        ['5', 3, 4], ['10', 1, undefined],
+      ]);
+    });
+
+    it('shows a kept row once when the same customer signs in again and the cart is read', () => {
+      signIn(4);
+      loadCustomerCart();
+      signOut();
+      signIn(4);
+
+      // Nothing is dropped at sign-in: the rows are this customer's.
+      expect(cart.guestItems()).toHaveLength(2);
+      // Row 70 is still in the cart; row 71 is not (it was removed elsewhere), so it waits to be moved back.
+      cart.mergeFetchedItems([customerRow('70', '5', 32, 2, 2, 899)]);
+
+      expect(cart.items().map((row) => row.apiDetails?.cartId ?? `kept ${row.product.id}`)).toEqual(['70', 'kept 3']);
+      expect(cart.count()).toBe(3);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(1);
+    });
+
+    it('never gives a customer\'s kept rows to another account, but keeps a guest\'s own rows', () => {
+      signIn(4);
+      loadCustomerCart();
+      signOut();
+      cart.addGuestItem({
+        product: { ...productById(catalog, '10'), price: 75000 }, quantity: 1,
+        guest: { variantId: null, sellerId: 9, sizeId: null, unitPrice: 75000, addedAt: 1 },
+      });
+
+      signIn(7, 8);
+
+      expect(cart.items().map((row) => [row.product.id, row.guest?.fromCustomerId])).toEqual([['10', undefined]]);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(1);
+    });
   });
 });

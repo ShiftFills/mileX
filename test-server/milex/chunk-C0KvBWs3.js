@@ -1,1 +1,0 @@
-var o=[{path:``,title:`Shopping Cart`,loadComponent:()=>import(`./chunk-D_khXnAi.js`).then(t=>t.Cart)}];export{o as CART_ROUTES};

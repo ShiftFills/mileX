@@ -35,6 +35,21 @@ describe('Button', () => {
     expect(button.disabled).toBe(true);
   });
 
+  // CHANGED (new)
+  it('reads as disabled with disabledInteractive but still reports its clicks', () => {
+    let clicks = 0;
+    component.clicked.subscribe(() => clicks++);
+    const button = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    expect(button.hasAttribute('aria-disabled')).toBe(false);
+
+    fixture.componentRef.setInput('disabledInteractive', true);
+    fixture.detectChanges();
+    button.click();
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.disabled).toBe(false);
+    expect(clicks).toBe(1);
+  });
+
   it('applies the compact size without changing the small size class', () => {
     fixture.componentRef.setInput('size', 'compact');
     fixture.detectChanges();

@@ -42,12 +42,38 @@ const SHELF_PRODUCTS = 8;
 /** Categories are checked in order; empty ones are skipped, so look at a few more than SHELF_COUNT. */
 const SHELF_CANDIDATES = 4;
 
+/**
+ * The shelves' artwork: the design's static images, not from the API. `home` is the living-room photo (the styles
+ * mirror, zoom and tint it as in the design), `electronics` the design's own SVG.
+ */
+// CHANGED (new): replaces the "Section - HeroPromoBanner.svg" background, which the browser dropped (spaces in an
+// unquoted CSS url()), so the shelves showed no image.
+const SHELF_ART = {
+  home: './images/home-outdoor.jpg',
+  electronics: './images/consumer-electronics.svg',
+} as const;
+type ShelfArt = keyof typeof SHELF_ART;
+/** Category names that get the electronics artwork. */
+const ELECTRONICS_CATEGORY = /electronic|gadget|mobile|phone|laptop|computer|camera|audio/i;
+
 interface CategoryShelf {
   title: string;
-  image: string;
+  // CHANGED: the shelf's artwork (it was an image URL).
+  art: ShelfArt;
   category: string;
   categoryId: string;
   products: Product[];
+}
+
+/**
+ * One artwork per shelf, as in the design: the electronics one goes to the first electronics category (with none, to
+ * the second shelf, its place in the design), the home one to the other shelf.
+ */
+// CHANGED (new)
+function withArt(shelves: readonly Omit<CategoryShelf, 'art'>[]): CategoryShelf[] {
+  const match = shelves.findIndex((shelf) => ELECTRONICS_CATEGORY.test(shelf.title));
+  const electronicsAt = match >= 0 ? match : 1;
+  return shelves.map((shelf, index) => ({ ...shelf, art: index === electronicsAt ? 'electronics' : 'home' }));
 }
 
 @Component({
@@ -61,6 +87,7 @@ interface CategoryShelf {
 })
 export class HomeShowcases {
   protected readonly routes = APP_ROUTES;
+  protected readonly shelfArt = SHELF_ART;
   readonly categories = input<readonly ProductLookupOption[]>([]);
   // CHANGED: no wishlist heart on the Home page cards, so WishlistService is no longer used here.
   // CHANGED (new): the image of each product card and shelf item (signed S3 URL from its PRODUCT_IMAGE).
@@ -158,9 +185,8 @@ export class HomeShowcases {
                 .loadListingPage({ ...HOME_PRODUCT_FILTERS, categoryId: Number(category.id) }, 1, SHELF_PRODUCTS)
                 .pipe(
                   map(
-                    (page): CategoryShelf => ({
+                    (page): Omit<CategoryShelf, 'art'> => ({
                       title: category.label,
-                      image: './images/Section - HeroPromoBanner.svg',
                       category: `category-${category.id}`,
                       categoryId: category.id,
                       products: activeProducts(page.items, SHELF_PRODUCTS),
@@ -171,10 +197,13 @@ export class HomeShowcases {
                 ),
             ),
           ).pipe(
+            // CHANGED: then each shelf gets its artwork.
             map((shelves) =>
-              shelves
-                .filter((shelf): shelf is CategoryShelf => shelf !== null && shelf.products.length > 0)
-                .slice(0, SHELF_COUNT),
+              withArt(
+                shelves
+                  .filter((shelf): shelf is Omit<CategoryShelf, 'art'> => shelf !== null && shelf.products.length > 0)
+                  .slice(0, SHELF_COUNT),
+              ),
             ),
           );
         }),

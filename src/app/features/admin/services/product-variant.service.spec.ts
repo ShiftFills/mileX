@@ -87,6 +87,7 @@ describe('ProductVariantService.loadProductVariants', () => {
       sizeName: '',
       colorName: '',
       materialName: '',
+      sizeId: null,
       // The shared reader is unchanged: the file name stays as sent (the page builds the URL).
       imagePath: 'Screenshot 2026-10-21 151737.png',
     });
@@ -113,7 +114,24 @@ describe('ProductVariantService.loadProductVariants', () => {
       color: '1',
       material: '3',
       weight: '0.25',
+      sizeId: 2,
     });
+  });
+
+  // CHANGED (new): the size ID shopping_cart/insert sends as SIZE.
+  it('reads the size ID from SIZE_ID, else a whole-number SIZE, and none from a size sent as text', () => {
+    let variants: ProductVariant[] | undefined;
+    service.loadProductVariants(13).subscribe((result) => (variants = result));
+
+    http.expectOne(variantUrl(13, 0)).flush(success([
+      variantRow(31, { SIZE_ID: 4, SIZE: 'L', SIZE_NAME: 'L' }),
+      variantRow(32, { SIZE: '3', SIZE_NAME: 'S' }),
+      variantRow(33, { SIZE: 'M' }),
+      variantRow(34, { SIZE: 0 }),
+      variantRow(35),
+    ]));
+
+    expect(variants?.map(({ sizeId }) => sizeId)).toEqual([4, 3, null, null, null]);
   });
 
   it('returns every status, so the caller decides which variants to show', () => {
@@ -196,3 +214,4 @@ describe('ProductVariantService.loadProductVariants', () => {
     http.expectNone((request) => request.url.endsWith('/product_variant/get'));
   });
 });
+

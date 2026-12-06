@@ -19,7 +19,9 @@
     color: var(--color-primary-contrast);
   }
 
-  &:disabled {
+  // CHANGED: also a button that only looks disabled (Button's disabledInteractive) and still says why when clicked.
+  &:disabled,
+  &[aria-disabled='true'] {
     opacity: 0.55;
     cursor: not-allowed;
   }

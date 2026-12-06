@@ -243,4 +243,23 @@ describe('DeliveryAddressPage checkout rows', () => {
     await confirm();
     expect(navigate).toHaveBeenCalledWith(['/checkout/payment']);
   });
+
+  // CHANGED (new): each row's own colour and size (COLOUR_NAME / SIZE_NAME of shopping_cart/get), two of one product too.
+  it('shows each row\'s colour and size, for two options of the same product', async () => {
+    const shirt = (cartId: number, variantId: number, colour: string, size: string) => ({
+      ...cartRow(cartId, 7, 'Casual Shirt', '899.00', 1), PRODUCT_VARIANT_ID: variantId, VARIANT_ID: variantId,
+      VARIANT_NAME: `${colour} ${size}`, COLOUR_NAME: colour, SIZE_NAME: size,
+    });
+    TestBed.inject(ShoppingCartService).getCart(4).subscribe((items) => TestBed.inject(CartService).mergeFetchedItems(items));
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({
+      success: true,
+      data: [shirt(110, 52, 'White', 'M'), shirt(111, 55, 'Blue', 'L')],
+    });
+    flushProductChecks();
+    await open('/checkout/address');
+
+    expect(summaryNames()).toEqual(['Casual Shirt', 'Casual Shirt']);
+    expect(Array.from(root.querySelectorAll('.order-summary__info'), (info) =>
+      info.querySelector('.order-summary__meta')?.textContent?.trim())).toEqual(['White • Size M', 'Blue • Size L']);
+  });
 });

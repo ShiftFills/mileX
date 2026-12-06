@@ -112,6 +112,23 @@
     content: '';
   }
 
+  // CHANGED (new): a size out of stock in the selected colour cannot be chosen.
+  &__chip:disabled { cursor: not-allowed; }
+
+  // CHANGED (new): "Please select a size." under the sizes (same as the Product View's .product-detail__error).
+  &__error {
+    margin: var(--space-2) 0 0;
+    color: var(--color-danger);
+    font-size: var(--text-xs);
+  }
+
+  // CHANGED (new): "No sizes available right now." for a clothing product whose variants have no size.
+  &__note {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+  }
+
   &__chip.is-unavailable { border-style: dashed; }
   &__chip.is-unavailable,
   &__swatch.is-unavailable { color: var(--color-text-muted); }

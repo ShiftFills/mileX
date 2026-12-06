@@ -16,9 +16,9 @@ import { Card } from '@shared/components/card/card';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Stepper } from '@shared/components/stepper/stepper';
-import { CartItem, PlaceOrderPayload, PlaceOrderResult, Product } from '@shared/models';
+import { CartItem, PlaceOrderPayload, PlaceOrderResult } from '@shared/models';
 import { finalize } from 'rxjs';
-import { CheckoutLinesService } from '../../services/checkout-lines.service';
+import { CheckoutLinesService, cartRowOptions } from '../../services/checkout-lines.service';
 
 /** Which logos the template shows for a method; the API only returns the id and the name. */
 export type PaymentMethodKind = 'upi' | 'card' | 'netbanking' | 'wallet' | 'cod';
@@ -208,8 +208,11 @@ export class PaymentPage {
     this.chosenMethodId.set(id);
   }
 
-  protected variantOf(product: Product): { color?: string; size?: string } {
-    return { color: product.colors?.[0]?.name, size: product.sizes?.[0] && `Size ${product.sizes[0]}` };
+  // CHANGED: the colour and size of the variant in the cart row (as on Delivery Address); the product's own colour /
+  // size only for a row without them.
+  protected variantOf(item: CartItem): { color?: string; size?: string } {
+    const { color, size } = cartRowOptions(item);
+    return { color, size: size && `Size ${size}` };
   }
 
   /**

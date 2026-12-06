@@ -28,6 +28,8 @@ export interface ProductVariant {
   sizeName: string;
   colorName: string;
   materialName: string;
+  // CHANGED (new): the size's lookup ID (SIZE_ID of sizes/get), sent to shopping_cart/insert as SIZE; null when unknown.
+  sizeId: number | null;
 }
 
 export interface ProductVariantPage {
@@ -201,6 +203,21 @@ function numericValue(record: Record<string, unknown>, keys: readonly string[]):
   return number;
 }
 
+// CHANGED (new): reads the size ID the cart needs.
+/**
+ * The variant's size ID: SIZE_ID, else SIZE (or VARIANT_SIZE) when it is a whole number. product_variant/get sends
+ * the sizes/get SIZE_ID in SIZE (e.g. SIZE 2, SIZE_NAME "M"); a size sent only as text ("M") has no ID (null).
+ */
+function sizeIdValue(record: Record<string, unknown>): number | null {
+  for (const key of ['SIZE_ID', 'VARIANT_SIZE_ID', 'SIZE', 'VARIANT_SIZE']) {
+    const value = firstValue(record, [key]);
+    const id =
+      typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+    if (Number.isSafeInteger(id) && id > 0) return id;
+  }
+  return null;
+}
+
 function metadataNumber(
   sources: readonly Record<string, unknown>[],
   keys: readonly string[],
@@ -247,6 +264,8 @@ function mapVariant(value: unknown): ProductVariant {
     sizeName: optionalTextValue(value, ['SIZE_NAME']),
     colorName: optionalTextValue(value, ['COLOUR_NAME', 'COLOR_NAME']),
     materialName: optionalTextValue(value, ['MATERIAL_NAME']),
+    // CHANGED (new): the size ID shopping_cart/insert sends as SIZE.
+    sizeId: sizeIdValue(value),
   };
 }
 
@@ -393,7 +412,6 @@ export class ProductVariantService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly lookupRequests = new Map<ProductVariantLookup, Observable<ProductVariantLookupOption[]>>();
-
   loadLookup(lookup: ProductVariantLookup): Observable<ProductVariantLookupOption[]> {
     const cached = this.lookupRequests.get(lookup);
     if (cached) return cached;

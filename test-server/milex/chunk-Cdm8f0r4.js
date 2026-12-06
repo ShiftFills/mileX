@@ -1,1 +1,0 @@
-var e=[{path:``,title:`My orders`,loadComponent:()=>import(`./chunk-BAXITDZs.js`).then(t=>t.OrderList)},{path:`:id/tracking`,title:`Shipment tracking`,loadComponent:()=>import(`./chunk-BAjpq3Io.js`).then(t=>t.ShipmentTrackingPage)},{path:`:id`,title:`Order details`,loadComponent:()=>import(`./chunk-mBLZMRcN.js`).then(t=>t.OrderDetail)}];export{e as ORDER_ROUTES};

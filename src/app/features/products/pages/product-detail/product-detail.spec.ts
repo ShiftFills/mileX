@@ -6,6 +6,7 @@ import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ToastService } from '@core/services/toast.service';
 import { WishlistService } from '@core/services/wishlist.service';
+import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { CartItem } from '@shared/models';
 import { ProductDetail } from './product-detail';
 
@@ -62,13 +63,28 @@ const PRODUCT_5_VARIANTS = [
     VARIANT_NAME: 'Brown', PRICE: '899.00', STOCK_QUANTITY: 3, BARCODE: '8901234',
     SIZE: 2, SIZE_NAME: 'M', COLOR: 4, COLOUR_NAME: 'Brown', MATERIAL: 3, MATERIAL_NAME: 'Leather', WEIGHT: '0.25',
   }),
+  // CHANGED: with its size ID (SIZE 3), which shopping_cart/insert sends as SIZE.
   variantRow(33, {
     VARIANT_NAME: 'Grey', PRICE: '850.00', STOCK_QUANTITY: 10, SELLER_ID: null, SELLER_NAME: null,
-    COLOUR_NAME: 'Grey', SIZE_NAME: 'L',
+    COLOUR_NAME: 'Grey', SIZE: 3, SIZE_NAME: 'L',
   }),
   variantRow(34, { VARIANT_NAME: 'Retired colour', STOCK_QUANTITY: 9, STATUS: 'INACTIVE' }),
   variantRow(35, { VARIANT_NAME: 'Other product variant', STOCK_QUANTITY: 9, PRODUCT_ID: 6 }),
 ];
+
+/**
+ * Admin Size Management's size list (sizes/get), which the page reads for clothing: S 1, M 2 and L 3, the size IDs
+ * the variants above send as SIZE.
+ */
+// CHANGED (new)
+const SIZES_URL = '/api/sizes/get?SIZE_ID=-1';
+const SIZE_LIST = {
+  status: 'SUCCESS',
+  message: 'Sizes fetched successfully',
+  data: [{ SIZE_ID: 1, SIZE_NAME: 'S' }, { SIZE_ID: 2, SIZE_NAME: 'M' }, { SIZE_ID: 3, SIZE_NAME: 'L' }],
+};
+/** How the size list answers: a response body, 'refused' (401, as for a guest today) or 'error' (500). */
+type SizesAnswer = object | 'refused' | 'error';
 
 /** products/get rows: the full catalog ("You may also like"), and each product's own row. */
 const PRODUCT_ROWS: Record<string, unknown>[] = [
@@ -125,7 +141,7 @@ describe('ProductDetail', () => {
   });
 
   // CHANGED (new): DOM helpers for the variant tests.
-  const text = (selector: string): string =>
+  const text =(selector: string): string =>
     (fixture.nativeElement.querySelector(selector)?.textContent ?? '').replace(/\s+/g, ' ').trim();
   const texts = (selector: string): string[] =>
     Array.from(fixture.nativeElement.querySelectorAll(selector) as NodeListOf<HTMLElement>, (element) =>
@@ -164,12 +180,64 @@ describe('ProductDetail', () => {
   };
 
   /** Opens product 5 ("Wireless Mouse", ₹799, seller 26) and answers its variants request. */
-  function openProduct5(response: object = { status: 'SUCCESS', data: PRODUCT_5_VARIANTS }): void {
-    fixture.componentRef.setInput('id', '5');
+  // CHANGED: product 5 is in category 3, "Fashion" (clothing) in these tests.
+  // CHANGED: and its size list (null: left unanswered).
+  function openProduct5(
+    response: object = { status: 'SUCCESS', data: PRODUCT_5_VARIANTS },
+    sizes: SizesAnswer | null = SIZE_LIST,
+  ): void {
+    openProduct(5, response, sizes);
+  }
+
+  /** Opens a product and answers its variants request. Products 3, 4 and 10 are Electronics; 5 and 6 are Fashion. */
+  // CHANGED (new)
+  // CHANGED: then the size list, if the page asked for it (null: left unanswered).
+  function openProduct(productId: number, response: object, sizes: SizesAnswer | null = SIZE_LIST): void {
+    fixture.componentRef.setInput('id', String(productId));
     fixture.detectChanges();
-    flushProduct(5);
-    http.expectOne(variantUrl(5)).flush(response);
+    flushProduct(productId);
+    http.expectOne(variantUrl(productId)).flush(response);
     fixture.detectChanges();
+    if (sizes !== null) flushSizes(sizes);
+  }
+
+  /** Answers the size list request (sizes/get), if the page made one. */
+  // CHANGED (new)
+  function flushSizes(answer: SizesAnswer = SIZE_LIST): void {
+    for (const request of http.match(SIZES_URL)) {
+      if (answer === 'refused') {
+        request.flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+      } else if (answer === 'error') {
+        request.flush('Server error', { status: 500, statusText: 'Server Error' });
+      } else {
+        request.flush(answer);
+      }
+    }
+    fixture.detectChanges();
+  }
+
+  /** The page as it opens again after Login (returnUrl), for a signed-in customer, with these variants. */
+  // CHANGED (new): shared by the guest tests (it was Buy Now's own), with the variants as a parameter.
+  // CHANGED: and the size list.
+  function reopenSignedIn(
+    productId: number,
+    variants: Record<string, unknown>[] = PRODUCT_5_VARIANTS,
+    sizes: SizesAnswer = SIZE_LIST,
+  ): void {
+    fixture.destroy();
+    TestBed.inject(AuthService).setSession(
+      { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+      tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+    );
+    fixture = TestBed.createComponent(ProductDetail);
+    component = fixture.componentInstance as unknown as ProductDetailHarness;
+    fixture.componentRef.setInput('id', String(productId));
+    fixture.detectChanges();
+    http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+    flushProduct(productId);
+    http.expectOne(variantUrl(productId)).flush({ status: 'SUCCESS', data: variants });
+    fixture.detectChanges();
+    flushSizes(sizes);
   }
 
   // CHANGED (new): product, variant and related-product images from S3 (s3/images/<key> on the S3 API base).
@@ -208,20 +276,316 @@ describe('ProductDetail', () => {
       expect(mainImage()).not.toContain('latest-gadgets');
     });
 
-    it('shows a selected variant\'s own S3 image first, and in its variant card and details', () => {
+    // CHANGED: the gallery opens on the product's own image (PRODUCT_IMAGE), not the variant selected by default; a
+    // variant's image comes first once the customer picks that variant (it used to come first at once).
+    // CHANGED: every variant's image is a thumbnail from the start (product's image first, then the variants', in a
+    // fixed order); picking a variant shows its image without reordering them.
+    // CHANGED: no variant is selected when the page opens (the main product is: its image, price and details), and a
+    // thumbnail (or an arrow) selects what it shows: a variant's image that variant, the main image the main product
+    // (it used to change only the image).
+    it('opens on the main product with the variants\' images as thumbnails; a card or a thumbnail selects what it shows', () => {
       openS3Product([
-        variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: 'Blue', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' }),
-        variantRow(72, { PRODUCT_ID: 7, VARIANT_NAME: 'Plain', STOCK_QUANTITY: 4 }),
+        variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: 'Blue', PRICE: '999.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' }),
+        variantRow(72, { PRODUCT_ID: 7, VARIANT_NAME: 'Plain', PRICE: '899.00', STOCK_QUANTITY: 4 }),
+        variantRow(73, { PRODUCT_ID: 7, VARIANT_NAME: 'Red', PRICE: '1099.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/red.png' }),
       ]);
       flushImage('products/9210.png');
       flushImage('variants/blue.png');
+      flushImage('variants/red.png');
+      const thumbnails = (): (string | null)[] =>
+        Array.from(fixture.nativeElement.querySelectorAll('app-product-gallery .gallery__thumb img') as NodeListOf<HTMLImageElement>,
+          (img) => img.getAttribute('src'));
+      const activeThumbnail = (): number =>
+        Array.from(fixture.nativeElement.querySelectorAll('app-product-gallery .gallery__thumb') as NodeListOf<HTMLElement>)
+          .findIndex((thumb) => thumb.classList.contains('is-active'));
+      const pick = (index: number): void => {
+        cards()[index].click();
+        fixture.detectChanges();
+      };
+      const thumbnail = (index: number): void => {
+        (fixture.nativeElement.querySelectorAll('app-product-gallery .gallery__thumb')[index] as HTMLButtonElement).click();
+        fixture.detectChanges();
+      };
+      const checked = (): (string | null)[] => cards().map((card) => card.getAttribute('aria-checked'));
+      const detailsImage = (): string | null | undefined =>
+        (fixture.nativeElement.querySelector('app-product-variant-details img') as HTMLImageElement | null)?.getAttribute('src');
+      const ALL = [SIGNED('products/9210.png'), SIGNED('variants/blue.png'), SIGNED('variants/red.png')];
+      const MAIN_PRICE = ['₹75,000', '₹80,000', '6% OFF'];
 
-      expect(mainImage()).toBe(SIGNED('variants/blue.png'));
+      // The main product: its own image, price, MRP and "% OFF"; no card checked and no variant details. Every variant
+      // image is already a thumbnail (Plain has none of its own).
+      expect(mainImage()).toBe(SIGNED('products/9210.png'));
+      expect(thumbnails()).toEqual(ALL);
+      expect(activeThumbnail()).toBe(0);
+      expect(priceParts()).toEqual(MAIN_PRICE);
+      expect(checked()).toEqual(['false', 'false', 'false']);
+      expect(detailsImage()).toBeUndefined();
       const cardImages = cards().map((card) => card.querySelector('img')?.getAttribute('src'));
       // The variant without an image shows the product's own image.
-      expect(cardImages).toEqual([SIGNED('variants/blue.png'), SIGNED('products/9210.png')]);
-      expect((fixture.nativeElement.querySelector('app-product-variant-details img') as HTMLImageElement).getAttribute('src'))
-        .toBe(SIGNED('variants/blue.png'));
+      expect(cardImages).toEqual([SIGNED('variants/blue.png'), SIGNED('products/9210.png'), SIGNED('variants/red.png')]);
+
+      pick(2);
+      expect(mainImage()).toBe(SIGNED('variants/red.png'));
+      expect(thumbnails()).toEqual(ALL);
+      expect(activeThumbnail()).toBe(2);
+      expect(priceParts()).toEqual(['₹1,099', '', '']);
+      expect(detailsImage()).toBe(SIGNED('variants/red.png'));
+      pick(1); // no image of its own: the product's
+      expect(mainImage()).toBe(SIGNED('products/9210.png'));
+      expect(activeThumbnail()).toBe(0);
+      expect(priceParts()).toEqual(['₹899', '', '']);
+      pick(0);
+      expect(mainImage()).toBe(SIGNED('variants/blue.png'));
+      expect(activeThumbnail()).toBe(1);
+
+      // A variant's thumbnail selects that variant: its card, price, details and image.
+      thumbnail(2);
+      expect(mainImage()).toBe(SIGNED('variants/red.png'));
+      expect(checked()).toEqual(['false', 'false', 'true']);
+      expect(priceParts()).toEqual(['₹1,099', '', '']);
+      expect(detailsImage()).toBe(SIGNED('variants/red.png'));
+      // The main image's thumbnail selects the main product again.
+      thumbnail(0);
+      expect(mainImage()).toBe(SIGNED('products/9210.png'));
+      expect(checked()).toEqual(['false', 'false', 'false']);
+      expect(priceParts()).toEqual(MAIN_PRICE);
+      expect(detailsImage()).toBeUndefined();
+      // An arrow selects what it moves to, as a thumbnail.
+      (fixture.nativeElement.querySelector('app-product-gallery .gallery__arrow--next button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(mainImage()).toBe(SIGNED('variants/blue.png'));
+      expect(checked()).toEqual(['true', 'false', 'false']);
+      expect(priceParts()).toEqual(['₹999', '', '']);
+      http.expectNone((request) => request.url.includes('/s3/images/'));
+
+      // Opened again (after another product), it starts on the product's own image again.
+      fixture.componentRef.setInput('id', '3');
+      fixture.detectChanges();
+      flushProduct(3);
+      http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: [] });
+      fixture.detectChanges();
+      openS3Product([variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: 'Blue', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' })]);
+      expect(mainImage()).toBe(SIGNED('products/9210.png'));
+    });
+
+    // CHANGED (new)
+    // CHANGED: showing it does not select that variant (no variant is selected by default any more).
+    it('shows a variant\'s image, without selecting it, when the product has no image of its own', () => {
+      fixture.componentRef.setInput('id', '7');
+      fixture.detectChanges();
+      http.expectOne(productUrl(7)).flush({
+        status: 'SUCCESS',
+        data: [{ ...PRODUCT_ROWS[0], PRODUCT_ID: 7, PRODUCT_NAME: 'iPhone 16 Pro', PRODUCT_IMAGE: null }],
+      });
+      fixture.detectChanges();
+      http.expectOne(variantUrl(7)).flush({
+        status: 'SUCCESS',
+        data: [variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: 'Blue', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' })],
+      });
+      fixture.detectChanges();
+      flushImage('variants/blue.png');
+
+      expect(mainImage()).toBe(SIGNED('variants/blue.png'));
+      expect(cards().map((card) => card.getAttribute('aria-checked'))).toEqual(['false']);
+      expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
+    });
+
+    // CHANGED (new): a product with a single variant (every product on dev has one) showed no variant to choose.
+    // CHANGED: not selected until clicked (it was selected by default).
+    it('shows the card of a product\'s only variant, and selects it (image and price) once the customer clicks it', () => {
+      openS3Product([
+        variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: '128 GB', PRICE: '80999.00', STOCK_QUANTITY: 5, VARIANT_IMAGE: 'variants/128.png' }),
+      ]);
+      flushImage('products/9210.png');
+      flushImage('variants/128.png');
+
+      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Variant: - (1 available)']);
+      expect(cardLabels()).toEqual([['128 GB', 'Only 5 left']]);
+      expect(cards()[0].getAttribute('aria-checked')).toBe('false');
+      expect(cards()[0].querySelector('img')?.getAttribute('src')).toBe(SIGNED('variants/128.png'));
+      // The main product: its own image (with the variant's as a thumbnail) and price.
+      expect(mainImage()).toBe(SIGNED('products/9210.png'));
+      expect(fixture.nativeElement.querySelectorAll('app-product-gallery .gallery__thumb')).toHaveLength(2);
+      expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
+
+      cards()[0].click();
+      fixture.detectChanges();
+      expect(mainImage()).toBe(SIGNED('variants/128.png'));
+      expect(cards()[0].getAttribute('aria-checked')).toBe('true');
+      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Variant: 128 GB (1 available)']);
+      expect(priceParts()).toEqual(['₹80,999', '', '']);
+      http.expectNone((request) => request.url.includes('/s3/images/'));
+    });
+
+    // CHANGED (new): the cart row shows the image that was in the big image area when the button was pressed.
+    // CHANGED: what is added follows the selection: the main product (no PRODUCT_VARIANT_ID, its own price and image)
+    // until the customer selects a variant (its PRODUCT_VARIANT_ID, price and image).
+    describe('main product or variant in the cart', () => {
+      const SHIRTS = [
+        variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: 'White', PRICE: '999.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/white.png' }),
+        variantRow(72, { PRODUCT_ID: 7, VARIANT_NAME: 'Blue', PRICE: '1099.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' }),
+      ];
+      /** The shopping_cart/insert body of product 7 (seller 24) for customer 4 (user 3), without a variant. */
+      const MAIN_BODY = {
+        PRODUCT_ID: 7, SELLER_ID: 24, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 75000, DISCOUNT: 0, TAX: 0,
+        TOTAL_AMOUNT: 75000, CUSTOMER_ID: 4, CREATED_BY: 3,
+      };
+      /** That body for variant `variantId` (seller 44) at `price`. */
+      const variantBody = (variantId: number, price: number) => ({
+        ...MAIN_BODY, SELLER_ID: 44, PRODUCT_VARIANT_ID: variantId, UNIT_PRICE: price, TOTAL_AMOUNT: price,
+      });
+      /**
+       * A shopping_cart/get row of product 7 in customer 4's cart: the main product (`variantId` null, no variant
+       * columns), or a variant, with its image.
+       */
+      const cartLine = (cartId: number, variantId: number | null) => ({
+        CART_ID: cartId, PRODUCT_ID: 7, SELLER_ID: variantId === null ? 24 : 44, CUSTOMER_ID: 4,
+        VARIANT_ID: variantId, PRODUCT_VARIANT_ID: variantId,
+        CART_QUANTITY: 1, PRODUCT_NAME: 'iPhone 16 Pro', SAVE_FOR_LATER: 0, PRODUCT_IMAGE: 'products/9210.png',
+        UNIT_PRICE: variantId === null ? '75000.00' : variantId === 71 ? '999.00' : '1099.00',
+        VARIANT_IMAGE: variantId === null ? null : variantId === 71 ? 'variants/white.png' : 'variants/blue.png',
+        ...(variantId === null ? {} : { VARIANT_NAME: variantId === 71 ? 'White' : 'Blue' }),
+      });
+      const thumbnail = (index: number): void => {
+        (fixture.nativeElement.querySelectorAll('app-product-gallery .gallery__thumb')[index] as HTMLButtonElement).click();
+        fixture.detectChanges();
+      };
+      const pick = (index: number): void => {
+        cards()[index].click();
+        fixture.detectChanges();
+      };
+      function signIn(): void {
+        TestBed.inject(AuthService).setSession(
+          { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+          tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+        );
+      }
+      function open(): void {
+        openS3Product(SHIRTS);
+        http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+        flushImage('products/9210.png');
+        flushImage('variants/white.png');
+        flushImage('variants/blue.png');
+      }
+      /**
+       * Presses Add to Cart as a customer, checks the insert body, and reads the cart back with `rows`; returns
+       * [image, price, variant text] of each row.
+       */
+      function addToCart(body: Record<string, unknown>, rows: Record<string, unknown>[]): (string | number | undefined)[][] {
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(insert.request.body).toEqual(body);
+        insert.flush('Shopping cart item added successfully');
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: rows });
+        http.match((request) => request.url === '/api/products/get' && request.params.has('PRODUCT_ID'))
+          .forEach((request) => request.flush({ status: 'SUCCESS', data: [] }));
+        fixture.detectChanges();
+        return TestBed.inject(CartService).items().map(({ product }) =>
+          [product.imageKey ?? product.imageUrl, product.price, product.variantDetails]);
+      }
+
+      it('adds the main product, without a variant, at its own price and with its own image', () => {
+        signIn();
+        open();
+        expect(mainImage()).toBe(SIGNED('products/9210.png'));
+        expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
+
+        expect(addToCart(MAIN_BODY, [cartLine(80, null)])).toEqual([['products/9210.png', 75000, undefined]]);
+      });
+
+      it('adds the selected variant with its ID, price and image; changing it changes all three together', () => {
+        signIn();
+        open();
+        pick(1);
+        expect(mainImage()).toBe(SIGNED('variants/blue.png'));
+        expect(priceParts()).toEqual(['₹1,099', '', '']);
+        expect(addToCart(variantBody(72, 1099), [cartLine(81, 72)])).toEqual([['variants/blue.png', 1099, 'Blue']]);
+
+        // White, by its thumbnail.
+        thumbnail(1);
+        expect(mainImage()).toBe(SIGNED('variants/white.png'));
+        expect(priceParts()).toEqual(['₹999', '', '']);
+        expect(addToCart(variantBody(71, 999), [cartLine(81, 72), cartLine(82, 71)])).toEqual([
+          ['variants/blue.png', 1099, 'Blue'],
+          ['variants/white.png', 999, 'White'],
+        ]);
+
+        // Back to the main image: the main product again.
+        thumbnail(0);
+        expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
+        expect(addToCart(MAIN_BODY, [cartLine(81, 72), cartLine(82, 71), cartLine(83, null)])).toEqual([
+          ['variants/blue.png', 1099, 'Blue'],
+          ['variants/white.png', 999, 'White'],
+          ['products/9210.png', 75000, undefined],
+        ]);
+
+        // Read again (a refresh, or another visit): each row keeps its product or variant, price and image.
+        const refreshed: (string | number | undefined)[][] = [];
+        TestBed.inject(ShoppingCartService).getCart(4).subscribe((items) =>
+          refreshed.push(...items.map(({ product }) => [product.imageKey ?? product.imageUrl, product.price, product.variantDetails])));
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4')
+          .flush({ success: true, data: [cartLine(81, 72), cartLine(82, 71), cartLine(83, null)] });
+        expect(refreshed).toEqual([
+          ['variants/blue.png', 1099, 'Blue'],
+          ['variants/white.png', 999, 'White'],
+          ['products/9210.png', 75000, undefined],
+        ]);
+      });
+
+      it('keeps a guest\'s main product and variant rows apart, and Buy Now\'s main product through Login', () => {
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        open();
+        pick(1);
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        thumbnail(0);
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        http.expectNone('/api/shopping_cart/insert');
+        expect(TestBed.inject(CartService).guestItems().map(({ product, guest }) => [
+          product.imageKey, product.price, guest?.variantId, guest?.sellerId, guest?.unitPrice, guest?.variant?.id,
+        ])).toEqual([
+          ['variants/blue.png', 1099, 72, 44, 1099, '72'],
+          ['products/9210.png', 75000, null, 24, 75000, undefined],
+        ]);
+
+        actionButtons()[1].click();
+        fixture.detectChanges();
+        expect(JSON.parse(localStorage.getItem('milex.buyNow') ?? 'null')).toMatchObject({
+          action: 'buyNow', productId: '7', variantId: null,
+        });
+
+        // Back after Login: Buy Now carries on with the main product.
+        fixture.destroy();
+        signIn();
+        fixture = TestBed.createComponent(ProductDetail);
+        fixture.componentRef.setInput('id', '7');
+        fixture.detectChanges();
+        http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+        http.expectOne(productUrl(7)).flush({
+          status: 'SUCCESS',
+          data: [{ ...PRODUCT_ROWS[0], PRODUCT_ID: 7, PRODUCT_NAME: 'iPhone 16 Pro', PRODUCT_IMAGE: 'products/9210.png' }],
+        });
+        fixture.detectChanges();
+        http.expectOne(variantUrl(7)).flush({ status: 'SUCCESS', data: SHIRTS });
+        fixture.detectChanges();
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(insert.request.body).toEqual(MAIN_BODY);
+        insert.flush('Shopping cart item added successfully');
+        // A variant row of the same product was already in the cart: Buy Now orders the main product's new row.
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartLine(89, 72), cartLine(90, null)] });
+        http.match((request) => request.url === '/api/products/get' && request.params.has('PRODUCT_ID'))
+          .forEach((request) => request.flush({ status: 'SUCCESS', data: [] }));
+        http.match((request) => request.url.includes('/s3/images/')).forEach((request) => {
+          const key = request.request.url.replace('/api/s3/images/', '');
+          request.flush({ success: true, imageKey: key, imageUrl: SIGNED(key), expiresIn: 3600 });
+        });
+        expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '90' } });
+        const rows = TestBed.inject(CartService).items();
+        expect(rows.filter((row) => row.apiDetails).map(({ product }) => product.imageKey))
+          .toEqual(['variants/blue.png', 'products/9210.png']);
+      });
     });
 
     it('gets one fresh URL when the gallery image fails to display, then shows the placeholder', () => {
@@ -258,7 +622,10 @@ describe('ProductDetail', () => {
     expect(component.related().some((item) => item.id === '3')).toBe(false);
   });
 
-  it('inserts the selected product and its actual variant ID into the cart', () => {
+  // CHANGED: the main product has no PRODUCT_VARIANT_ID (it sent products/get's VARIANT_ID, 14): the customer chose no
+  // variant (product 3 has none).
+  // CHANGED: PRODUCT_VARIANT_ID null (it was left out).
+  it('inserts the main product into the cart with PRODUCT_VARIANT_ID null, at its own price', () => {
     const auth = TestBed.inject(AuthService);
     auth.setSession(
       { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
@@ -267,17 +634,63 @@ describe('ProductDetail', () => {
 
     component.addToCart();
     const insert = http.expectOne('/api/shopping_cart/insert');
-    expect(insert.request.body).toMatchObject({
+    // CHANGED: SIZE null, as product 3 has no sizes.
+    expect(insert.request.body).toEqual({
       PRODUCT_ID: 3,
       SELLER_ID: 24,
-      PRODUCT_VARIANT_ID: 14,
-      CUSTOMER_ID: 4,
+      PRODUCT_VARIANT_ID: null,
+      SIZE: null,
+      QUANTITY: 1,
       UNIT_PRICE: 75000,
+      DISCOUNT: 0,
+      TAX: 0,
+      TOTAL_AMOUNT: 75000,
+      CUSTOMER_ID: 4,
+      CREATED_BY: 3,
     });
     insert.flush('Shopping cart item added successfully');
     http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
 
     expect(component.addedToCart()).toBe(true);
+  });
+
+  // CHANGED (new): a product the Admin created has no SELLER_ID (products/get sends null): none is sent or made up.
+  it('leaves SELLER_ID out for the main product of a product without a seller', () => {
+    TestBed.inject(AuthService).setSession(
+      { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+      tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+    );
+    fixture.componentRef.setInput('id', '9');
+    fixture.detectChanges();
+    http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+    http.expectOne(productUrl(9)).flush({
+      status: 'SUCCESS',
+      data: [{ ...PRODUCT_ROWS[1], PRODUCT_ID: 9, SELLER_ID: null, VARIANT_ID: undefined, PRODUCT_NAME: 'Mixer Grinder' }],
+    });
+    fixture.detectChanges();
+    http.expectOne(variantUrl(9)).flush({
+      status: 'SUCCESS',
+      data: [variantRow(91, { PRODUCT_ID: 9, VARIANT_NAME: '750 W', PRICE: '2100.00', STOCK_QUANTITY: 5, SELLER_ID: 1 })],
+    });
+    fixture.detectChanges();
+
+    actionButtons()[0].click();
+    const insert = http.expectOne('/api/shopping_cart/insert');
+    expect(insert.request.body).toEqual({
+      PRODUCT_ID: 9, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 749, DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 749,
+      CUSTOMER_ID: 4, CREATED_BY: 3,
+    });
+    insert.flush('Shopping cart item added successfully');
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+
+    // Its variant, once selected, is added with the variant's own seller.
+    cards()[0].click();
+    fixture.detectChanges();
+    actionButtons()[0].click();
+    const variantInsert = http.expectOne('/api/shopping_cart/insert');
+    expect(variantInsert.request.body).toMatchObject({ PRODUCT_ID: 9, SELLER_ID: 1, PRODUCT_VARIANT_ID: 91, UNIT_PRICE: 2100 });
+    variantInsert.flush('Shopping cart item added successfully');
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
   });
 
   it('keeps quantity between 1 and the units left', () => {
@@ -380,22 +793,53 @@ describe('ProductDetail', () => {
       http.expectNone((request) => request.url.includes('/wishlist/'));
     });
 
-    it('sends a guest to Login, and back to this product, from Add to Cart, Buy Now and the heart', () => {
+    // CHANGED: Add to Cart no longer sends a guest to Login. Clothing whose options need a token cannot get its size
+    // chosen, so it is not added (and the guest stays here); Buy Now and the heart still go to Login.
+    it('keeps a guest here on Add to Cart for clothing whose options need a token; Buy Now and the heart go to Login', () => {
       const navigate = openAsGuest();
       const login = [['/auth/login'], { queryParams: { returnUrl: '/products/5' } }];
 
       actionButtons()[0].click();
-      expect(navigate).toHaveBeenLastCalledWith(...login);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(TestBed.inject(ToastService).current()).toEqual({ type: 'error', message: 'Sign in to choose your size.' });
+      expect(TestBed.inject(CartService).items()).toEqual([]);
       actionButtons()[1].click();
       expect(navigate).toHaveBeenLastCalledWith(...login);
       heart().click();
       expect(navigate).toHaveBeenLastCalledWith(...login);
 
-      expect(navigate).toHaveBeenCalledTimes(3);
+      expect(navigate).toHaveBeenCalledTimes(2);
       http.expectNone((request) => request.url.includes('/shopping_cart/') || request.url.includes('/wishlist/'));
     });
 
-    it('sends a customer whose session ended during Add to Cart to Login and back, without the backend text', () => {
+    // CHANGED (new)
+    // CHANGED: as the main product (no variant; it was products/get's VARIANT_ID).
+    it('adds a product that is not clothing to a guest\'s cart as the main product when its options need a token', () => {
+      vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/4');
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      fixture.componentRef.setInput('id', '4');
+      fixture.detectChanges();
+      flushProduct(4);
+      http.expectOne(variantUrl(4)).flush(ACCESS_TOKEN_REQUIRED, { status: 401, statusText: 'Unauthorized' });
+      fixture.detectChanges();
+
+      actionButtons()[0].click();
+      fixture.detectChanges();
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(component.addedToCart()).toBe(true);
+      expect(TestBed.inject(CartService).guestItems()).toEqual([
+        expect.objectContaining({
+          product: expect.objectContaining({ id: '4', name: 'Wireless Mouse Updated', price: 749 }),
+          quantity: 1,
+          guest: expect.objectContaining({ variantId: null, sellerId: 25, sizeId: null, unitPrice: 749 }),
+        }),
+      ]);
+      http.expectNone((request) => request.url.includes('/shopping_cart/'));
+    });
+
+    // CHANGED: the item goes to the guest's cart on this device (it was Login, then added).
+    it('adds the item to the guest\'s cart when a customer\'s session ended during Add to Cart, without the backend text', () => {
       const auth = TestBed.inject(AuthService);
       auth.setSession(
         { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
@@ -411,9 +855,16 @@ describe('ProductDetail', () => {
       auth.clearSession();
       insert.flush(ACCESS_TOKEN_REQUIRED, { status: 401, statusText: 'Unauthorized' });
 
-      expect(navigate).toHaveBeenCalledWith(['/auth/login'], { queryParams: { returnUrl: '/products/3' } });
-      expect(toast.current()?.message ?? '').not.toContain('Access token');
-      expect(component.addedToCart()).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(toast.current()).toEqual({ type: 'success', message: 'Samsung Galaxy S25 added to your cart.' });
+      expect(component.addedToCart()).toBe(true);
+      expect(TestBed.inject(CartService).guestItems()).toEqual([
+        expect.objectContaining({
+          quantity: 1,
+          guest: expect.objectContaining({ variantId: null, sellerId: 24, sizeId: null, unitPrice: 75000 }),
+        }),
+      ]);
+      expect(localStorage.getItem('milex.buyNow')).toBeNull();
     });
 
     it('shows a plain message when Add to Cart gets a 401 but the session is still there', () => {
@@ -432,11 +883,371 @@ describe('ProductDetail', () => {
       });
       expect(navigate).not.toHaveBeenCalled();
     });
+
+    // CHANGED (new): product_variant/get answers a guest now, so a guest chooses the size before Login, and the
+    // option, size and quantity are kept through Login.
+    describe('with the product options', () => {
+      const LOGIN = [['/auth/login'], { queryParams: { returnUrl: '/products/5' } }];
+      const pending = (): unknown => JSON.parse(localStorage.getItem('milex.buyNow') ?? 'null');
+      const sizeError = (): string =>
+        text('app-product-variant-selector [aria-labelledby="variant-option-size"] .variant-selector__error');
+
+      /** Opens a product (product 5 by default) as a guest, with its variants answered as they are to a customer. */
+      // CHANGED: with how the size list answers the guest.
+      function openAsGuestWithOptions(
+        variants: Record<string, unknown>[] = PRODUCT_5_VARIANTS,
+        productId = 5,
+        sizes: SizesAnswer = SIZE_LIST,
+      ): ReturnType<typeof vi.spyOn> {
+        vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue(`/products/${productId}`);
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        openProduct(productId, { status: 'SUCCESS', data: variants }, sizes);
+        return navigate;
+      }
+      /** Like the dev shirt: Fashion, one variant "Charcoal S" saved without a size. */
+      // CHANGED (new)
+      const CHARCOAL_SHIRT = [variantRow(6, { VARIANT_NAME: 'Charcoal S', PRICE: '2000.00', STOCK_QUANTITY: 56 })];
+
+      // CHANGED: the main product (no colour selected) offers every variant's size.
+      it('asks a guest for the size before Login, and asks again after a colour change', () => {
+        const navigate = openAsGuestWithOptions();
+        expect(optionChoices('size')).toEqual([['M', 'available'], ['L', 'available']]);
+        expect(actionButtons().map((button) => button.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+
+        actionButtons()[0].click();
+        actionButtons()[1].click();
+        fixture.detectChanges();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(sizeError()).toBe('Please select a size.');
+        expect(localStorage.getItem('milex.buyNow')).toBeNull();
+
+        // M chosen, then Grey: Grey's size (L) has to be chosen.
+        chooseOption('size', 'M');
+        chooseOption('colour', 'Grey');
+        expect(texts('app-product-variant-selector .variant-selector__label').slice(0, 2)).toEqual(['Colour: Grey', 'Size: -']);
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(sizeError()).toBe('Please select a size.');
+        http.expectNone((request) => request.url.includes('/shopping_cart/'));
+      });
+
+      // CHANGED: the dev shirt's variant has no size, so its sizes are Size Management's (it had none to choose).
+      // CHANGED: the row goes to the guest's cart on this device with that SIZE_ID (it was Login, then added).
+      // CHANGED: the main product takes a size from Size Management too (no variant, its own price); the variant
+      // "Charcoal S", once selected, its own.
+      it('asks a guest for a size from Size Management, then adds the row with that size ID to their cart, no Login', () => {
+        const navigate = openAsGuestWithOptions(CHARCOAL_SHIRT);
+        expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'available']]);
+        expect(actionButtons().map((button) => button.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(sizeError()).toBe('Please select a size.');
+        expect(TestBed.inject(CartService).items()).toEqual([]);
+
+        chooseOption('size', 'M');
+        expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'is-active'], ['L', 'available']]);
+        actionButtons()[0].click();
+
+        expect(navigate).toHaveBeenLastCalledWith(['/cart']);
+        expect(TestBed.inject(ToastService).current()).toEqual({
+          type: 'success', message: 'Wireless Mouse (Size M) added to your cart.',
+        });
+        expect(TestBed.inject(CartService).guestItems()).toEqual([
+          expect.objectContaining({
+            product: expect.objectContaining({ id: '5', price: 799, stockLeft: 100 }),
+            quantity: 1,
+            guest: expect.objectContaining({
+              variantId: null, sellerId: 26, sizeId: 2, unitPrice: 799, variant: { size: 'M', sizeId: 2 },
+            }),
+          }),
+        ]);
+
+        // The variant, selected by its card, with its size.
+        cards()[0].click();
+        fixture.detectChanges();
+        expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'available']]);
+        chooseOption('size', 'L');
+        actionButtons()[0].click();
+        expect(TestBed.inject(ToastService).current()).toEqual({
+          type: 'success', message: 'Wireless Mouse (Charcoal S, Size L) added to your cart.',
+        });
+        expect(TestBed.inject(CartService).guestItems()[1]).toEqual(
+          expect.objectContaining({
+            product: expect.objectContaining({ id: '5', price: 2000, stockLeft: 56 }),
+            guest: expect.objectContaining({
+              variantId: 6, sellerId: 44, sizeId: 3, unitPrice: 2000,
+              variant: { id: '6', name: 'Charcoal S', size: 'L', sizeId: 3 },
+            }),
+          }),
+        );
+        expect(pending()).toBeNull();
+        http.expectNone((request) => request.url.includes('/shopping_cart/'));
+      });
+
+      // CHANGED (new): sizes/get needs an access token today, so a guest cannot read the sizes.
+      // CHANGED: Add to Cart adds nothing then (no size can be chosen) and stays here; Buy Now signs in first.
+      it('lets a guest whom the size list refuses sign in first, then asks for the size before checkout', () => {
+        const navigate = openAsGuestWithOptions(CHARCOAL_SHIRT, 5, 'refused');
+        expect(text('app-product-variant-selector .variant-selector__note')).toBe('Sign in to choose your size.');
+        expect(optionButtons('size')).toHaveLength(0);
+        expect(actionButtons().map((button) => button.getAttribute('aria-disabled'))).toEqual([null, null]);
+
+        actionButtons()[0].click();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(TestBed.inject(ToastService).current()).toEqual({ type: 'error', message: 'Sign in to choose your size.' });
+        expect(TestBed.inject(CartService).items()).toEqual([]);
+
+        actionButtons()[1].click();
+        expect(navigate).toHaveBeenLastCalledWith(...LOGIN);
+        // CHANGED: the main product (no variant was selected).
+        expect(pending()).toMatchObject({ action: 'buyNow', productId: '5', variantId: null, sizeId: null });
+
+        reopenSignedIn(5, CHARCOAL_SHIRT);
+        http.expectNone('/api/shopping_cart/insert');
+        expect(sizeError()).toBe('Please select a size.');
+
+        chooseOption('size', 'L');
+        actionButtons()[1].click();
+        fixture.detectChanges();
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(insert.request.body).toEqual({
+          PRODUCT_ID: 5, SELLER_ID: 26, PRODUCT_VARIANT_ID: null, SIZE: 3, QUANTITY: 1, UNIT_PRICE: 799, DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 799,
+          CUSTOMER_ID: 4, CREATED_BY: 3,
+        });
+        insert.flush('Shopping cart item added successfully');
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({
+          success: true,
+          data: [{ CART_ID: 150, PRODUCT_ID: 5, SELLER_ID: 26, CUSTOMER_ID: 4, PRODUCT_VARIANT_ID: null, CART_QUANTITY: 1, PRODUCT_NAME: 'Wireless Mouse', UNIT_PRICE: '799.00', SAVE_FOR_LATER: 0 }],
+        });
+        http.match((request) => request.url === '/api/products/get' && !request.params.has('STATUS'))
+          .forEach((request) => request.flush({ status: 'SUCCESS', data: PRODUCT_ROWS.filter((row) => row['PRODUCT_ID'] === 5) }));
+        expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '150' } });
+      });
+
+      // CHANGED: the option, size and quantity go to the guest's cart on this device, kept after a reload (it was
+      // Login, then added).
+      it('adds the option, size and quantity to the guest\'s cart and opens it; never more than the stock', () => {
+        const navigate = openAsGuestWithOptions();
+        chooseOption('size', 'M');
+        component.changeQuantity(1);
+
+        actionButtons()[0].click();
+        expect(navigate).toHaveBeenLastCalledWith(['/cart']);
+        expect(pending()).toBeNull();
+        const stored = JSON.parse(localStorage.getItem('milex.guestCart') ?? '[]') as CartItem[];
+        expect(stored).toEqual([
+          expect.objectContaining({
+            product: expect.objectContaining({ id: '5', price: 899, stockLeft: 3 }),
+            quantity: 2,
+            guest: expect.objectContaining({
+              variantId: 32, sellerId: 44, sizeId: 2, unitPrice: 899,
+              variant: { id: '32', name: 'Brown', color: 'Brown', size: 'M', sizeId: 2, material: 'Leather' },
+            }),
+          }),
+        ]);
+
+        // Two more of the same variant and size would be 4, but only 3 are in stock.
+        actionButtons()[0].click();
+        expect(TestBed.inject(ToastService).current()).toEqual({
+          type: 'error', message: 'Your cart already has as many of Wireless Mouse (Brown) as can be ordered.',
+        });
+        expect(TestBed.inject(CartService).guestItems().map((row) => row.quantity)).toEqual([2]);
+        expect(navigate).toHaveBeenCalledTimes(1);
+        http.expectNone((request) => request.url.includes('/shopping_cart/'));
+      });
+
+      it('keeps a Buy Now\'s size through Login too, then opens checkout', () => {
+        const navigate = openAsGuestWithOptions();
+        chooseOption('colour', 'Grey');
+        chooseOption('size', 'L');
+
+        actionButtons()[1].click();
+        expect(navigate).toHaveBeenLastCalledWith(...LOGIN);
+        expect(pending()).toMatchObject({ action: 'buyNow', productId: '5', variantId: '33', quantity: 1 });
+
+        reopenSignedIn(5);
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(insert.request.body).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 33, SIZE: 3, QUANTITY: 1 });
+        insert.flush('Shopping cart item added successfully');
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({
+          success: true,
+          data: [{ CART_ID: 140, PRODUCT_ID: 5, SELLER_ID: 26, CUSTOMER_ID: 4, PRODUCT_VARIANT_ID: 33, CART_QUANTITY: 1, PRODUCT_NAME: 'Wireless Mouse', UNIT_PRICE: '850.00', SAVE_FOR_LATER: 0 }],
+        });
+        http.match((request) => request.url === '/api/products/get' && !request.params.has('STATUS'))
+          .forEach((request) => request.flush({ status: 'SUCCESS', data: PRODUCT_ROWS.filter((row) => row['PRODUCT_ID'] === 5) }));
+        expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '140' } });
+      });
+
+      // CHANGED: product 4 (Electronics): no size asked, even for a variant saved with one.
+      // CHANGED: added to the guest's cart on this device (it was Login, then added).
+      // CHANGED: the main product first (no variant), then the variant once selected.
+      it('adds a product that is not clothing to the guest\'s cart: no size asked, SIZE null, it stays here', () => {
+        const black = [variantRow(41, { PRODUCT_ID: 4, VARIANT_NAME: 'Black', COLOUR_NAME: 'Black', SIZE: 2, SIZE_NAME: 'M', PRICE: '799.00', STOCK_QUANTITY: 4 })];
+        const navigate = openAsGuestWithOptions(black, 4);
+        expect(fixture.nativeElement.querySelector('[aria-labelledby="variant-option-size"]')).toBeNull();
+
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        chooseOption('colour', 'Black');
+        actionButtons()[0].click();
+        fixture.detectChanges();
+
+        expect(navigate).not.toHaveBeenCalled();
+        expect(component.addedToCart()).toBe(true);
+        expect(TestBed.inject(CartService).guestItems()).toEqual([
+          expect.objectContaining({
+            quantity: 1,
+            guest: expect.objectContaining({ variantId: null, sellerId: 25, sizeId: null, unitPrice: 749, variant: {} }),
+          }),
+          expect.objectContaining({
+            quantity: 1,
+            guest: expect.objectContaining({
+              variantId: 41, sellerId: 44, sizeId: null, unitPrice: 799, variant: { id: '41', name: 'Black', color: 'Black' },
+            }),
+          }),
+        ]);
+        expect(pending()).toBeNull();
+        http.expectNone((request) => request.url.includes('/shopping_cart/'));
+      });
+
+      // CHANGED (new): a second size of the same variant is its own row; the same size adds to its quantity.
+      it('keeps one row per variant and size in the guest\'s cart', () => {
+        openAsGuestWithOptions(CHARCOAL_SHIRT);
+        chooseOption('size', 'M');
+        actionButtons()[0].click();
+        chooseOption('size', 'L');
+        actionButtons()[0].click();
+        chooseOption('size', 'M');
+        actionButtons()[0].click();
+
+        expect(TestBed.inject(CartService).guestItems().map(({ guest, quantity }) => [guest?.sizeId, quantity])).toEqual([
+          [2, 2],
+          [3, 1],
+        ]);
+      });
+    });
   });
 
   it('renders related cards with an add-to-cart button each', () => {
     const cards = fixture.nativeElement.querySelectorAll('app-product-card .product-card--aligned');
     expect(cards.length).toBe(4);
+  });
+
+  // CHANGED (new): a related card has no size choice, so a product with sizes opens its own page instead.
+  describe('related Add to Cart', () => {
+    let navigate: ReturnType<typeof vi.spyOn>;
+
+    /** Presses Add to Cart on the related card of this product. */
+    const addRelated = (productId: number): void => {
+      const card = Array.from(fixture.nativeElement.querySelectorAll('app-product-card') as NodeListOf<HTMLElement>)
+        .find((element) => element.querySelector('a')?.getAttribute('href') === `/products/${productId}`);
+      (card?.querySelector('.product-card__add button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+
+    beforeEach(() => {
+      TestBed.inject(AuthService).setSession(
+        { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+      );
+      navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    });
+
+    it('opens the page of a product with sizes, without adding it', () => {
+      addRelated(5);
+      http.expectNone('/api/shopping_cart/insert');
+      http.expectOne(variantUrl(5)).flush({ status: 'SUCCESS', data: PRODUCT_5_VARIANTS });
+
+      http.expectNone('/api/shopping_cart/insert');
+      expect(navigate).toHaveBeenCalledWith(['/products', '5']);
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'error', message: 'Please select a size for Wireless Mouse.',
+      });
+    });
+
+    // CHANGED: product 4 (Electronics); its variant's size is not asked for (product 6 is clothing now, below).
+    // CHANGED: as its main product (the card shows it, and no variant is chosen there): no PRODUCT_VARIANT_ID (it sent
+    // products/get's VARIANT_ID, 15).
+    it('adds a product that is not clothing as its main product, with SIZE null', () => {
+      addRelated(4);
+      http.expectOne(variantUrl(4)).flush({
+        status: 'SUCCESS',
+        data: [variantRow(61, { PRODUCT_ID: 4, VARIANT_NAME: 'Silver', COLOUR_NAME: 'Silver', SIZE: 2, SIZE_NAME: 'M', STOCK_QUANTITY: 3 })],
+      });
+
+      const insert = http.expectOne('/api/shopping_cart/insert');
+      expect(insert.request.body).toEqual({
+        PRODUCT_ID: 4, SELLER_ID: 25, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 749, DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 749,
+        CUSTOMER_ID: 4, CREATED_BY: 3,
+      });
+      insert.flush('Shopping cart item added successfully');
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    // CHANGED (new)
+    it('opens the page of a clothing product even when its variants have no size, without adding it', () => {
+      addRelated(6);
+      http.expectOne(variantUrl(6)).flush({
+        status: 'SUCCESS',
+        data: [variantRow(61, { PRODUCT_ID: 6, VARIANT_NAME: 'Charcoal S', STOCK_QUANTITY: 3 })],
+      });
+
+      http.expectNone('/api/shopping_cart/insert');
+      expect(navigate).toHaveBeenCalledWith(['/products', '6']);
+    });
+
+    it('adds nothing when the product\'s variants cannot be read', () => {
+      addRelated(6);
+      http.expectOne(variantUrl(6)).flush('Server error', { status: 500, statusText: 'Server Error' });
+
+      http.expectNone('/api/shopping_cart/insert');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'error', message: 'The item could not be added to the cart. Please try again.',
+      });
+    });
+
+    // CHANGED (new): a guest's sizes are checked before Login too.
+    describe('as a guest', () => {
+      beforeEach(() => TestBed.inject(AuthService).clearSession());
+
+      it('opens the page of a product with sizes (not Login), where the guest chooses one', () => {
+        addRelated(5);
+        http.expectOne(variantUrl(5)).flush({ status: 'SUCCESS', data: PRODUCT_5_VARIANTS });
+
+        expect(navigate).toHaveBeenCalledTimes(1);
+        expect(navigate).toHaveBeenCalledWith(['/products', '5']);
+        expect(TestBed.inject(ToastService).current()?.message).toBe('Please select a size for Wireless Mouse.');
+      });
+
+      // CHANGED: product 4 (Electronics).
+      // CHANGED: added to the guest's cart (it was Login); when the variants need a token, its page opens instead.
+      it('adds a product that is not clothing to the guest\'s cart, and opens its page when the variants need a token', () => {
+        addRelated(4);
+        http.expectOne(variantUrl(4)).flush({ status: 'SUCCESS', data: [variantRow(61, { PRODUCT_ID: 4, STOCK_QUANTITY: 3 })] });
+        expect(navigate).not.toHaveBeenCalled();
+        expect(TestBed.inject(ToastService).current()).toEqual({ type: 'success', message: 'Wireless Mouse Updated added to your cart.' });
+        expect(TestBed.inject(CartService).guestItems()).toEqual([
+          expect.objectContaining({
+            product: expect.objectContaining({ id: '4' }),
+            quantity: 1,
+            guest: expect.objectContaining({ variantId: null, sellerId: 25, sizeId: null, unitPrice: 749 }),
+          }),
+        ]);
+        expect(component.addedToCart()).toBe(false);
+
+        addRelated(4);
+        http.expectOne(variantUrl(4)).flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+        expect(navigate).toHaveBeenCalledTimes(1);
+        expect(navigate).toHaveBeenLastCalledWith(['/products', '4']);
+        expect(TestBed.inject(CartService).guestItems().map((row) => row.quantity)).toEqual([1]);
+        http.expectNone((request) => request.url.includes('/shopping_cart/'));
+      });
+    });
   });
 
   it('shows a not-found state for an unknown product', () => {
@@ -476,6 +1287,7 @@ describe('ProductDetail', () => {
         })],
       });
       fixture.detectChanges();
+      flushSizes(); // CHANGED: product 17 is in category 3 (Fashion).
 
       expect(fixture.nativeElement.textContent).not.toContain('Product not found');
       expect(text('h1')).toBe('Leather Strap Watch');
@@ -509,6 +1321,7 @@ describe('ProductDetail', () => {
       fixture.detectChanges();
       http.expectOne(productUrl(17)).flush({ status: true, data: [{ ...PRODUCT_17_ROW, VARIANT_ID: 26 }] });
       fixture.detectChanges();
+      flushSizes(); // CHANGED
       expect(text('h1')).toBe('Leather Strap Watch');
     });
   });
@@ -521,7 +1334,9 @@ describe('ProductDetail', () => {
       expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
     });
 
-    it('loads only the viewed product\'s ACTIVE variants and selects the first one in stock', () => {
+    // CHANGED: the first in stock gives the colour; its size waits for the customer (product 5's variants have sizes).
+    // CHANGED: no variant is selected: the main product's price shows, and choosing a size selects the variant.
+    it('loads only the viewed product\'s ACTIVE variants, shows the main product and waits for a size', () => {
       openProduct5();
 
       expect(cardLabels()).toEqual([
@@ -529,6 +1344,13 @@ describe('ProductDetail', () => {
         ['Brown', 'Only 3 left'],
         ['Grey', 'In stock'],
       ]);
+      expect(cards().map((card) => card.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false']);
+      // The main product's price, MRP and "% OFF".
+      expect(priceParts()).toEqual(['₹799', '₹999', '20% OFF']);
+      // No units left until the size is chosen (they are that size's).
+      expect(text('.product-detail__quantity app-badge')).toBe('In stock');
+
+      chooseOption('size', 'M');
       expect(cards().map((card) => card.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
       // The variant's PRICE, without the product's struck-through price or "% OFF".
       expect(priceParts()).toEqual(['₹899', '', '']);
@@ -538,35 +1360,475 @@ describe('ProductDetail', () => {
       expect(component.quantity()).toBe(3);
     });
 
+    // CHANGED: only the selected colour's sizes, and none selected until the customer chooses one.
+    // CHANGED: nothing selected when the page opens (the main product): every value is offered.
     it('shows colour swatches, size and material chips built from the variants, with the selected values', () => {
       openProduct5();
 
       expect(texts('app-product-variant-selector .variant-selector__label')).toEqual([
+        'Colour: -', 'Size: -', 'Material: -', 'Variant: - (3 available)',
+      ]);
+      // Black is out of stock; Brown and Grey are offered (the size is chosen after the colour).
+      expect(optionChoices('colour')).toEqual([['Black', 'is-out'], ['Brown', 'available'], ['Grey', 'available']]);
+      expect(optionChoices('size')).toEqual([['M', 'available'], ['L', 'available']]);
+      expect(optionChoices('material')).toEqual([['Leather', 'available']]);
+
+      chooseOption('colour', 'Brown');
+      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual([
+        'Colour: Brown', 'Size: -', 'Material: Leather', 'Variant: - (3 available)',
+      ]);
+      expect(optionChoices('colour')).toEqual([['Black', 'is-out'], ['Brown', 'is-active'], ['Grey', 'available']]);
+      // Brown only comes in M (Grey's L is not listed).
+      expect(optionChoices('size')).toEqual([['M', 'available']]);
+      expect(optionChoices('material')).toEqual([['Leather', 'is-active']]);
+
+      chooseOption('size', 'M');
+      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual([
         'Colour: Brown', 'Size: M', 'Material: Leather', 'Variant: Brown (3 available)',
       ]);
-      // Black (with Brown's material) is out of stock; Grey only comes in size L, so it is not offered with M.
-      expect(optionChoices('colour')).toEqual([['Black', 'is-out'], ['Brown', 'is-active'], ['Grey', 'is-unavailable']]);
-      expect(optionChoices('size')).toEqual([['M', 'is-active'], ['L', 'is-unavailable']]);
-      expect(optionChoices('material')).toEqual([['Leather', 'is-active']]);
+      expect(optionChoices('size')).toEqual([['M', 'is-active']]);
     });
 
+    // CHANGED: a size is chosen within the colour; a colour without the chosen size clears it.
     it('chooses the matching variant from a colour or size and updates the page', () => {
       openProduct5();
 
       chooseOption('colour', 'Grey');
       expect(priceParts()).toEqual(['₹850', '', '']);
       expect(texts('app-product-variant-selector .variant-selector__label').slice(0, 3)).toEqual([
-        'Colour: Grey', 'Size: L', 'Material: -',
+        'Colour: Grey', 'Size: -', 'Material: -',
       ]);
+      expect(optionChoices('size')).toEqual([['L', 'available']]);
+      expect(fixture.nativeElement.querySelector('app-product-variant-details')).toBeNull();
+
+      chooseOption('size', 'L');
       expect(cards().map((card) => card.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true']);
+      expect(text('app-product-variant-details .variant-details__name')).toBe('Grey');
 
-      chooseOption('size', 'M');
+      // Brown has no L: Brown is shown and its size has to be chosen.
+      chooseOption('colour', 'Brown');
       expect(priceParts()).toEqual(['₹899', '', '']);
-      expect(text('app-product-variant-details .variant-details__name')).toBe('Brown');
+      expect(texts('app-product-variant-selector .variant-selector__label').slice(0, 2)).toEqual(['Colour: Brown', 'Size: -']);
+      expect(fixture.nativeElement.querySelector('app-product-variant-details')).toBeNull();
 
+      // Black has no sizes, so it is chosen as it is.
       chooseOption('colour', 'Black');
       expect(text('.product-detail__quantity app-badge')).toBe('Out of stock');
       expect(actionButtons().map((button) => button.disabled)).toEqual([true, true]);
+    });
+
+    // CHANGED (new): Add to Cart / Buy Now wait for a size.
+    describe('size', () => {
+      const sizeError = (): string =>
+        text('app-product-variant-selector [aria-labelledby="variant-option-size"] .variant-selector__error');
+      const looksDisabled = (): (string | null)[] => actionButtons().map((button) => button.getAttribute('aria-disabled'));
+
+      /** A shirt in White (S, M, L out of stock) and Blue (M, L), each colour with its own image. */
+      // CHANGED: each size with its sizes/get ID in SIZE (S 1, M 2, L 3), as product_variant/get sends it.
+      const SHIRT_VARIANTS = [
+        variantRow(51, { VARIANT_NAME: 'White S', COLOUR_NAME: 'White', SIZE: 1, SIZE_NAME: 'S', PRICE: '899.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'white.png' }),
+        variantRow(52, { VARIANT_NAME: 'White M', COLOUR_NAME: 'White', SIZE: 2, SIZE_NAME: 'M', PRICE: '899.00', STOCK_QUANTITY: 2, VARIANT_IMAGE: 'white.png' }),
+        variantRow(53, { VARIANT_NAME: 'White L', COLOUR_NAME: 'White', SIZE: 3, SIZE_NAME: 'L', PRICE: '899.00', STOCK_QUANTITY: 0, VARIANT_IMAGE: 'white.png' }),
+        variantRow(54, { VARIANT_NAME: 'Blue M', COLOUR_NAME: 'Blue', SIZE: 2, SIZE_NAME: 'M', PRICE: '949.00', STOCK_QUANTITY: 5, VARIANT_IMAGE: 'blue.png' }),
+        variantRow(55, { VARIANT_NAME: 'Blue L', COLOUR_NAME: 'Blue', SIZE: 3, SIZE_NAME: 'L', PRICE: '949.00', STOCK_QUANTITY: 3, VARIANT_IMAGE: 'blue.png' }),
+      ];
+
+      let navigate: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        TestBed.inject(AuthService).setSession(
+          { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+          tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+        );
+        navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      });
+
+      /**
+       * Presses Add to Cart and returns the shopping_cart/insert body. Once it is answered, a sized variant opens the
+       * cart (no navigation before that); any other product stays here and re-reads the cart.
+       */
+      function addToCart(opensCart = true): unknown {
+        navigate.mockClear();
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        const insert = http.expectOne('/api/shopping_cart/insert');
+        expect(navigate).not.toHaveBeenCalled();
+        insert.flush('Shopping cart item added successfully');
+        if (opensCart) {
+          expect(navigate).toHaveBeenCalledWith(['/cart']);
+          http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
+        } else {
+          expect(navigate).not.toHaveBeenCalled();
+          http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+        }
+        fixture.detectChanges();
+        return insert.request.body;
+      }
+
+      it('keeps Add to Cart and Buy Now off until a size is chosen, and says so when they are pressed', () => {
+        openProduct5();
+        expect(looksDisabled()).toEqual(['true', 'true']);
+        expect(sizeError()).toBe('');
+
+        actionButtons()[0].click();
+        actionButtons()[1].click();
+        fixture.detectChanges();
+        http.expectNone('/api/shopping_cart/insert');
+        expect(navigate).not.toHaveBeenCalled();
+        expect(sizeError()).toBe('Please select a size.');
+        // The sizes are brought into view, with the first one focused.
+        expect(document.activeElement).toBe(optionButtons('size')[0]);
+        expect(component.addedToCart()).toBe(false);
+
+        chooseOption('size', 'M');
+        expect(sizeError()).toBe('');
+        expect(looksDisabled()).toEqual([null, null]);
+        // CHANGED: with SIZE, M's ID.
+        expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 32, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 899 });
+      });
+
+      it('stays on the product with the message when the item with its size cannot be added', () => {
+        openProduct5();
+        chooseOption('size', 'M');
+
+        actionButtons()[0].click();
+        http.expectOne('/api/shopping_cart/insert').flush({ message: 'Only 1 left in stock.' }, { status: 400, statusText: 'Bad Request' });
+        fixture.detectChanges();
+
+        expect(TestBed.inject(ToastService).current()).toEqual({ type: 'error', message: 'Only 1 left in stock.' });
+        expect(navigate).not.toHaveBeenCalled();
+        http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
+      });
+
+      it('adds the colour and size chosen, with that colour\'s sizes, image and price', () => {
+        openProduct5({ status: 'SUCCESS', data: SHIRT_VARIANTS });
+        // CHANGED: the main product: no colour selected, every size offered. Product 5 has no image of its own, so the
+        // gallery shows the first variant image without selecting that variant.
+        expect(optionChoices('colour')).toEqual([['White', 'available'], ['Blue', 'available']]);
+        expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'available']]);
+        expect(mainImage()).toBe('/uploads/white.png');
+        expect(priceParts()).toEqual(['₹799', '₹999', '20% OFF']);
+        expect(looksDisabled()).toEqual(['true', 'true']);
+
+        // White gives its sizes and image; L is out of stock in White.
+        chooseOption('colour', 'White');
+        expect(optionChoices('colour')).toEqual([['White', 'is-active'], ['Blue', 'available']]);
+        expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'is-out']]);
+        expect(optionButtons('size').map((button) => button.disabled)).toEqual([false, false, true]);
+        expect(mainImage()).toBe('/uploads/white.png');
+
+        chooseOption('size', 'L');
+        expect(texts('app-product-variant-selector .variant-selector__label')[1]).toBe('Size: -');
+        chooseOption('size', 'M');
+        // CHANGED: with SIZE, the chosen size's ID.
+        expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 52, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 899, TOTAL_AMOUNT: 899 });
+
+        // CHANGED: another colour resets the size (Blue comes in M too): Blue's sizes are M and L only.
+        chooseOption('colour', 'Blue');
+        expect(texts('app-product-variant-selector .variant-selector__label').slice(0, 2)).toEqual(['Colour: Blue', 'Size: -']);
+        expect(optionChoices('size')).toEqual([['M', 'available'], ['L', 'available']]);
+        expect(looksDisabled()).toEqual(['true', 'true']);
+        expect(mainImage()).toBe('/uploads/blue.png');
+        actionButtons()[0].click();
+        fixture.detectChanges();
+        http.expectNone('/api/shopping_cart/insert');
+        expect(sizeError()).toBe('Please select a size.');
+
+        chooseOption('size', 'L');
+        component.changeQuantity(1);
+        expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 55, SIZE: 3, QUANTITY: 2, UNIT_PRICE: 949, TOTAL_AMOUNT: 1898 });
+
+        // Back to White: the size is chosen again.
+        chooseOption('colour', 'White');
+        expect(texts('app-product-variant-selector .variant-selector__label').slice(0, 2)).toEqual(['Colour: White', 'Size: -']);
+        expect(looksDisabled()).toEqual(['true', 'true']);
+      });
+
+      // CHANGED (new): clothing whose variants were saved without a size (like the dev shirt) offers the active sizes
+      // of Admin → Size Management (sizes/get), and sends the chosen SIZE_ID with the selected variant.
+      describe('from Size Management', () => {
+        const labels = (): string[] => texts('app-product-variant-selector .variant-selector__label');
+        const note = (): string => text('app-product-variant-selector .variant-selector__note');
+        /** Two colours of a shirt, each saved as one variant without a size. */
+        const COLOURS = [
+          variantRow(41, { VARIANT_NAME: 'Charcoal', COLOUR_NAME: 'Charcoal', PRICE: '2000.00', STOCK_QUANTITY: 56 }),
+          variantRow(42, { VARIANT_NAME: 'Navy', COLOUR_NAME: 'Navy', PRICE: '2100.00', STOCK_QUANTITY: 5 }),
+        ];
+        const ONE_SHIRT = [variantRow(41, { VARIANT_NAME: 'Charcoal S', PRICE: '2000.00', STOCK_QUANTITY: 56 })];
+
+        // CHANGED: the main product first (its own SIZE, no variant), then a colour (variant) with its size.
+        it('offers the listed sizes with none chosen, highlights the one picked and sends its ID as SIZE', () => {
+          openProduct5({ status: 'SUCCESS', data: COLOURS });
+          expect(labels().slice(0, 2)).toEqual(['Colour: -', 'Size: -']);
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'available']]);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+
+          actionButtons()[0].click();
+          actionButtons()[1].click();
+          fixture.detectChanges();
+          http.expectNone('/api/shopping_cart/insert');
+          expect(navigate).not.toHaveBeenCalled();
+          expect(sizeError()).toBe('Please select a size.');
+          expect(document.activeElement).toBe(optionButtons('size')[0]);
+
+          // Chosen, then changed.
+          chooseOption('size', 'L');
+          chooseOption('size', 'M');
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'is-active'], ['L', 'available']]);
+          expect(labels()[1]).toBe('Size: M');
+          expect(sizeError()).toBe('');
+          expect(looksDisabled()).toEqual([null, null]);
+          expect(addToCart()).toEqual({
+            PRODUCT_ID: 5, SELLER_ID: 26, PRODUCT_VARIANT_ID: null, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 799, DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 799,
+            CUSTOMER_ID: 4, CREATED_BY: 3,
+          });
+          expect(TestBed.inject(ToastService).current()).toEqual({
+            type: 'success', message: 'Wireless Mouse (Size M) added to your cart.',
+          });
+
+          // A colour (variant) clears the size.
+          chooseOption('colour', 'Charcoal');
+          expect(labels().slice(0, 2)).toEqual(['Colour: Charcoal', 'Size: -']);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+          chooseOption('size', 'M');
+          expect(addToCart()).toMatchObject({
+            PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 41, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 2000, TOTAL_AMOUNT: 2000,
+          });
+          expect(TestBed.inject(ToastService).current()).toEqual({
+            type: 'success', message: 'Wireless Mouse (Charcoal, Size M) added to your cart.',
+          });
+
+          // Another colour (variant) clears the size.
+          chooseOption('colour', 'Navy');
+          expect(labels().slice(0, 2)).toEqual(['Colour: Navy', 'Size: -']);
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available'], ['L', 'available']]);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+          chooseOption('size', 'S');
+          expect(addToCart()).toMatchObject({ PRODUCT_VARIANT_ID: 42, SIZE: 1, UNIT_PRICE: 2100 });
+        });
+
+        // CHANGED: the main product's (no variant selected).
+        it('sends the chosen size with Buy Now too', () => {
+          openProduct5({ status: 'SUCCESS', data: ONE_SHIRT });
+          chooseOption('size', 'L');
+
+          actionButtons()[1].click();
+          fixture.detectChanges();
+          const insert = http.expectOne('/api/shopping_cart/insert');
+          expect(insert.request.body).toMatchObject({
+            PRODUCT_ID: 5, SELLER_ID: 26, PRODUCT_VARIANT_ID: null, SIZE: 3, QUANTITY: 1, UNIT_PRICE: 799,
+          });
+          insert.flush('Shopping cart item added successfully');
+          http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+          expect(TestBed.inject(ToastService).current()?.message).toBe(
+            'The item is in your cart, but checkout could not be opened. Please continue from your cart.',
+          );
+        });
+
+        it('offers only active sizes, in the API\'s order, with a size added in Admin included', () => {
+          openProduct5({ status: 'SUCCESS', data: ONE_SHIRT }, {
+            status: 'SUCCESS',
+            data: [
+              { SIZE_ID: 9, SIZE_NAME: 'XS' },
+              { SIZE_ID: 1, SIZE_NAME: 'S' },
+              { SIZE_ID: 2, SIZE_NAME: 'M', STATUS: 'INACTIVE' },
+              { SIZE_ID: 3, SIZE_NAME: 'L', STATUS: 'ACTIVE' },
+              { SIZE_ID: 12, SIZE_NAME: '3XL' },
+            ],
+          });
+
+          expect(optionChoices('size')).toEqual([['XS', 'available'], ['S', 'available'], ['L', 'available'], ['3XL', 'available']]);
+          chooseOption('size', '3XL');
+          // CHANGED: the main product's (no variant selected).
+          expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, SIZE: 12 });
+          cards()[0].click();
+          fixture.detectChanges();
+          chooseOption('size', '3XL');
+          expect(addToCart()).toMatchObject({ PRODUCT_VARIANT_ID: 41, SIZE: 12 });
+        });
+
+        it('shows "No sizes available" and adds nothing when Size Management has no active size', () => {
+          openProduct5({ status: 'SUCCESS', data: ONE_SHIRT }, { status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S', STATUS: 'INACTIVE' }] });
+          // CHANGED: the single variant has its card too.
+          // CHANGED: not selected (the main product is).
+          expect(labels()).toEqual(['Size: -', 'Variant: - (1 available)']);
+          expect(note()).toBe('No sizes available right now.');
+          expect(optionButtons('size')).toHaveLength(0);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+
+          actionButtons()[0].click();
+          actionButtons()[1].click();
+          fixture.detectChanges();
+          http.expectNone('/api/shopping_cart/insert');
+          expect(navigate).not.toHaveBeenCalled();
+          expect(sizeError()).toBe('No sizes are available for this product right now, so it cannot be added to the cart.');
+          expect(note()).toBe('');
+          expect(component.addedToCart()).toBe(false);
+        });
+
+        it('waits for the size list, and adds nothing when it cannot be loaded', () => {
+          openProduct5({ status: 'SUCCESS', data: ONE_SHIRT }, null);
+          expect(text('.product-detail__info > p[role="status"]')).toBe('Loading variants…');
+          expect(actionButtons().map((button) => button.disabled)).toEqual([true, true]);
+          const sizes = http.expectOne(SIZES_URL);
+          expect(sizes.request.headers.get('Authorization')).toMatch(/^Bearer /);
+          sizes.flush('Server error', { status: 500, statusText: 'Server Error' });
+          fixture.detectChanges();
+
+          expect(note()).toBe('Sizes could not be loaded. Please try again later.');
+          expect(looksDisabled()).toEqual(['true', 'true']);
+          actionButtons()[0].click();
+          fixture.detectChanges();
+          http.expectNone('/api/shopping_cart/insert');
+          expect(sizeError()).toBe('Sizes could not be loaded. Please try again later.');
+          // The customer stays signed in.
+          expect(TestBed.inject(AuthService).isAuthenticated()).toBe(true);
+        });
+
+        it('does not offer a variant whose own size is no longer in Size Management', () => {
+          // M (2) was deleted: Brown M (32) is not offered.
+          openProduct5(undefined, { status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S' }, { SIZE_ID: 3, SIZE_NAME: 'L' }] });
+
+          expect(cardLabels()).toEqual([['Black Leather dongle', 'Out of stock'], ['Grey', 'In stock']]);
+          expect(optionChoices('colour').map(([value]) => value)).toEqual(['Black', 'Grey']);
+          // CHANGED: nothing selected (the main product); the only size left is Grey's own L.
+          expect(labels().slice(0, 2)).toEqual(['Colour: -', 'Size: -']);
+          expect(optionChoices('size')).toEqual([['L', 'available']]);
+        });
+
+        it('reads the size list fresh for each product opened', () => {
+          openProduct5({ status: 'SUCCESS', data: ONE_SHIRT });
+          expect(optionChoices('size').map(([value]) => value)).toEqual(['S', 'M', 'L']);
+
+          openProduct(6, { status: 'SUCCESS', data: [variantRow(61, { PRODUCT_ID: 6, VARIANT_NAME: 'Olive', STOCK_QUANTITY: 3 })] }, {
+            status: 'SUCCESS',
+            data: [...SIZE_LIST.data, { SIZE_ID: 4, SIZE_NAME: 'XL' }],
+          });
+          expect(optionChoices('size').map(([value]) => value)).toEqual(['S', 'M', 'L', 'XL']);
+          expect(labels()[0]).toBe('Size: -');
+        });
+      });
+
+      // CHANGED (new)
+      describe('sizes are for clothing only', () => {
+        /** Electronics product 4 ("Wireless Mouse Updated", seller 25) whose variants were saved with sizes. */
+        const SIZED_ELECTRONICS = [
+          variantRow(42, { PRODUCT_ID: 4, VARIANT_NAME: 'Black S', COLOUR_NAME: 'Black', SIZE: 1, SIZE_NAME: 'S', PRICE: '749.00', STOCK_QUANTITY: 4 }),
+          variantRow(43, { PRODUCT_ID: 4, VARIANT_NAME: 'Black M', COLOUR_NAME: 'Black', SIZE: 2, SIZE_NAME: 'M', PRICE: '749.00', STOCK_QUANTITY: 4 }),
+        ];
+
+        it('shows no Size for a product that is not clothing, and adds it as before with SIZE null', () => {
+          openProduct(4, { status: 'SUCCESS', data: SIZED_ELECTRONICS }, null);
+          // CHANGED: the size list is not read for it.
+          http.expectNone(SIZES_URL);
+
+          expect(fixture.nativeElement.querySelector('[aria-labelledby="variant-option-size"]')).toBeNull();
+          // CHANGED: nothing selected (the main product).
+          expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Colour: -', 'Variant: - (2 available)']);
+          expect(looksDisabled()).toEqual([null, null]);
+
+          // Stays here with "Added to cart" (no cart navigation), as before.
+          // CHANGED: the main product, then its variant (its size is not sent either).
+          expect(addToCart(false)).toEqual({
+            PRODUCT_ID: 4, SELLER_ID: 25, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 749, DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 749,
+            CUSTOMER_ID: 4, CREATED_BY: 3,
+          });
+          expect(component.addedToCart()).toBe(true);
+          cards()[0].click();
+          fixture.detectChanges();
+          expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Colour: Black', 'Variant: Black S (2 available)']);
+          expect(addToCart(false)).toMatchObject({ PRODUCT_ID: 4, PRODUCT_VARIANT_ID: 42, SIZE: null, UNIT_PRICE: 749 });
+          expect(component.addedToCart()).toBe(true);
+          expect(component.selectionError()).toBe('');
+        });
+
+        it('lets the variants decide while the category\'s name is unknown', () => {
+          // Product 10, here in category 9, which the category list does not name.
+          fixture.componentRef.setInput('id', '10');
+          fixture.detectChanges();
+          http.expectOne(productUrl(10)).flush({ status: 'SUCCESS', data: [{ ...PRODUCT_ROWS[4], CATEGORY_ID: 9 }] });
+          fixture.detectChanges();
+          http.expectOne(variantUrl(10)).flush({
+            status: 'SUCCESS',
+            data: SIZED_ELECTRONICS.map((row) => ({ ...row, PRODUCT_ID: 10 })),
+          });
+          fixture.detectChanges();
+
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available']]);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+        });
+      });
+
+      // CHANGED (new): a size the customer chose is never sent without its ID.
+      it('adds nothing when the chosen size has no ID, and says so', () => {
+        openProduct5({
+          status: 'SUCCESS',
+          data: [
+            variantRow(56, { VARIANT_NAME: 'Red M', COLOUR_NAME: 'Red', SIZE: 'M', SIZE_NAME: 'M', STOCK_QUANTITY: 4 }),
+            variantRow(57, { VARIANT_NAME: 'Red L', COLOUR_NAME: 'Red', SIZE: 'L', SIZE_NAME: 'L', STOCK_QUANTITY: 4 }),
+          ],
+        });
+        chooseOption('size', 'M');
+
+        actionButtons()[0].click();
+        actionButtons()[1].click();
+        fixture.detectChanges();
+
+        http.expectNone('/api/shopping_cart/insert');
+        expect(navigate).not.toHaveBeenCalled();
+        expect(TestBed.inject(ToastService).current()).toEqual({
+          type: 'error', message: 'This product cannot be added to the cart right now. Size details are missing.',
+        });
+      });
+
+      // CHANGED (new): variants that send their size only as an ID (SIZE, no SIZE_NAME).
+      describe('sent as a size ID only', () => {
+        // CHANGED: SIZES_URL moved up (shared).
+
+        it('names the sizes from the size list, with none chosen until the customer picks one', () => {
+          openProduct5({
+            status: 'SUCCESS',
+            data: [
+              variantRow(61, { VARIANT_NAME: 'Charcoal S', SIZE: 1, PRICE: '2000.00', STOCK_QUANTITY: 4 }),
+              variantRow(62, { VARIANT_NAME: 'Charcoal M', SIZE: 2, PRICE: '2000.00', STOCK_QUANTITY: 6 }),
+            ],
+          }, null);
+          expect(text('.product-detail__info > p[role="status"]')).toBe('Loading variants…');
+          const sizes = http.expectOne(SIZES_URL);
+          expect(sizes.request.headers.get('Authorization')).toMatch(/^Bearer /);
+          sizes.flush({ status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S' }, { SIZE_ID: 2, SIZE_NAME: 'M' }, { SIZE_ID: 3, SIZE_NAME: 'L' }] });
+          fixture.detectChanges();
+
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'available']]);
+          expect(texts('app-product-variant-selector .variant-selector__label')[0]).toBe('Size: -');
+          expect(looksDisabled()).toEqual(['true', 'true']);
+
+          chooseOption('size', 'M');
+          expect(optionChoices('size')).toEqual([['S', 'available'], ['M', 'is-active']]);
+          expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 62, SIZE: 2, UNIT_PRICE: 2000 });
+        });
+
+        it('shows the one size of a single variant by its name when the size list is refused, and sends its ID', () => {
+          openProduct5({
+            status: 'SUCCESS',
+            data: [variantRow(6, { VARIANT_NAME: 'Charcoal S', SIZE: 1, PRICE: '2000.00', STOCK_QUANTITY: 87 })],
+          }, null);
+          http.expectOne(SIZES_URL).flush({ status: 'FAILED', message: 'Access denied' }, { status: 401, statusText: 'Unauthorized' });
+          fixture.detectChanges();
+
+          // The customer stays signed in, and still has to pick the size.
+          expect(TestBed.inject(AuthService).isAuthenticated()).toBe(true);
+          expect(optionChoices('size')).toEqual([['Charcoal S', 'available']]);
+          expect(looksDisabled()).toEqual(['true', 'true']);
+          actionButtons()[1].click();
+          fixture.detectChanges();
+          http.expectNone('/api/shopping_cart/insert');
+          expect(sizeError()).toBe('Please select a size.');
+
+          chooseOption('size', 'Charcoal S');
+          expect(addToCart()).toMatchObject({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 6, SIZE: 1, QUANTITY: 1 });
+        });
+      });
     });
 
     it('updates price, image and stock for the clicked variant and disables the buttons when it is out of stock', () => {
@@ -599,16 +1861,22 @@ describe('ProductDetail', () => {
         { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
       );
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
       openProduct5();
+      // CHANGED: Brown's size first.
+      chooseOption('size', 'M');
 
       component.changeQuantity(1);
       component.addToCart();
       const insert = http.expectOne('/api/shopping_cart/insert');
+      // CHANGED: with SIZE, M's ID.
       expect(insert.request.body).toMatchObject({
-        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, QUANTITY: 2, UNIT_PRICE: 899, TOTAL_AMOUNT: 1798,
+        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, SIZE: 2, QUANTITY: 2, UNIT_PRICE: 899, TOTAL_AMOUNT: 1798,
       });
       insert.flush('Shopping cart item added successfully');
-      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+      // CHANGED: a size was chosen, so the cart opens (it reads the cart itself).
+      expect(navigate).toHaveBeenCalledWith(['/cart']);
+      http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
       fixture.detectChanges();
 
       // "Grey" has no SELLER_ID, so the product's seller (26) is sent.
@@ -616,7 +1884,7 @@ describe('ProductDetail', () => {
       fixture.detectChanges();
       component.addToCart();
       expect(http.expectOne('/api/shopping_cart/insert').request.body).toMatchObject({
-        PRODUCT_ID: 5, SELLER_ID: 26, PRODUCT_VARIANT_ID: 33, UNIT_PRICE: 850,
+        PRODUCT_ID: 5, SELLER_ID: 26, PRODUCT_VARIANT_ID: 33, SIZE: 3, UNIT_PRICE: 850,
       });
     });
 
@@ -729,18 +1997,26 @@ describe('ProductDetail', () => {
       expect(text('.product-detail__info app-alert')).toBe('Product options could not be loaded. Please try again. Try again');
       expect(cards()).toHaveLength(0);
       expect(priceParts()).toEqual(['₹799', '₹999', '20% OFF']);
-      expect(actionButtons().map((button) => button.disabled)).toEqual([false, false]);
+      // CHANGED: product 5 is clothing (Fashion): without its options no size can be chosen, so the buttons stay off
+      // (Electronics keep today's cart behaviour: see "sizes are for clothing only").
+      expect(actionButtons().map((button) => button.disabled)).toEqual([true, true]);
 
       (fixture.nativeElement.querySelector('.product-detail__info app-alert button') as HTMLButtonElement).click();
       fixture.detectChanges();
       http.expectOne(variantUrl(5)).flush({ status: 'SUCCESS', data: PRODUCT_5_VARIANTS });
       fixture.detectChanges();
+      // CHANGED: then the size list (the options wait for it).
+      expect(text('.product-detail__info > p[role="status"]')).toBe('Loading variants…');
+      flushSizes();
       expect(cards()).toHaveLength(3);
     });
 
     // CHANGED (new): replaces the Variants tab table test.
     it('shows the selected variant\'s details with "-" for empty values and image fallbacks', () => {
       openProduct5();
+      // CHANGED: shown once the size is chosen.
+      expect(fixture.nativeElement.querySelector('app-product-variant-details')).toBeNull();
+      chooseOption('size', 'M');
       const facts = (): string[] => texts('app-product-variant-details .variant-details__facts dt, app-product-variant-details .variant-details__facts dd');
       const detailsImage = (): HTMLImageElement => fixture.nativeElement.querySelector('app-product-variant-details img');
       const cardImages = (): (string | null)[] =>
@@ -777,6 +2053,8 @@ describe('ProductDetail', () => {
 
     it('shows the product facts and the selected variant in Specifications', () => {
       openProduct5();
+      // CHANGED: the variant is shown once its size is chosen.
+      chooseOption('size', 'M');
       openTab('specifications');
 
       const specs = Array.from(
@@ -836,6 +2114,8 @@ describe('ProductDetail', () => {
     it('adds the selected option and quantity, then opens Delivery Address for that cart row only', () => {
       signIn();
       openProduct5();
+      // CHANGED: Brown's size first.
+      chooseOption('size', 'M');
       component.changeQuantity(1);
 
       actionButtons()[1].click();
@@ -845,8 +2125,9 @@ describe('ProductDetail', () => {
       expect(actionButtons().map((button) => button.getAttribute('aria-busy'))).toEqual([null, 'true']);
 
       const insert = http.expectOne('/api/shopping_cart/insert');
+      // CHANGED: with SIZE, M's ID (the same body as Add to Cart).
       expect(insert.request.body).toMatchObject({
-        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, QUANTITY: 2, UNIT_PRICE: 899, TOTAL_AMOUNT: 1798, CUSTOMER_ID: 4,
+        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, SIZE: 2, QUANTITY: 2, UNIT_PRICE: 899, TOTAL_AMOUNT: 1798, CUSTOMER_ID: 4,
       });
       insert.flush('Shopping cart item added successfully');
       // The cart also holds another option (90) and this option saved for later (95); the insert made 101.
@@ -877,6 +2158,7 @@ describe('ProductDetail', () => {
       } as CartItem;
       TestBed.inject(CartService).mergeFetchedItems([known]);
       flushProductChecks();
+      chooseOption('size', 'M'); // CHANGED
 
       buyNow();
       http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(120, 32, 1), cartRow(101, 32, 1)] });
@@ -888,6 +2170,7 @@ describe('ProductDetail', () => {
     it('says so when the backend added to a row already in the cart, and orders that row', () => {
       signIn();
       openProduct5();
+      chooseOption('size', 'M'); // CHANGED
 
       buyNow();
       http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(99, 32, 3)] });
@@ -903,6 +2186,7 @@ describe('ProductDetail', () => {
     it('stays on the product with a message when the item is not added, or its row cannot be read back', () => {
       signIn();
       openProduct5();
+      chooseOption('size', 'M'); // CHANGED
 
       actionButtons()[1].click();
       http.expectOne('/api/shopping_cart/insert').flush({ message: 'Only 1 left in stock.' }, { status: 400, statusText: 'Bad Request' });
@@ -927,19 +2211,7 @@ describe('ProductDetail', () => {
     });
 
     describe('as a guest', () => {
-      /** The page as it opens again after Login (returnUrl), for a signed-in customer. */
-      function reopenSignedIn(productId: number): void {
-        fixture.destroy();
-        signIn();
-        fixture = TestBed.createComponent(ProductDetail);
-        component = fixture.componentInstance as unknown as ProductDetailHarness;
-        fixture.componentRef.setInput('id', String(productId));
-        fixture.detectChanges();
-        http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
-        flushProduct(productId);
-        http.expectOne(variantUrl(productId)).flush({ status: 'SUCCESS', data: PRODUCT_5_VARIANTS });
-        fixture.detectChanges();
-      }
+      // CHANGED: reopenSignedIn moved up (shared with the guest Add to Cart tests).
 
       /** Answers the Buy Now that carried on after Login: insert, then the cart with its new row. */
       function expectResumedBuyNow(body: object, row: object): void {
@@ -950,7 +2222,8 @@ describe('ProductDetail', () => {
         flushProductChecks();
       }
 
-      it('signs in, then carries on to checkout with the same quantity', () => {
+      // CHANGED: a guest could not choose a size (no options), so back after Login the size is asked for first.
+      it('signs in, asks for the size, then carries on to checkout with the same quantity', () => {
         vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/5');
         // A guest sees no options (product_variant/get needs a token), so none is chosen.
         fixture.componentRef.setInput('id', '5');
@@ -967,8 +2240,16 @@ describe('ProductDetail', () => {
           productId: '5', variantId: null, size: null, quantity: 2,
         });
 
-        // Back after Login: the options load, the default one (Brown) is selected, and Buy Now carries on.
+        // Back after Login: the options load and the default colour (Brown) is shown; Buy Now asks for its size.
         reopenSignedIn(5);
+        fixture.detectChanges();
+        http.expectNone('/api/shopping_cart/insert');
+        expect(text('app-product-variant-selector .variant-selector__error')).toBe('Please select a size.');
+        expect(component.quantity()).toBe(2);
+
+        chooseOption('size', 'M');
+        actionButtons()[1].click();
+        fixture.detectChanges();
         expectResumedBuyNow({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 32, QUANTITY: 2, UNIT_PRICE: 899 }, cartRow(130, 32, 2));
 
         expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '130' } });

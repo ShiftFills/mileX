@@ -11,6 +11,12 @@ export class Button {
   readonly size = input<'normal' | 'small' | 'compact' | 'dense'>('normal');
   readonly type = input<'button' | 'submit' | 'reset'>('button');
   readonly disabled = input(false);
+  /**
+   * Looks and reads as disabled (aria-disabled) but still emits `clicked`, so the page can say what is missing
+   * (e.g. "Please select a size."). A natively disabled button cannot be clicked, so it could not say why.
+   */
+  // CHANGED (new)
+  readonly disabledInteractive = input(false);
   readonly loading = input(false);
   readonly ariaLabel = input<string | null>(null);
   readonly ariaPressed = input<boolean | null>(null);

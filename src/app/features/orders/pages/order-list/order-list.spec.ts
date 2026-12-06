@@ -46,6 +46,19 @@ describe('OrderList', () => {
   let http: HttpTestingController;
   let root: HTMLElement;
 
+  /** product_variant/get of product 1: variant 13 (the one the rows ordered), with this VARIANT_IMAGE. */
+  // CHANGED (new)
+  function variantsResponse(variantImage: string | null = null): Record<string, unknown> {
+    return {
+      status: 'SUCCESS',
+      data: [
+        { VARIANT_ID: 13, VARIANT_NAME: 'White S', PRODUCT_ID: 1, STATUS: 'ACTIVE', PRICE: '2000.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: variantImage },
+        { VARIANT_ID: 14, VARIANT_NAME: 'Blue M', PRODUCT_ID: 1, STATUS: 'ACTIVE', PRICE: '2000.00', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/blue.png' },
+      ],
+    };
+  }
+
+  // CHANGED: also answers the variant lookup of the ordered variant's product (`variantResponse`).
   async function render(
     response: Record<string, unknown>,
     productResponse: Record<string, unknown> = {
@@ -56,6 +69,7 @@ describe('OrderList', () => {
         PRODUCT_IMAGE: 'uploads/products/headset.png',
       }],
     },
+    variantResponse: Record<string, unknown> = variantsResponse(),
   ): Promise<void> {
     localStorage.clear();
     const auth = TestBed.inject(AuthService);
@@ -72,6 +86,7 @@ describe('OrderList', () => {
 
     if (Array.isArray(response['data']) && response['data'].length) {
       http.expectOne('/api/products/get?PRODUCT_ID=1').flush(productResponse);
+      http.expectOne('/api/product_variant/get?PRODUCT_ID=1&VARIANT_ID=-1&LIMIT=10&OFFSET=0').flush(variantResponse);
     }
 
     await fixture.whenStable();
@@ -172,6 +187,63 @@ describe('OrderList', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed);
+  });
+
+  // CHANGED (new): the item shows the image of the variant that was ordered.
+  describe('ordered variant image', () => {
+    const PRODUCT_KEY = 'products/blue-shirt.png';
+    const productWithS3Image = { success: true, data: [{ PRODUCT_ID: 1, PRODUCT_NAME: 'Casual Shirt', PRODUCT_IMAGE: PRODUCT_KEY }] };
+    const signed = (key: string) => `https://milex.s3.amazonaws.com/${key}?X-Amz-Signature=abc`;
+    async function flushImage(key: string): Promise<void> {
+      http.expectOne(`/api/s3/images/${key}`).flush({ success: true, imageKey: key, imageUrl: signed(key), expiresIn: 3600 });
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it("shows the ordered variant's own image instead of the product image", async () => {
+      await render(ordersResponse(1), productWithS3Image, variantsResponse('variants/white-shirt.png'));
+
+      // Only the ordered variant's image is asked for (not the product's, nor variant 14's).
+      await flushImage('variants/white-shirt.png');
+      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed('variants/white-shirt.png'));
+    });
+
+    it('shows the product image when the ordered variant has none', async () => {
+      await render(ordersResponse(1), productWithS3Image, variantsResponse(null));
+
+      await flushImage(PRODUCT_KEY);
+      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+    });
+
+    it('shows the product image, with the usual toast, when the variants cannot be read', async () => {
+      await render(ordersResponse(1), productWithS3Image, { status: 'FAILED', message: 'Variants are unavailable.' });
+
+      await flushImage(PRODUCT_KEY);
+      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+      expect(TestBed.inject(ToastService).current()?.message).toBe(
+        'Some product details could not be loaded. Order totals are still available.',
+      );
+    });
+
+    it('reads no variants for an item ordered without a variant', async () => {
+      localStorage.clear();
+      TestBed.inject(AuthService).setSession(
+        { id: String(USER_ID), email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        TOKEN,
+      );
+      http = TestBed.inject(HttpTestingController);
+      fixture = TestBed.createComponent(OrderList);
+      http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=0')
+        .flush(ordersResponse(1, [{ ...orderRow(), PRODUCT_VARIANT_ID: null }]));
+      http.expectOne('/api/products/get?PRODUCT_ID=1').flush(productWithS3Image);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      root = fixture.nativeElement as HTMLElement;
+
+      http.expectNone((request) => request.url.endsWith('/product_variant/get'));
+      await flushImage(PRODUCT_KEY);
+      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+    });
   });
 
   it('does not fabricate product names or images when the product lookup has no match', async () => {

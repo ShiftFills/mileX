@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { API_BASE_URL } from '@core/config/api.config';
 import { AuthService } from '@core/services/auth.service';
-import { CartItem } from '@shared/models';
+import { CartInsertPayload, CartItem } from '@shared/models';
 import { ShoppingCartService } from './shopping-cart.service';
 
 const CART_RESPONSE = {
@@ -84,10 +84,12 @@ const CART_RESPONSE = {
 };
 
 /** The item part of the insert payload; CUSTOMER_ID and CREATED_BY come from the session. */
-const CART_ITEM = {
+// CHANGED: with SIZE (the chosen size's ID), as in the new shopping_cart/insert body.
+const CART_ITEM: Omit<CartInsertPayload, 'CUSTOMER_ID' | 'CREATED_BY'> = {
   PRODUCT_ID: 9,
   SELLER_ID: 1,
   PRODUCT_VARIANT_ID: 14,
+  SIZE: 2,
   QUANTITY: 1,
   UNIT_PRICE: 115000,
   DISCOUNT: 0,
@@ -169,6 +171,8 @@ describe('ShoppingCartService', () => {
       barcode: '12345',
       color: 'Silver',
       size: 'Large',
+      // CHANGED (new): SIZE_ID, so a guest's row of the same variant and size is not added again after Login.
+      sizeId: 2,
       material: 'Stainless steel',
     });
     expect(items[1]?.product.imageUrl).toBe('./images/latest-gadgets.svg');
@@ -186,6 +190,53 @@ describe('ShoppingCartService', () => {
     expect(items[0]?.product.imageKey).toBe('products/866dea6fc30de9342300a6e901f8df6f.png');
     expect(items[0]?.product.imageUrl).toBe('./images/latest-gadgets.svg');
     expect(items[0]?.product.imageUrl).not.toBe('/products/866dea6fc30de9342300a6e901f8df6f.png');
+  });
+
+  // CHANGED (new): a row added with a variant shows that variant's image (VARIANT_IMAGE), else the product's.
+  describe('variant image', () => {
+    const PRODUCT_KEY = 'products/blue-shirt.png';
+    /** A row of product 7 added with variant 22, whose VARIANT_IMAGE is `variantImage`. */
+    const variantRow = (variantImage: string | null) => ({
+      ...CART_RESPONSE.data[0],
+      PRODUCT_ID: 7,
+      PRODUCT_IMAGE: PRODUCT_KEY,
+      PRODUCT_VARIANT_ID: 22,
+      VARIANT_ID: 22,
+      VARIANT_NAME: 'White S',
+      VARIANT_IMAGE: variantImage,
+    });
+    function cartWith(row: Record<string, unknown>): CartItem {
+      let items: CartItem[] = [];
+      service.getCart(3).subscribe((result) => (items = result));
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=3').flush({ ...CART_RESPONSE, data: [row] });
+      return items[0]!;
+    }
+
+    it("uses the variant's S3 image instead of the product image", () => {
+      const item = cartWith(variantRow('variants/white-shirt.png'));
+      expect(item.product.imageKey).toBe('variants/white-shirt.png');
+      expect(item.product.imageUrl).toBe('./images/latest-gadgets.svg');
+      expect(item.apiDetails?.variant?.id).toBe('22');
+    });
+
+    it("serves a legacy variant image file name from /uploads, like the product page", () => {
+      const item = cartWith(variantRow('white-shirt.png'));
+      expect(item.product.imageKey).toBeUndefined();
+      expect(item.product.imageUrl).toBe('/uploads/white-shirt.png');
+    });
+
+    it('uses the product image when the variant has no image', () => {
+      for (const variantImage of [null, '', '  ']) {
+        const item = cartWith(variantRow(variantImage));
+        expect(item.product.imageKey).toBe(PRODUCT_KEY);
+      }
+    });
+
+    it('keeps the product image for a row without a variant', () => {
+      const item = cartWith({ ...CART_RESPONSE.data[0], PRODUCT_IMAGE: PRODUCT_KEY });
+      expect(item.product.imageKey).toBe(PRODUCT_KEY);
+      expect(item.apiDetails?.variant).toBeUndefined();
+    });
   });
 
   it('returns an empty list for a successful empty cart', () => {
@@ -252,6 +303,7 @@ describe('ShoppingCartService', () => {
       expect(error).toEqual(new Error('The shopping cart API returned an item for a different customer.'));
     });
 
+    // CHANGED: the body also carries SIZE.
     it('posts CUSTOMER_ID 1 and CREATED_BY 3 to shopping_cart/insert', () => {
       let completed = false;
       service.addItem(CART_ITEM).subscribe({ complete: () => (completed = true) });
@@ -262,6 +314,7 @@ describe('ShoppingCartService', () => {
         PRODUCT_ID: 9,
         SELLER_ID: 1,
         PRODUCT_VARIANT_ID: 14,
+        SIZE: 2,
         QUANTITY: 1,
         UNIT_PRICE: 115000,
         DISCOUNT: 0,
@@ -296,12 +349,42 @@ describe('ShoppingCartService', () => {
       request.flush('');
     });
 
+    // CHANGED (new): a product without sizes sends SIZE null.
+    it('sends SIZE null for a product without sizes', () => {
+      service.addItem({ ...CART_ITEM, SIZE: null }).subscribe();
+
+      const request = http.expectOne(INSERT_URL);
+      expect(request.request.body).toMatchObject({ PRODUCT_VARIANT_ID: 14, SIZE: null });
+      request.flush('');
+    });
+
+    // CHANGED (new): the main product (no variant selected) of a product the Admin created (no seller).
+    // CHANGED: PRODUCT_VARIANT_ID null (it was left out).
+    it('sends a main product with PRODUCT_VARIANT_ID null, and without SELLER_ID when it has none', () => {
+      const mainProduct = {
+        PRODUCT_ID: 9, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 120000, DISCOUNT: 0, TAX: 0,
+        TOTAL_AMOUNT: 120000,
+      };
+      service.addItem({ ...mainProduct, SELLER_ID: 1 }).subscribe();
+      const withSeller = http.expectOne(INSERT_URL);
+      expect(withSeller.request.body).toEqual({ ...mainProduct, SELLER_ID: 1, CUSTOMER_ID: 1, CREATED_BY: 3 });
+      withSeller.flush('Shopping cart item added successfully');
+
+      service.addItem(mainProduct).subscribe();
+      const withoutSeller = http.expectOne(INSERT_URL);
+      expect(withoutSeller.request.body).toEqual({ ...mainProduct, CUSTOMER_ID: 1, CREATED_BY: 3 });
+      withoutSeller.flush('Shopping cart item added successfully');
+    });
+
+    // CHANGED: also an invalid SIZE.
     it('rejects invalid IDs and amounts without sending a request', () => {
       const invalid = [
         { PRODUCT_ID: 0 },
         { SELLER_ID: -1 },
         { SELLER_ID: 1.5 },
         { PRODUCT_VARIANT_ID: 0 },
+        { SIZE: 0 },
+        { SIZE: 2.5 },
         { QUANTITY: 0 },
         { UNIT_PRICE: -1 },
         { DISCOUNT: Number.NaN },
@@ -333,6 +416,66 @@ describe('ShoppingCartService', () => {
       http.expectOne(INSERT_URL).flush('Failed to add the item.');
 
       expect(error).toEqual(new Error('Failed to add the item.'));
+    });
+
+    // CHANGED (new): the image the customer had in the Product View's big image when they added the line.
+    describe('image added with', () => {
+      /** Product 9, variant 14, size 2 (CART_ITEM's line) in customer 1's cart, sent with `image` fields. */
+      const lineRow = (image: Record<string, unknown>) => ({
+        ...CART_RESPONSE.data[1], CUSTOMER_ID: 1, PRODUCT_ID: 9, SELLER_ID: 1, VARIANT_ID: 14, SIZE_ID: 2, ...image,
+      });
+      function readCart(rows: Record<string, unknown>[]): CartItem[] {
+        let items: CartItem[] = [];
+        service.getCart(1).subscribe((result) => (items = result));
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=1').flush({ ...CART_RESPONSE, data: rows });
+        return items;
+      }
+
+      it('shows it on the line once added, instead of VARIANT_IMAGE, without sending it to the API', () => {
+        service.addItem(CART_ITEM, { imageKey: 'products/main.png' }).subscribe();
+        const request = http.expectOne(INSERT_URL);
+        expect(Object.keys(request.request.body as object).some((key) => /image/i.test(key))).toBe(false);
+        request.flush('Shopping cart item added successfully');
+
+        const [line, other] = readCart([
+          lineRow({ PRODUCT_IMAGE: 'products/main.png', VARIANT_IMAGE: 'variants/white.png' }),
+          lineRow({ CART_ID: 72, SIZE_ID: 3, PRODUCT_IMAGE: 'products/main.png', VARIANT_IMAGE: 'variants/white.png' }),
+        ]);
+        expect(line.product.imageKey).toBe('products/main.png');
+        // The same variant in another size is another line: its own image.
+        expect(other.product.imageKey).toBe('variants/white.png');
+      });
+
+      it('keeps the variant image the customer chose, also after the page is opened again', () => {
+        service.addItem(CART_ITEM, { imageUrl: '/uploads/white.png' }).subscribe();
+        http.expectOne(INSERT_URL).flush('');
+
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+          providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+        });
+        service = TestBed.inject(ShoppingCartService);
+        http = TestBed.inject(HttpTestingController);
+
+        const [line] = readCart([lineRow({ PRODUCT_IMAGE: 'products/main.png', VARIANT_IMAGE: 'variants/white.png' })]);
+        expect(line.product.imageKey).toBeUndefined();
+        expect(line.product.imageUrl).toBe('/uploads/white.png');
+      });
+
+      it('keeps nothing when the insert fails, and forgets the line when it is removed', () => {
+        service.addItem(CART_ITEM, { imageKey: 'products/main.png' }).subscribe({ error: () => undefined });
+        http.expectOne(INSERT_URL).flush('Failed to add the item.');
+        expect(readCart([lineRow({ VARIANT_IMAGE: 'variants/white.png' })])[0].product.imageKey).toBe('variants/white.png');
+
+        service.addItem(CART_ITEM, { imageKey: 'products/main.png' }).subscribe();
+        http.expectOne(INSERT_URL).flush('');
+        const [line] = readCart([lineRow({ VARIANT_IMAGE: 'variants/white.png' })]);
+        expect(line.product.imageKey).toBe('products/main.png');
+
+        service.removeItem(line).subscribe();
+        http.expectOne('/api/shopping_cart/delete').flush('Cart item deleted successfully');
+        expect(readCart([lineRow({ VARIANT_IMAGE: 'variants/white.png' })])[0].product.imageKey).toBe('variants/white.png');
+      });
     });
   });
 
@@ -400,6 +543,25 @@ describe('ShoppingCartService', () => {
       const request = http.expectOne('/api/shopping_cart/delete');
       expect(request.request.body).toEqual({ CART_ID: 71, PRODUCT_ID: 13, SELLER_ID: 9, CUSTOMER_ID: 3, PRODUCT_VARIANT_ID: 21 });
       request.flush('Cart item deleted successfully');
+    });
+
+    // CHANGED (new): the main product of a product the Admin created has no seller.
+    it('reads and deletes a row without a seller (SELLER_ID null), with no SELLER_ID; an invalid one is still an error', () => {
+      let items: CartItem[] = [];
+      service.getCart(3).subscribe((result) => (items = result));
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=3').flush({ ...CART_RESPONSE, data: [{ ...CART_RESPONSE.data[0], SELLER_ID: null }] });
+      expect(items).toHaveLength(1);
+      expect(items[0].apiDetails?.sellerId).toBeUndefined();
+
+      service.removeItem(items[0]).subscribe();
+      const request = http.expectOne('/api/shopping_cart/delete');
+      expect(request.request.body).toEqual({ CART_ID: 70, PRODUCT_ID: 12, CUSTOMER_ID: 3 });
+      request.flush('Cart item deleted successfully');
+
+      let error: unknown;
+      service.getCart(3).subscribe({ error: (caught: unknown) => (error = caught) });
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=3').flush({ ...CART_RESPONSE, data: [{ ...CART_RESPONSE.data[0], SELLER_ID: 0 }] });
+      expect(error).toEqual(new Error('The shopping cart API returned an invalid seller ID.'));
     });
   });
   // CHANGED: the wishlist tests (move_to_cart/get, move_to_cart/update, wishlist/save_for_later) moved to

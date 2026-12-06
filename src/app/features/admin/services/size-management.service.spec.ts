@@ -1,7 +1,11 @@
 // CHANGED (new): Admin Size Management API (sizes/get, insert, update, delete).
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { authInterceptor } from '@core/interceptors/auth.interceptor';
+import { errorInterceptor } from '@core/interceptors/error.interceptor';
+import { AuthService } from '@core/services/auth.service';
 import { ProductVariantService } from './product-variant.service';
 import { Size, SizeManagementService } from './size-management.service';
 
@@ -14,7 +18,14 @@ describe('SizeManagementService', () => {
   let invalidate: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    // CHANGED: with the app's interceptors, as in the app (loadActiveSizes goes around them).
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
+        provideHttpClientTesting(),
+        provideRouter([]),
+      ],
+    });
     service = TestBed.inject(SizeManagementService);
     http = TestBed.inject(HttpTestingController);
     invalidate = vi.spyOn(TestBed.inject(ProductVariantService), 'invalidateLookup');
@@ -38,10 +49,11 @@ describe('SizeManagementService', () => {
         ],
       });
 
+      // CHANGED: with active (sizes/get sends no status, so every size is active).
       expect(list).toEqual([
-        { id: 1, name: 'XL', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: null },
+        { id: 1, name: 'XL', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: null, active: true },
         // A numeric size (e.g. a waist size) is kept as its text.
-        { id: 2, name: '32', createdAt: null, updatedAt: null },
+        { id: 2, name: '32', createdAt: null, updatedAt: null, active: true },
       ]);
     });
 
@@ -68,6 +80,70 @@ describe('SizeManagementService', () => {
     });
   });
 
+  // CHANGED (new): the storefront Product View's sizes.
+  describe('loadActiveSizes', () => {
+    const CUSTOMER_TOKEN = `header.${btoa(JSON.stringify({ USER_ID: 3, CUSTOMER_ID: 4 })).replace(/=/g, '')}.signature`;
+    const signIn = (): void =>
+      TestBed.inject(AuthService).setSession(
+        { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        CUSTOMER_TOKEN,
+      );
+    // The session is kept in localStorage: each test starts (and ends) signed out.
+    beforeEach(() => TestBed.inject(AuthService).clearSession());
+    afterEach(() => TestBed.inject(AuthService).clearSession());
+
+    it('reads the same sizes/get?SIZE_ID=-1 with the customer\'s own token and keeps only active sizes', () => {
+      signIn();
+      let sizes: Size[] | undefined;
+      service.loadActiveSizes().subscribe((result) => (sizes = result));
+
+      const request = http.expectOne(LIST_URL);
+      expect(request.request.method).toBe('GET');
+      expect(request.request.headers.get('Authorization')).toBe(`Bearer ${CUSTOMER_TOKEN}`);
+      request.flush({
+        status: 'SUCCESS',
+        data: [
+          { SIZE_ID: 1, SIZE_NAME: 'S' },
+          { SIZE_ID: 2, SIZE_NAME: 'M', STATUS: 'ACTIVE' },
+          { SIZE_ID: 3, SIZE_NAME: 'L', STATUS: 'INACTIVE' },
+          { SIZE_ID: 4, SIZE_NAME: 'XL', IS_ACTIVE: 0 },
+          { SIZE_ID: 5, SIZE_NAME: 'XXL', STATUS: 'NO' },
+          { SIZE_ID: 6, SIZE_NAME: 'XS', IS_ACTIVE: 1 },
+        ],
+      });
+
+      // In the API's order; no status means active (sizes/get sends none today).
+      expect(sizes?.map(({ id, name }) => [id, name])).toEqual([[1, 'S'], [2, 'M'], [6, 'XS']]);
+    });
+
+    it('reads fresh each time (a size added in Admin shows on the next read)', () => {
+      const names: string[][] = [];
+      service.loadActiveSizes().subscribe((sizes) => names.push(sizes.map(({ name }) => name)));
+      http.expectOne(LIST_URL).flush({ status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S' }] });
+      service.loadActiveSizes().subscribe((sizes) => names.push(sizes.map(({ name }) => name)));
+      http.expectOne(LIST_URL).flush({ status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S' }, { SIZE_ID: 7, SIZE_NAME: '3XL' }] });
+
+      expect(names).toEqual([['S'], ['S', '3XL']]);
+    });
+
+    it('sends no token for a guest, and gives a refusal back as it is, without ending a customer\'s session', () => {
+      const errors: unknown[] = [];
+      service.loadActiveSizes().subscribe({ error: (error: unknown) => errors.push(error) });
+      const guest = http.expectOne(LIST_URL);
+      expect(guest.request.headers.has('Authorization')).toBe(false);
+      guest.flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+
+      signIn();
+      service.loadActiveSizes().subscribe({ error: (error: unknown) => errors.push(error) });
+      http.expectOne(LIST_URL).flush({ status: 'FAILED', message: 'Access denied' }, { status: 401, statusText: 'Unauthorized' });
+
+      expect(errors.map((error) => (error as HttpErrorResponse).status)).toEqual([401, 401]);
+      // No token refresh was tried, and the customer is still signed in.
+      http.expectNone((request) => request.url.includes('refresh'));
+      expect(TestBed.inject(AuthService).isAuthenticated()).toBe(true);
+    });
+  });
+
   describe('loadSize (GET by ID)', () => {
     it('sends SIZE_ID=<id> and answers the size, whether DATA is a list or one record', () => {
       const results: unknown[] = [];
@@ -77,8 +153,8 @@ describe('SizeManagementService', () => {
       http.expectOne('/api/sizes/get?SIZE_ID=2').flush({ status: 'SUCCESS', data: { SIZE_ID: 2, SIZE_NAME: 'M' } });
 
       expect(results).toEqual([
-        { id: 1, name: 'XL', createdAt: null, updatedAt: null },
-        { id: 2, name: 'M', createdAt: null, updatedAt: null },
+        { id: 1, name: 'XL', createdAt: null, updatedAt: null, active: true },
+        { id: 2, name: 'M', createdAt: null, updatedAt: null, active: true },
       ]);
     });
 

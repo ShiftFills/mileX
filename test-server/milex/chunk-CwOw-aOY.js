@@ -1,1 +1,0 @@
-var o=[{path:``,title:`Products`,loadComponent:()=>import(`./chunk-CVYzd617.js`).then(t=>t.ProductList)},{path:`:id`,title:`Product details`,loadComponent:()=>import(`./chunk-B3LXE6n3.js`).then(t=>t.ProductDetail)}];export{o as PRODUCT_ROUTES};

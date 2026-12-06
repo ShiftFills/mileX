@@ -61,13 +61,15 @@
 
   @for (shelf of shelves(); track shelf.category) {
     <section class="category-shelf" [attr.aria-label]="shelf.title">
+      <!-- CHANGED: the design's static artwork as an image (decorative: the link is labelled); it was a CSS background. -->
       <a
         class="category-shelf__feature"
+        [class.category-shelf__feature--home]="shelf.art === 'home'"
         [routerLink]="routes.products"
         [queryParams]="{ category: shelf.categoryId }"
-        [style.background-image]="'url(' + shelf.image + ')'"
         [attr.aria-label]="'Shop ' + shelf.title"
       >
+        <img class="category-shelf__art" [src]="shelfArt[shelf.art]" alt="" loading="lazy" decoding="async" />
         <span class="category-shelf__title">{{ shelf.title }}</span>
         <span class="category-shelf__button">Buy now</span>
       </a>
@@ -75,7 +77,7 @@
         @for (product of shelf.products; track product.id) {
           <a class="category-shelf__item" [routerLink]="[routes.products, product.id]">
             <strong>{{ product.name }}</strong>
-            <span>₹ {{ product.price }}</span>
+            <span class="category-shelf__price">₹ {{ product.price }}</span>
             <!-- CHANGED: the product's own image (signed S3 URL), or the placeholder. -->
             @if (productImages.src(product); as src) {
               <img [src]="src" [alt]="product.name" loading="lazy" decoding="async" (error)="productImages.failed(product, src)" />

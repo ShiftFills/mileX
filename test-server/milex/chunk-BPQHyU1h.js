@@ -1,1 +1,0 @@
-var o=[{path:``,pathMatch:`full`,redirectTo:`login`},{path:`login`,title:`Sign in`,loadComponent:()=>import(`./chunk-CWAsd6nT.js`).then(t=>t.Login)},{path:`register`,title:`Create account`,loadComponent:()=>import(`./chunk-avvdw7e1.js`).then(t=>t.Register)}];export{o as AUTH_ROUTES};

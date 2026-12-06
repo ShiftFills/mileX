@@ -1,12 +1,20 @@
 <!-- CHANGED: colour swatches, size / material chips and variant cards, all built from product_variant/get.
      Same radio pattern as the Product View's colour and size pickers. -->
+<!-- CHANGED: sizes are those of the selected colour; one out of stock cannot be chosen; none is selected until the
+     customer chooses one, and the page's message ("Please select a size.") shows under them. -->
 @for (group of groups(); track group.key) {
   <div class="variant-selector__group" role="radiogroup" [attr.aria-labelledby]="'variant-option-' + group.key">
     <p class="variant-selector__label" [id]="'variant-option-' + group.key">
       {{ group.label }}: <strong>{{ group.selected || '-' }}</strong>
     </p>
+    <!-- CHANGED: a clothing product without sizes says so (its Add to Cart / Buy Now stay off); the page sets the text. -->
+    @if (!group.choices.length && !sizeError() && sizeNote()) {
+      <p class="variant-selector__note" role="status">{{ sizeNote() }}</p>
+    }
+    @if (group.choices.length) {
     <div class="variant-selector__choices">
-      @for (choice of group.choices; track choice.value) {
+      <!-- CHANGED: sizes from the size list (Size Management) are tracked by their SIZE_ID. -->
+      @for (choice of group.choices; track choice.sizeId ?? choice.value) {
         <button
           type="button"
           role="radio"
@@ -15,9 +23,10 @@
           [class.is-active]="choice.selected"
           [class.is-out]="choice.status === 'out'"
           [class.is-unavailable]="choice.status === 'unavailable'"
+          [disabled]="group.key === 'size' && choice.status !== 'available'"
           [attr.aria-checked]="choice.selected"
           [title]="choice.status === 'out' ? choice.value + ': out of stock' : choice.status === 'unavailable' ? choice.value + ': changes the other options' : choice.value"
-          (click)="choose(group.key, choice.value)"
+          (click)="pick(group.key, choice)"
         >
           @if (group.key === 'colour') {
             <span class="variant-selector__dot" aria-hidden="true" [style.--swatch]="choice.swatch || null">
@@ -31,13 +40,17 @@
         </button>
       }
     </div>
+    }
+    @if (group.key === 'size' && sizeError()) {
+      <p class="variant-selector__error" role="alert">{{ sizeError() }}</p>
+    }
   </div>
 }
 
 @if (cards().length) {
   <div class="variant-selector__group" role="radiogroup" aria-labelledby="variant-option-variant">
     <p class="variant-selector__label" id="variant-option-variant">
-      Variant: <strong>{{ selected()?.name || '-' }}</strong><span class="variant-selector__count"> ({{ cards().length }} available)</span>
+      Variant: <strong>{{ chosen()?.name || '-' }}</strong><span class="variant-selector__count"> ({{ cards().length }} available)</span>
     </p>
     <div class="variant-selector__cards" #cardStrip>
       @for (card of cards(); track card.variant.id) {
@@ -45,9 +58,9 @@
           type="button"
           role="radio"
           class="variant-selector__card"
-          [class.is-active]="card.variant.id === selectedId()"
+          [class.is-active]="card.variant.id === chosen()?.id"
           [class.is-out]="card.variant.stock <= 0"
-          [attr.aria-checked]="card.variant.id === selectedId()"
+          [attr.aria-checked]="card.variant.id === chosen()?.id"
           (click)="select(card.variant)"
         >
           <img class="variant-selector__card-image" [src]="card.image" alt="" (error)="hideImage(card.variant.id)" />

@@ -28,8 +28,10 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Pagination } from '@shared/components/pagination/pagination';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { Product, WishlistItem } from '@shared/models';
-import { Observable, Subscription, catchError, finalize, forkJoin, map, of, switchMap, tap } from 'rxjs';
+import { EMPTY, Observable, Subscription, catchError, finalize, forkJoin, map, of, switchMap, tap } from 'rxjs';
 import {
+  productIsClothing,
+  variantHasSize,
   variantImageSource,
   variantOptionsLabel,
 } from '../../components/product-variant-selector/product-variant-selector';
@@ -55,6 +57,9 @@ interface SavedItem {
   details: string[];
   /** The SELLER_ID Move to Cart sends: the saved variant's, else the product's (as on the Product View). */
   sellerId?: number;
+  // CHANGED (new)
+  /** The SIZE Move to Cart sends (see cartSize); absent when it is not known yet. */
+  size?: number | null;
   /** Delisted (inactive product or variant): greyed out, no link to its page, cannot be moved to the cart. */
   unavailable: boolean;
 }
@@ -64,6 +69,17 @@ interface SavedPage {
   items: SavedItem[];
   hasNext: boolean;
   total?: number;
+}
+
+/**
+ * SIZE for shopping_cart/insert: the saved variant's size ID (the variant row is the colour + size saved), or null when
+ * it has no size. Undefined when it cannot be told: the variant is not known, or its size has no ID.
+ */
+// CHANGED (new)
+function cartSize(variant: ProductVariant | null): number | null | undefined {
+  if (!variant) return undefined;
+  if (variant.sizeId !== null) return variant.sizeId;
+  return variantHasSize(variant) ? undefined : null;
 }
 
 /** The card shown with the variant's own image, when the variant has one. */
@@ -103,10 +119,13 @@ function savedItem(
   ];
   const card = withVariantImage(product, variant);
   const sellerId = variant?.sellerId ?? product.sellerId;
+  // CHANGED (new): the saved variant's size ID for Move to Cart.
+  const size = cartSize(variant);
   const entry = {
     key: `${item.productId}:${item.variantId}`,
     item,
     ...(sellerId !== undefined && sellerId !== null ? { sellerId } : {}),
+    ...(size !== undefined ? { size } : {}),
   };
   const variantStatus = variant?.status.trim().toUpperCase() ?? '';
   const delisted = product.isActive === false || (variantStatus !== '' && variantStatus !== 'ACTIVE');
@@ -231,9 +250,35 @@ export class Wishlist {
     this.wishlist.toggle(productId);
   }
 
+  // CHANGED: a guest's product goes to their cart on this device as a guest row (CartService.addGuestItem, with the
+  // product's own variant, seller and price), which Proceed to Checkout moves into their cart after Login. Clothing
+  // (or a product whose category is unknown, or without variant or seller details) opens its page, where its size and
+  // options are chosen. A signed-in visitor's Add to Cart is unchanged.
   protected addToCart(product: Product): void {
-    this.cart.add(product);
-    this.notice.set(`${product.name} added to your cart`);
+    if (this.auth.isAuthenticated()) {
+      this.cart.add(product);
+      this.notice.set(`${product.name} added to your cart`);
+      return;
+    }
+    this.catalog.loadCategories().pipe(
+      map((categories) => productIsClothing(product, categories)),
+      catchError(() => of(productIsClothing(product, []))),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe((clothing) => {
+      const { variantId, sellerId } = product;
+      if (clothing !== false || variantId === undefined || sellerId === undefined) {
+        if (clothing === true) this.toast.showError(`Please select a size for ${product.name}.`);
+        void this.router.navigate([this.routes.products, product.id]);
+        return;
+      }
+      const added = this.cart.addGuestItem({
+        product,
+        quantity: 1,
+        guest: { variantId, sellerId, sizeId: null, unitPrice: product.price, addedAt: Date.now() },
+      });
+      if (added) this.notice.set(`${product.name} added to your cart`);
+      else this.toast.showError(`${product.name} cannot be added to your cart right now.`);
+    });
   }
 
   protected retryLoad(): void {
@@ -271,12 +316,13 @@ export class Wishlist {
   }
 
   /**
-   * Move to Cart: POST shopping_cart/insert with the item's PRODUCT_ID, PRODUCT_VARIANT_ID, its seller and the
-   * selling price shown on the card (one unit, with the Product View's placeholder amounts: no discount or tax), then
-   * POST wishlist/manage "REMOVE", so the item leaves the wishlist only once it is in the cart.
+   * Move to Cart: POST shopping_cart/insert with the item's PRODUCT_ID, PRODUCT_VARIANT_ID, its SIZE, its seller and
+   * the selling price shown on the card (one unit, with the Product View's placeholder amounts: no discount or tax),
+   * then POST wishlist/manage "REMOVE", so the item leaves the wishlist only once it is in the cart.
    */
   // CHANGED: shopping_cart/insert + wishlist/manage (move_to_cart/update needed a saved cart row's CART_ID, which a
   // wishlist item does not have).
+  // CHANGED: with SIZE, the saved variant's size ID (moveSize).
   protected moveToCart(entry: SavedItem): void {
     if (!entry.product.inStock || entry.unavailable) return;
     const { productId, variantId } = entry.item;
@@ -291,27 +337,80 @@ export class Wishlist {
       entry,
       'move',
       () =>
-        this.shoppingCart
-          .addItem({
-            PRODUCT_ID: productId,
-            SELLER_ID: sellerId,
-            PRODUCT_VARIANT_ID: variantId,
-            QUANTITY: MOVE_QUANTITY,
-            UNIT_PRICE: unitPrice,
-            DISCOUNT: 0,
-            TAX: 0,
-            TOTAL_AMOUNT: unitPrice * MOVE_QUANTITY,
-          })
-          .pipe(
-            tap(() => (added = true)),
-            switchMap(() => this.wishlist.manage(productId, variantId, 'REMOVE')),
+        this.moveSize(entry).pipe(
+          switchMap((size) =>
+            this.shoppingCart.addItem({
+              PRODUCT_ID: productId,
+              SELLER_ID: sellerId,
+              PRODUCT_VARIANT_ID: variantId,
+              SIZE: size,
+              QUANTITY: MOVE_QUANTITY,
+              UNIT_PRICE: unitPrice,
+              DISCOUNT: 0,
+              TAX: 0,
+              TOTAL_AMOUNT: unitPrice * MOVE_QUANTITY,
+            }),
           ),
+          tap(() => (added = true)),
+          switchMap(() => this.wishlist.manage(productId, variantId, 'REMOVE')),
+        ),
       (message) => {
         if (!added) return message;
         // In the cart, but still saved: the header count and the cart page show the new row.
         this.refreshCart();
         return `${entry.product.name} was added to your cart, but is still in your wishlist. ${message}`;
       },
+    );
+  }
+
+  /**
+   * The SIZE Move to Cart sends for `entry`. Only clothing (its category's name, from the public category list) is
+   * bought by size: any other product sends none (null). Clothing sends its saved variant's size. When that variant
+   * has none, its size is one of Size Management's, which the customer chooses on the product page: the move stops
+   * (nothing is sent) and that page opens, so clothing never reaches the cart without a size. When the category's
+   * name is unknown, the variant decides, as before.
+   */
+  // CHANGED (new)
+  // CHANGED: by the product's category (clothing or not).
+  // CHANGED: clothing without a saved size opens its product page to choose one (it said "No size is available").
+  private moveSize(entry: SavedItem): Observable<number | null> {
+    return this.catalog.loadCategories().pipe(
+      map((categories) => productIsClothing(entry.product, categories)),
+      catchError(() => of(productIsClothing(entry.product, []))),
+      switchMap((clothing) =>
+        clothing === false
+          ? of(null)
+          : this.savedVariantSize(entry).pipe(
+              switchMap((size) => {
+                if (!clothing || size !== null) return of(size);
+                this.toast.showError(`Please select a size for ${entry.product.name}.`);
+                void this.router.navigate([this.routes.products, String(entry.item.productId)]);
+                return EMPTY;
+              }),
+            ),
+      ),
+    );
+  }
+
+  /**
+   * The saved variant's size ID (null without a size). When the page could not tell (its product's variants were not
+   * read), they are read again now (product_variant/get); a variant no longer listed has no size to send (null). A size
+   * without an ID stops the move, so the item never reaches the cart without its size.
+   */
+  // CHANGED: split from moveSize (unchanged).
+  private savedVariantSize(entry: SavedItem): Observable<number | null> {
+    if (entry.size !== undefined) return of(entry.size);
+    const { productId, variantId } = entry.item;
+    return this.variantService.loadProductVariants(productId).pipe(
+      tap((variants) => this.productVariants.set(productId, variants)),
+      map((variants) => {
+        const variant = variants.find((option) => option.id === String(variantId) && option.productId === productId);
+        const size = variant ? cartSize(variant) : null;
+        if (size === undefined) {
+          throw new Error(`${entry.product.name} cannot be moved to your cart right now. Size details are missing.`);
+        }
+        return size;
+      }),
     );
   }
 

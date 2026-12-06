@@ -5,9 +5,14 @@
     <!-- CHANGED: the product's and selected variant's own images (signed S3 URLs), with loading and error handling. -->
     <!-- CHANGED: the heart is off while the variants load (it saves the selected variant) and while its request runs. -->
     <!-- CHANGED: filled when the selected variant (not just any variant of the product) is in the wishlist. -->
-    <app-product-gallery [images]="images()" [name]="item.name" [wishlisted]="wishlist.has(item, wishlistVariantId())"
-      [wishlistDisabled]="wishlistBlocked()"
-      [loading]="imagesLoading()" (imageError)="galleryImageFailed($event)" (wishlistToggle)="toggleWishlist()" />
+    <!-- CHANGED: every variant's image is a thumbnail from the start; the gallery shows activeImage (the picked
+         variant's image, else the product's own). -->
+    <!-- CHANGED: moving to an image (thumbnail or arrow) selects it: the main image the main product, a variant's
+         image that variant, so the image, price, details and cart always agree. -->
+    <app-product-gallery [images]="images()" [activeImage]="galleryImage()" [name]="item.name"
+      [wishlisted]="wishlist.has(item, wishlistVariantId())" [wishlistDisabled]="wishlistBlocked()"
+      [loading]="imagesLoading()" (imageError)="galleryImageFailed($event)" (wishlistToggle)="toggleWishlist()"
+      (imagePick)="pickImage($event)" />
 
     <!-- Buy box -->
     <div class="product-detail__info">
@@ -17,6 +22,8 @@
           item.reviewCount }} reviews)</small></p>
       }
       <!-- CHANGED: price() is the selected variant's PRICE (else the product's); no MRP / % OFF for a variant. -->
+      <!-- CHANGED: no variant is selected until the customer selects one, so the page opens on the main product's
+           price, MRP and % OFF. -->
       <p class="product-detail__price">
         <strong>{{ price() | currency: 'INR' : 'symbol' : '1.0-0' }}</strong>
         @if (item.originalPrice && !selectedVariant()) { <del>{{ item.originalPrice | currency: 'INR' : 'symbol' : '1.0-0' }}</del> }
@@ -26,16 +33,23 @@
         above ₹999</p>
 
       <!-- CHANGED (new): product_variant/get states and the variant picker (swatches, chips, cards). No variants = nothing shown (as before). -->
-      @if (variantStatus() === 'loading') {
+      <!-- CHANGED: also while the category and the size list (Size Management) it needs load. -->
+      @if (optionsLoading()) {
       <p class="product-detail__label" role="status">Loading variants…</p>
       } @else if (variantStatus() === 'error') {
       <app-alert class="product-detail__group" tone="danger" role="alert">
         {{ variantError() || 'Variants could not be loaded.' }}
         <button type="button" class="product-detail__retry" (click)="retryVariants()">Try again</button>
       </app-alert>
-      } @else if (variants().length) {
+      } @else if (variants().length || listSizing() || sizeUnavailable()) {
       <!-- CHANGED: variant images resolved from S3; the fallback is the product's own image. -->
+      <!-- CHANGED: whether the size was chosen, and "Please select a size." under the sizes. -->
+      <!-- CHANGED: clothing always shows Size (with "No sizes available" when it has none); other products never do. -->
+      <!-- CHANGED: a colour saved without sizes offers the active sizes of Size Management (sizeOptions). -->
       <app-product-variant-selector [variants]="variants()" [selectedId]="selectedVariantId()"
+        [sizeChosen]="!sizeNeeded()" [sizeError]="sizeMissing() ? selectionError() : ''"
+        [sizeRequired]="clothing() === true" [sizeOptions]="sizeOptions()" [chosenSizeId]="chosenSizeId()"
+        [sizeNote]="sizeNote()" (sizeIdChange)="selectListedSize($event)"
         [imageUrls]="variantImageUrls()" [fallbackImage]="variantFallbackImage()" (selectedChange)="selectVariant($event)" />
       }
 
@@ -86,10 +100,15 @@
 
       <!-- CHANGED: also disabled while the variants load. -->
       <!-- CHANGED: Buy Now shows its own loader while it adds the item and opens checkout (Add to Cart's is its own). -->
+      <!-- CHANGED: both look disabled until a size is chosen, and say "Please select a size." when pressed (the sizes
+           are brought into view). Add to Cart with a size opens the cart once the item is added. -->
       <div class="product-detail__actions">
-        <app-button variant="accent" [disabled]="cartBlocked()" [loading]="adding() && !buyingNow()"
-          (clicked)="addToCart()">Add to Cart</app-button>
-        <app-button [disabled]="cartBlocked()" [loading]="buyingNow()" (clicked)="buyNow()">Buy Now</app-button>
+        <!-- CHANGED: also look disabled for clothing without a size to choose (pressing says why). -->
+        <!-- CHANGED: sizeMissing (also a size from the size list to choose). -->
+        <app-button variant="accent" [disabled]="cartBlocked()" [disabledInteractive]="sizeMissing()"
+          [loading]="adding() && !buyingNow()" (clicked)="addToCart()">Add to Cart</app-button>
+        <app-button [disabled]="cartBlocked()" [disabledInteractive]="sizeMissing()" [loading]="buyingNow()"
+          (clicked)="buyNow()">Buy Now</app-button>
       </div>
       @if (addedToCart()) {
       <app-alert class="product-detail__success" tone="success">Added to cart. <a [routerLink]="routes.cart">View
@@ -97,7 +116,8 @@
       }
 
       <!-- CHANGED (new): the selected variant's details. -->
-      @if (selectedVariant(); as variant) {
+      <!-- CHANGED: once its size is chosen (before that, they would show a size the customer did not pick). -->
+      @if (chosenVariant(); as variant) {
       <!-- CHANGED: the variant image resolved from S3; the fallback is the product's own image. -->
       <app-product-variant-details [variant]="variant" [imageUrl]="variantImageUrls().get(variant.id) ?? ''"
         [fallbackImage]="variantFallbackImage()" />
@@ -140,7 +160,8 @@
       </ul>
 
       <!-- CHANGED: product names and the selected variant (Specifications). -->
-      <app-product-info-tabs [product]="item" [names]="productNames()" [selectedVariant]="selectedVariant()" />
+      <!-- CHANGED: the chosen variant (with its size), as in the details above. -->
+      <app-product-info-tabs [product]="item" [names]="productNames()" [selectedVariant]="chosenVariant()" />
     </div>
   </section>
 

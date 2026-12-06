@@ -4,6 +4,21 @@ import { CART_ID_PATTERN, CHECKOUT_CART_ID_PARAM } from '@core/constants/checkou
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
+import { CartItem } from '@shared/models';
+
+/**
+ * The colour and size of a cart row: those of the variant the customer chose (COLOUR_NAME / SIZE_NAME of
+ * shopping_cart/get), else the product's own first colour / size (rows that are not from the API).
+ */
+// CHANGED (new): shared by the Delivery Address and Payment order summaries.
+export function cartRowOptions(item: CartItem): { color?: string; size?: string } {
+  // CHANGED: or the variant and size a guest chose.
+  const variant = item.apiDetails?.variant ?? item.guest?.variant;
+  return {
+    color: variant?.color ?? item.product.colors?.[0]?.name,
+    size: variant?.size ?? item.product.sizes?.[0],
+  };
+}
 
 /**
  * The cart rows one checkout is for, shared by Delivery Address and Payment. Provide it in the page

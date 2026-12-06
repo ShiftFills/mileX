@@ -14,6 +14,7 @@
   [class.btn--icon]="variant() === 'icon'"
   [type]="type()"
   [disabled]="disabled() || loading()"
+  [attr.aria-disabled]="disabledInteractive() ? 'true' : null"
   [attr.aria-busy]="loading() ? 'true' : null"
   [attr.aria-label]="ariaLabel()"
   [attr.aria-pressed]="ariaPressed()"

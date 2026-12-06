@@ -55,7 +55,17 @@ const USER_DATA_KEYS = [
   STORAGE_KEYS.selectedAddress,
   // CHANGED (new): a Buy Now waiting for sign-in is never carried on by the next account.
   STORAGE_KEYS.buyNow,
+  // CHANGED (new): a guest's cart is kept when they sign in (it is moved into their cart), never for another account.
+  STORAGE_KEYS.guestCart,
 ] as const;
+
+/**
+ * Kept at sign-out: CartService keeps the customer's cart on this device as guest rows (STORAGE_KEYS.guestCart), so it
+ * is still there after a reload and goes back into their cart when they sign in again. Cleared only when another
+ * account signs in (setSession).
+ */
+// CHANGED (new): logout no longer empties the cart.
+const KEPT_AT_SIGN_OUT: ReadonlySet<string> = new Set([STORAGE_KEYS.cart, STORAGE_KEYS.guestCart]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -373,15 +383,19 @@ export class AuthService {
     this.storage.set(STORAGE_KEYS.accessToken, token);
   }
 
+  // CHANGED: the cart stays on this device (KEPT_AT_SIGN_OUT).
   clearSession(): void {
     this._user.set(null);
     this._token.set(null);
     this.storage.remove(STORAGE_KEYS.user);
     this.storage.remove(STORAGE_KEYS.accessToken);
-    this.clearUserData();
+    this.clearUserData(KEPT_AT_SIGN_OUT);
   }
 
-  private clearUserData(): void {
-    for (const key of USER_DATA_KEYS) this.storage.remove(key);
+  // CHANGED: `keep` (keys left as they are).
+  private clearUserData(keep: ReadonlySet<string> = new Set()): void {
+    for (const key of USER_DATA_KEYS) {
+      if (!keep.has(key)) this.storage.remove(key);
+    }
   }
 }

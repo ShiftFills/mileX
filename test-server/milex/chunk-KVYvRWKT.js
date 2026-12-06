@@ -1,1 +1,0 @@
-var e=[{path:``,title:`Refund`,loadComponent:()=>import(`./chunk-DDpIRrSs.js`).then(t=>t.Refund)},{path:`:orderNumber/:orderId`,title:`Refund`,loadComponent:()=>import(`./chunk-DDpIRrSs.js`).then(t=>t.Refund)}];export{e as REFUND_ROUTES};

@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { CurrencyPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
@@ -12,6 +12,8 @@ import { ProductImageDisplayService } from '@core/services/product-image-display
 import { StorageService } from '@core/services/storage.service';
 import { ToastService } from '@core/services/toast.service';
 import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
+import { Size, SizeManagementService } from '@features/admin/services/size-management.service';
+import { CartImageChoice, cartImageChoice, withCartImage } from '@features/cart/services/cart-image-choice.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { Alert } from '@shared/components/alert/alert';
 import { Badge } from '@shared/components/badge/badge';
@@ -22,11 +24,24 @@ import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { CartInsertPayload, CartItem, Product } from '@shared/models';
-import { EMPTY, catchError, distinctUntilChanged, finalize, map, of, switchMap, tap } from 'rxjs';
+import { EMPTY, catchError, distinctUntilChanged, finalize, forkJoin, map, of, switchMap, tap } from 'rxjs';
 import { ProductGallery } from '../../components/product-gallery/product-gallery';
 import { ProductInfoNames, ProductInfoTabs } from '../../components/product-info-tabs/product-info-tabs';
 import { ProductVariantDetails } from '../../components/product-variant-details/product-variant-details';
-import { ProductVariantSelector, variantImageSource } from '../../components/product-variant-selector/product-variant-selector';
+import {
+  ProductVariantSelector,
+  SizeOption,
+  VariantChoice,
+  isClothingCategory,
+  needsSizeName,
+  productIsClothing,
+  sameExceptSize,
+  variantHasSize,
+  variantImageSource,
+  variantOptionValue,
+  withSizeNames,
+  withoutSize,
+} from '../../components/product-variant-selector/product-variant-selector';
 import { ProductService } from '../../services/product.service';
 import { WishlistService } from '../../services/wishlist.service';
 
@@ -45,6 +60,34 @@ type VariantLoadStatus = 'idle' | 'loading' | 'success' | 'error';
 const PRODUCT_LOAD_ERROR = 'This product could not be loaded. Please try again.';
 const VARIANTS_LOAD_ERROR = 'Product options could not be loaded. Please try again.';
 const CART_ERROR = 'The item could not be added to the cart. Please try again.';
+/** Shown under the sizes when Add to Cart / Buy Now is pressed before a size is chosen. */
+// CHANGED (new)
+const SIZE_REQUIRED = 'Please select a size.';
+/** Shown under Size when Add to Cart / Buy Now is pressed for clothing that has no size to choose. */
+// CHANGED (new)
+const SIZE_UNAVAILABLE = 'No sizes are available for this product right now, so it cannot be added to the cart.';
+/** Shown under Size when the size list (sizes/get) could not be read for a signed-in customer. */
+// CHANGED (new)
+const SIZES_LOAD_ERROR = 'Sizes could not be loaded. Please try again later.';
+/** Shown under Size to a guest whom sizes/get refuses (it needs an access token): the size is chosen after Login. */
+// CHANGED (new)
+const SIZES_AFTER_LOGIN = 'Sign in to choose your size.';
+const NO_SIZES = 'No sizes available right now.';
+
+/**
+ * The size list (Admin → Size Management, sizes/get) for the viewed product: 'login' when it refused a guest (it needs
+ * an access token), 'error' when it failed otherwise.
+ */
+// CHANGED (new)
+type SizeListStatus = 'loading' | 'success' | 'login' | 'error';
+
+interface SizeList {
+  /** The product and variants load it was read for (sizeListKey). */
+  key: string;
+  status: Exclude<SizeListStatus, 'loading'>;
+  /** The active sizes, in the API's order (empty unless status is 'success'). */
+  sizes: readonly Size[];
+}
 
 /** A 401 / 403: the request needs a signed-in user (a guest, or a session that has just ended). */
 // CHANGED (new)
@@ -63,33 +106,71 @@ interface CartAmounts {
 // CHANGED (new)
 type CartRequest = Omit<CartInsertPayload, 'CUSTOMER_ID' | 'CREATED_BY'>;
 
+/**
+ * What an Add to Cart sends and does next: the selected variant and the size chosen from the size list; `openCart`
+ * opens the cart once it is added, `onAdded` runs otherwise.
+ */
+// CHANGED (new): submitToCart's options, shared with addToGuestCart.
+// CHANGED: with `image`.
+interface CartAddOptions {
+  variant?: ProductVariant | null;
+  size?: SizeOption | null;
+  onAdded?: () => void;
+  openCart?: boolean;
+  /**
+   * The image of what is added (the product's own, or the selected variant's): the cart row shows it. Null: the row's
+   * usual image (its variant's, else the product's).
+   */
+  // CHANGED: the selection's image (selectionImage); it was the image in the big image area.
+  image?: CartImageChoice | null;
+}
+
 // ---- CHANGED (new): Buy Now ----
 
 /** Shown when Buy Now added the item but its cart row could not be read back, so checkout cannot open. */
 const BUY_NOW_CHECKOUT_ERROR = 'The item is in your cart, but checkout could not be opened. Please continue from your cart.';
 /** Shown when a Buy Now resumed after Login asks for an option this product no longer offers. */
 const BUY_NOW_OPTION_GONE = 'The option you chose is no longer available. Please choose again.';
-/** How long a guest's Buy Now waits for them to sign in. */
+/** How long a guest's Buy Now (or Add to Cart) waits for them to sign in. */
 const BUY_NOW_RESUME_MS = 15 * 60 * 1000;
 
-/** A guest's Buy Now, kept while they sign in (STORAGE_KEYS.buyNow), so this page can carry on to checkout. */
-interface PendingBuyNow {
+/** The button a guest pressed before signing in. */
+// CHANGED (new): Add to Cart is carried on after Login too (it was Buy Now only).
+type PendingAction = 'addToCart' | 'buyNow';
+
+/**
+ * A guest's Buy Now or Add to Cart, kept while they sign in (STORAGE_KEYS.buyNow), so this page can carry on with the
+ * same option, size and quantity.
+ */
+// CHANGED: with the action (renamed from PendingBuyNow); a value saved without one is a Buy Now.
+interface PendingCartAction {
+  action: PendingAction;
   productId: string;
-  /** The selected variant's ID; null when none was selected (a guest's options do not load). */
+  /**
+   * The selected variant's ID (one colour and size); null for the main product (no variant selected, or the options
+   * did not load).
+   */
   variantId: string | null;
   size: string | null;
+  /** The SIZE_ID chosen from the size list (a variant saved without a size); null when none was. */
+  // CHANGED (new)
+  sizeId: number | null;
   quantity: number;
   /** Date.now() when it was saved. */
   savedAt: number;
 }
 
-function pendingBuyNow(value: unknown): PendingBuyNow | null {
+function pendingCartAction(value: unknown): PendingCartAction | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { productId, variantId, size, quantity, savedAt } = value as Record<string, unknown>;
+  // CHANGED: with sizeId (none in a value saved before it existed).
+  // CHANGED: an `image` saved with it is ignored: the cart image follows the restored selection (selectionImage).
+  const { action = 'buyNow', productId, variantId, size, sizeId = null, quantity, savedAt } = value as Record<string, unknown>;
   const optionalText = (entry: unknown): entry is string | null => entry === null || typeof entry === 'string';
-  return typeof productId === 'string' && optionalText(variantId) && optionalText(size) &&
+  const validSizeId = sizeId === null || (Number.isSafeInteger(sizeId) && (sizeId as number) > 0);
+  return (action === 'addToCart' || action === 'buyNow') && typeof productId === 'string' &&
+    optionalText(variantId) && optionalText(size) && validSizeId &&
     Number.isSafeInteger(quantity) && (quantity as number) > 0 && typeof savedAt === 'number'
-    ? { productId, variantId, size, quantity: quantity as number, savedAt }
+    ? { action, productId, variantId, size, sizeId: sizeId as number | null, quantity: quantity as number, savedAt }
     : null;
 }
 
@@ -99,10 +180,12 @@ function pendingBuyNow(value: unknown): PendingBuyNow | null {
  * are several (the same rule AddressService.add uses for a new address). When the backend added to a row that was
  * already there, it is the newest such row.
  */
+// CHANGED: the main product (PRODUCT_VARIANT_ID null) is a row without a variant, never a variant's row.
 function buyNowRow(items: readonly CartItem[], request: CartRequest, knownCartIds: ReadonlySet<string>): CartItem | undefined {
+  const variantId = request.PRODUCT_VARIANT_ID;
   const rows = items.filter(({ product, apiDetails }) =>
     apiDetails !== undefined && !apiDetails.saveForLater && product.id === String(request.PRODUCT_ID) &&
-    (apiDetails.variant?.id === undefined || apiDetails.variant.id === String(request.PRODUCT_VARIANT_ID)));
+    (apiDetails.variant?.id === undefined || (variantId !== null && apiDetails.variant.id === String(variantId))));
   const added = rows.filter((row) => !knownCartIds.has(row.apiDetails!.cartId));
   return (added.length ? added : rows).reduce<CartItem | undefined>(
     (newest, row) => (!newest || Number(row.apiDetails!.cartId) > Number(newest.apiDetails!.cartId) ? row : newest),
@@ -154,6 +237,8 @@ export class ProductDetail {
   private readonly router = inject(Router);
   private readonly productService = inject(ProductService);
   private readonly variantService = inject(ProductVariantService);
+  // CHANGED (new): the active sizes of Admin → Size Management, for clothing.
+  private readonly sizeService = inject(SizeManagementService);
   // CHANGED (new): each product's and variant's own image (signed S3 URL from its PRODUCT_IMAGE / VARIANT_IMAGE).
   protected readonly productImages = inject(ProductImageDisplayService);
 
@@ -172,34 +257,239 @@ export class ProductDetail {
   private readonly variantRetry = signal(0);
   protected readonly selectedVariantId = signal<string | null>(null);
   /** Category name from the public category lookup, used when products/get sends no CATEGORY_NAME. */
-  private readonly lookedUpCategory = signal('');
-
-  /** Variants a customer can choose: only this product's (PRODUCT_ID) and only STATUS "ACTIVE". */
+  // CHANGED: with the category ID it was looked up for, so the page knows when this product's lookup is done.
+  private readonly lookedUpCategory = signal<{ id: string; name: string } | null>(null);
+  /**
+   * True when product_variant/get refused a guest (401): the options are unknown until Login, where the size is asked
+   * for (resumeCartAction), so a clothing product is not shown as having no sizes.
+   */
   // CHANGED (new)
-  protected readonly variants = computed(() => {
+  private readonly optionsNeedLogin = signal(false);
+
+  /** The CATEGORY_ID ("2" for category-2) whose name is looked up; null when products/get sent the name. */
+  // CHANGED (new)
+  private readonly categoryLookupId = computed(() => {
+    const item = this.product();
+    return item && !item.categoryName?.trim() && item.category.startsWith(CATEGORY_PREFIX)
+      ? item.category.slice(CATEGORY_PREFIX.length)
+      : null;
+  });
+  /** The product's category name: CATEGORY_NAME, else the category list's name for its CATEGORY_ID ('' until known). */
+  // CHANGED (new)
+  private readonly categoryName = computed(() => {
+    const item = this.product();
+    const lookedUp = this.lookedUpCategory();
+    return item?.categoryName?.trim() || (lookedUp && lookedUp.id === this.categoryLookupId() ? lookedUp.name : '');
+  });
+  /** True while this product's category name is being looked up: Add to Cart / Buy Now wait for it. */
+  // CHANGED (new)
+  private readonly categoryPending = computed(() => {
+    const id = this.categoryLookupId();
+    return id !== null && this.lookedUpCategory()?.id !== id;
+  });
+  /**
+   * Whether the product is clothing, from its category's name ("Fashion"): only clothing shows sizes and needs one.
+   * Null when the category's name is unknown (the lookup failed): then the variants decide, as before (a product whose
+   * variants have sizes needs one).
+   */
+  // CHANGED (new)
+  protected readonly clothing = computed<boolean | null>(() => {
+    const name = this.categoryName();
+    return name ? isClothingCategory(name) : null;
+  });
+
+  /** This product's (PRODUCT_ID) variants with STATUS "ACTIVE", as product_variant/get sent them. */
+  // CHANGED (new): split from variants.
+  private readonly activeVariants = computed(() => {
     const productId = Number(this.id());
     return this.loadedVariants().filter(
       (variant) => variant.productId === productId && variant.status.trim().toUpperCase() === 'ACTIVE',
     );
   });
+
+  // ---- CHANGED (new): the size list (Admin → Size Management, sizes/get) ----
+
+  /** The size list read for this page (see sizeListKey). */
+  private readonly sizeList = signal<SizeList | null>(null);
+  /**
+   * Which product's size list is needed ("<PRODUCT_ID>:<retry>"), once its options and category are known; null when
+   * none is. Clothing reads it (its sizes, and only active ones); a product whose category is unknown reads it only
+   * when a variant sends its size as an ID alone (for the size's name). Other products never read it.
+   */
+  private readonly sizeListKey = computed(() => {
+    if (!this.product() || this.variantStatus() !== 'success' || this.optionsNeedLogin() || this.categoryPending()) {
+      return null;
+    }
+    const clothing = this.clothing();
+    if (clothing === false || (clothing === null && !this.activeVariants().some(needsSizeName))) return null;
+    return `${this.id()}:${this.variantRetry()}`;
+  });
+  /** This product's size list once it has answered (null while it loads, and when none is needed). */
+  private readonly sizeListState = computed(() => {
+    const key = this.sizeListKey();
+    const list = this.sizeList();
+    return key !== null && list?.key === key ? list : null;
+  });
+  /** 'none' when the product needs no size list. */
+  protected readonly sizeListStatus = computed<SizeListStatus | 'none'>(() =>
+    this.sizeListKey() === null ? 'none' : (this.sizeListState()?.status ?? 'loading'),
+  );
+  /** True while the size list loads: the options wait for it (Loading variants…), and so do Add to Cart / Buy Now. */
+  protected readonly sizesPending = computed(() => this.sizeListStatus() === 'loading');
+  /** The active sizes once the size list answered; null when it was not read or could not be. */
+  private readonly activeSizes = computed(() => {
+    const list = this.sizeListState();
+    return list?.status === 'success' ? list.sizes : null;
+  });
+
+  /** Variants a customer can choose: only this product's (PRODUCT_ID) and only STATUS "ACTIVE". */
+  // CHANGED (new)
+  // CHANGED: a product that is not clothing has no sizes: its variants' sizes are not shown, asked for or sent.
+  // CHANGED: with the size list, a size sent as an ID alone is named from it, and a variant whose size is not an
+  // active size there (deleted or inactive in Size Management) is not offered. Without it, the variant's own name.
+  protected readonly variants = computed(() => {
+    const active = this.activeVariants();
+    if (this.clothing() === false) return active.map(withoutSize);
+    const sizes = this.activeSizes();
+    if (!sizes) return withSizeNames(active, new Map());
+    const names = new Map(sizes.map((size) => [size.id, size.name]));
+    return withSizeNames(
+      active.filter((variant) => variant.sizeId === null || names.has(variant.sizeId)),
+      names,
+    );
+  });
+  /**
+   * The variant the customer selected; null for the main product. The page opens on the main product (its image,
+   * price, stock and details); a variant is selected only by the customer: its card, a colour / size / material, or
+   * its gallery thumbnail (pickImage). The main image's thumbnail goes back to the main product.
+   */
+  // CHANGED: no variant is selected by default any more (it was the first in stock), so the main product's price and
+  // details show, and Add to Cart / Buy Now send PRODUCT_VARIANT_ID null until the customer selects a variant.
   protected readonly selectedVariant = computed(
     () => this.variants().find((variant) => variant.id === this.selectedVariantId()) ?? null,
   );
+  /**
+   * Whether the customer chose the selected variant's size. Variants with a size (SIZE_NAME, e.g. clothing) are one per
+   * colour and size, so the page first shows a colour (its image and price) and the customer picks the size.
+   */
+  // CHANGED (new)
+  private readonly sizeChosen = signal(false);
+  // CHANGED: variantPicked is gone: a selected variant is always the customer's pick (there is no default one).
+  /**
+   * A size the customer has not chosen yet: Add to Cart and Buy Now wait for it. That is the selected colour's size,
+   * or, for the main product of a product sold by size variants (one per size; only clothing keeps its variants'
+   * sizes, see variants), a size: choosing one selects that variant.
+   */
+  // CHANGED (new)
+  // CHANGED: and the main product's size, for a product sold by size variants.
+  protected readonly sizeNeeded = computed(() => {
+    const variant = this.selectedVariant();
+    if (variant) return variantHasSize(variant) && !this.sizeChosen();
+    return !this.optionsNeedLogin() && this.variantStatus() === 'success' && this.variants().some(variantHasSize);
+  });
+  /**
+   * Clothing whose selected colour has no size to choose (its variants were saved without one, or it has no variants):
+   * the Size section says so, and Add to Cart / Buy Now stay off. Not while a guest's options are unknown
+   * (optionsNeedLogin): the size is asked for after Login.
+   */
+  // CHANGED (new)
+  // CHANGED: such a colour now offers the size list's sizes (listSizing); this is clothing with nothing to choose:
+  // an empty size list, or variants whose sizes are all no longer active.
+  // CHANGED: the main product has nothing to choose when its variants' sizes are all no longer active (it used to be
+  // "no variant selected", which only happened then).
+  protected readonly sizeUnavailable = computed(() => {
+    if (this.clothing() !== true || this.optionsNeedLogin() || this.variantStatus() !== 'success') return false;
+    if (this.listSizing()) return this.sizeListStatus() === 'success' && this.sizeOptions().length === 0;
+    return !this.selectedVariant() && !this.variants().some(variantHasSize);
+  });
+
+  // ---- CHANGED (new): a size from the size list ----
+
+  /**
+   * Clothing whose selected colour has no sizes of its own (its variants were saved without a size, like the dev
+   * shirt "Charcoal S"), or that has no variants: its sizes are the size list's active sizes, and the size chosen
+   * (chosenSizeId) goes to the cart as SIZE with the selected variant.
+   */
+  // CHANGED: the main product (no variant selected) too, unless its variants have sizes of their own (then a size is
+  // chosen by selecting its variant). Its size goes to the cart as SIZE without a variant.
+  protected readonly listSizing = computed(() => {
+    if (this.clothing() !== true || this.optionsNeedLogin() || this.variantStatus() !== 'success') return false;
+    const variant = this.selectedVariant();
+    return variant ? !variantHasSize(variant) : !this.activeVariants().some(variantHasSize);
+  });
+  /** The size buttons from the size list (none unless listSizing). */
+  protected readonly sizeOptions = computed<readonly SizeOption[]>(() =>
+    this.listSizing() ? (this.activeSizes() ?? []).map(({ id, name }) => ({ id, name })) : [],
+  );
+  /** The SIZE_ID the customer chose from sizeOptions; none until they choose (no default). */
+  protected readonly chosenSizeId = signal<number | null>(null);
+  /** The size chosen from sizeOptions (null when none is, or it is no longer listed). */
+  private readonly chosenListSize = computed(
+    () => this.sizeOptions().find((size) => size.id === this.chosenSizeId()) ?? null,
+  );
+  /** A size list size has to be chosen before Add to Cart / Buy Now. */
+  protected readonly listSizeNeeded = computed(
+    () => this.listSizing() && this.sizeOptions().length > 0 && !this.chosenListSize(),
+  );
+  /** The size list could not be read for a signed-in customer: no size can be chosen. */
+  protected readonly sizeListFailed = computed(() => this.listSizing() && this.sizeListStatus() === 'error');
+  /** What Size says when it has no buttons. */
+  protected readonly sizeNote = computed(() => {
+    if (!this.listSizing()) return NO_SIZES;
+    const status = this.sizeListStatus();
+    return status === 'login' ? SIZES_AFTER_LOGIN : status === 'error' ? SIZES_LOAD_ERROR : NO_SIZES;
+  });
+  /**
+   * Add to Cart / Buy Now look disabled (and say why when pressed): a size to choose, or none that can be. A guest whom
+   * the size list refused is not stopped: they sign in, and choose the size after Login.
+   */
+  protected readonly sizeMissing = computed(
+    () => this.sizeNeeded() || this.listSizeNeeded() || this.sizeUnavailable() || this.sizeListFailed(),
+  );
+  /** The variant the customer chose (with its size): its details are shown and it is what goes to the cart. */
+  // CHANGED (new)
+  protected readonly chosenVariant = computed(() => (this.sizeNeeded() ? null : this.selectedVariant()));
+  /** The variant picker (its sizes are brought into view when Add to Cart / Buy Now is pressed without a size). */
+  // CHANGED (new)
+  private readonly variantSelector = viewChild(ProductVariantSelector);
+  // CHANGED: the gallery's viewChild is gone: the cart image follows the selection (selectionImage), and the gallery
+  // shows the selection's image (galleryImage).
 
   // CHANGED (new): what the buy box shows. A selected variant supplies price and stock; otherwise the product does.
+  // CHANGED: the main product (no variant selected) shows its own SELLING_PRICE, MRP and "% OFF".
   protected readonly price = computed(() => this.selectedVariant()?.price ?? this.product()?.price ?? 0);
+  // CHANGED: before a size is chosen, in stock when any size of the selected colour is.
+  // CHANGED: the main product's own stock; when it is sold by size variants, before one is chosen, any size's.
   protected readonly inStock = computed(() => {
     const variant = this.selectedVariant();
+    if (this.sizeNeeded()) {
+      return this.variants().some((other) => sameExceptSize(other, variant) && other.stock > 0);
+    }
     return variant ? variant.stock > 0 : (this.product()?.inStock ?? false);
   });
-  protected readonly stockLeft = computed(() => this.selectedVariant()?.stock ?? this.product()?.stockLeft);
+  // CHANGED: no units left (nor "Only N left") before a size is chosen: they are the chosen size's.
+  protected readonly stockLeft = computed(() =>
+    this.sizeNeeded() ? undefined : (this.selectedVariant()?.stock ?? this.product()?.stockLeft),
+  );
   protected readonly lowStock = computed(() => {
     const left = this.stockLeft();
     return left !== undefined && left > 0 && left <= 5;
   });
   /** Add to Cart / Buy Now are off when out of stock, while adding, and while the variants load. */
+  // CHANGED: also while the category is looked up (it decides whether a size is needed), and for clothing whose
+  // variants could not be loaded (no size can be chosen; the page offers Try again).
+  // CHANGED: and while the size list loads.
   protected readonly cartBlocked = computed(
-    () => !this.inStock() || this.adding() || this.variantStatus() === 'loading',
+    () =>
+      !this.inStock() || this.adding() || this.variantStatus() === 'loading' || this.categoryPending() ||
+      this.sizesPending() || (this.clothing() === true && this.variantStatus() === 'error'),
+  );
+  /** The options are still loading: the variants, then the category and size list they depend on. */
+  // CHANGED (new)
+  protected readonly optionsLoading = computed(
+    () =>
+      this.variantStatus() === 'loading' ||
+      (this.variantStatus() === 'success' && (this.categoryPending() || this.sizesPending())),
   );
   /**
    * The gallery heart is off while the variants load (no variant is selected yet, so it would save none) and while
@@ -213,7 +503,8 @@ export class ProductDetail {
   protected readonly productNames = computed<ProductInfoNames>(() => {
     const item = this.product();
     return {
-      category: item?.categoryName ?? this.lookedUpCategory(),
+      // CHANGED: categoryName (the same name, now with the ID it was looked up for).
+      category: this.categoryName(),
       subCategory: item?.subCategoryName ?? '',
       brand: item?.brandName ?? '',
     };
@@ -239,19 +530,38 @@ export class ProductDetail {
   // CHANGED (new)
   protected readonly variantFallbackImage = computed(() => this.productImage() ?? this.product()?.imageUrl ?? '');
 
+  // CHANGED: galleryVariant is gone: the gallery shows the selected variant's image (there is no default variant).
   // CHANGED: the selected variant's image comes first; the gallery skips it if it fails to load.
   // CHANGED: both come from S3 when stored there; a product without any image shows the gallery placeholder
   // (it used to show the catalog's stock image).
-  protected readonly images = computed(() => {
-    if (!this.product()) return [];
-    const productImage = this.productImage();
-    const productImages = productImage ? [productImage] : [];
-    const variant = this.selectedVariant();
-    const variantImage = variant ? this.variantImageUrls().get(variant.id) ?? '' : '';
-    return variantImage && !productImages.includes(variantImage) ? [variantImage, ...productImages] : productImages;
-  });
-  /** True while the product's or the selected variant's S3 URL is loading. */
+  // CHANGED: the variant's image only once the customer picked the variant (galleryVariant); the page opens on the
+  // product's own image. A picked variant without an image shows the product's image.
+  // CHANGED: the product's own image, then every variant's image, from the start (thumbnails), in a fixed order;
+  // the image shown is galleryImage. Equal lists count as unchanged, so an unrelated S3 URL arriving (e.g. a related
+  // product's) does not move the gallery off the image the customer is looking at.
+  protected readonly images = computed(
+    () => {
+      if (!this.product()) return [];
+      const urls = this.variantImageUrls();
+      const all = [this.productImage(), ...this.variants().map((variant) => urls.get(variant.id))];
+      return [...new Set(all.filter((image): image is string => !!image))];
+    },
+    { equal: (a, b) => a.length === b.length && a.every((image, index) => image === b[index]) },
+  );
+  /**
+   * The image the gallery shows: the selected variant's, else '' (the first image: the product's own, or a variant's
+   * when the product has none, which does not select that variant). A selected variant without an image shows the
+   * product's.
+   */
   // CHANGED (new)
+  // CHANGED: the selected variant (galleryVariant is gone).
+  protected readonly galleryImage = computed(() => {
+    const variant = this.selectedVariant();
+    return (variant && this.variantImageUrls().get(variant.id)) || '';
+  });
+  /** True while the product's or the shown variant's S3 URL is loading. */
+  // CHANGED (new)
+  // CHANGED: the selected variant's (galleryVariant is gone).
   protected readonly imagesLoading = computed(() => {
     const item = this.product();
     const variant = this.selectedVariant();
@@ -294,10 +604,18 @@ export class ProductDetail {
       untracked(() => this.productImages.show(related));
     });
     // CHANGED (new): a Buy Now started before signing in carries on once this product and its options are loaded.
+    // CHANGED: an Add to Cart too.
+    // CHANGED: and once its category is known (it decides whether a size is needed).
+    // CHANGED: and its size list.
     effect(() => {
       const item = this.product();
-      if (!item || this.variantStatus() !== 'success' || !this.auth.isAuthenticated()) return;
-      untracked(() => this.resumeBuyNow(item));
+      if (
+        !item || this.variantStatus() !== 'success' || this.categoryPending() || this.sizesPending() ||
+        !this.auth.isAuthenticated()
+      ) {
+        return;
+      }
+      untracked(() => this.resumeCartAction(item));
     });
 
     // CHANGED (new): loads the viewed product by its PRODUCT_ID (again for another product, or on Try again).
@@ -338,23 +656,29 @@ export class ProductDetail {
         switchMap(({ id }) => {
           this.loadedVariants.set([]);
           this.selectedVariantId.set(null);
+          // CHANGED (new): a product with sizes waits for the customer's size (the default variant only sets the colour).
+          this.sizeChosen.set(false);
+          this.chosenSizeId.set(null); // CHANGED (new)
+          this.optionsNeedLogin.set(false); // CHANGED (new)
           this.variantError.set('');
           this.variantStatus.set('loading');
           return this.variantService.loadProductVariants(Number(id)).pipe(
+            // CHANGED: sizes sent only as an ID are named from the size list (sizeListKey), read once the options are in.
             tap((variants) => {
               this.loadedVariants.set(variants);
               // CHANGED (new): the variant images' signed S3 URLs (one request per distinct key).
               this.productImages.show(variants.map(variantImageSource));
-              // Default: the first variant in stock, otherwise the first one.
-              const choices = this.variants();
-              this.selectedVariantId.set((choices.find((variant) => variant.stock > 0) ?? choices[0])?.id ?? null);
+              // CHANGED: no variant is selected by default (it was the first in stock): the main product shows until
+              // the customer selects one.
               this.variantStatus.set('success');
             }),
             catchError((error: unknown) => {
-              // CHANGED: product_variant/get still asks for an access token (a backend change is pending), so a guest
-              // gets a 401. The options are public product data, not the visitor's own, so that is no error here:
-              // the page shows the product's own price and stock, with no message. Signed in, the options load.
+              // CHANGED: product_variant/get asked a guest for an access token (a 401) until the backend made it public
+              // (seen 2026-12-05), and may again. The options are public product data, not the visitor's own, so that
+              // is no error here: the page shows the product's own price and stock, with no message, and the size is
+              // asked for after Login (resumeCartAction). With the options, a guest chooses the size before Login.
               if (isAuthError(error)) {
+                this.optionsNeedLogin.set(true); // CHANGED (new)
                 this.variantStatus.set('success');
                 return EMPTY;
               }
@@ -370,32 +694,128 @@ export class ProductDetail {
       .subscribe();
 
     // CHANGED (new): category name from the public (cached) category lookup when products/get has no CATEGORY_NAME.
-    toObservable(this.product)
+    // CHANGED: kept with its category ID (categoryLookupId); a failed lookup gives '' (the category stays unknown).
+    toObservable(this.categoryLookupId)
       .pipe(
-        map((item) =>
-          item && !item.categoryName && item.category.startsWith(CATEGORY_PREFIX)
-            ? item.category.slice(CATEGORY_PREFIX.length)
-            : null,
-        ),
         distinctUntilChanged(),
         switchMap((categoryId) =>
           categoryId === null
-            ? of('')
+            ? of(null)
             : this.productService.loadCategories().pipe(
                 map((categories) => categories.find((category) => category.id === categoryId)?.label ?? ''),
                 catchError(() => of('')),
+                map((name) => ({ id: categoryId, name })),
               ),
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((name) => this.lookedUpCategory.set(name));
+      .subscribe((lookedUp) => this.lookedUpCategory.set(lookedUp));
+
+    // CHANGED (new): the active sizes of Admin → Size Management (sizes/get), read fresh for each product that needs
+    // them (sizeListKey), so a size added or removed there shows on the next product opened. sizes/get needs an access
+    // token: a guest it refuses chooses the size after Login ('login'); any other failure is 'error'.
+    toObservable(this.sizeListKey)
+      .pipe(
+        distinctUntilChanged(),
+        switchMap((key) =>
+          key === null
+            ? EMPTY
+            : this.sizeService.loadActiveSizes().pipe(
+                map((sizes): SizeList => ({ key, status: 'success', sizes })),
+                catchError((error: unknown) =>
+                  of<SizeList>({
+                    key,
+                    status: isAuthError(error) && !this.auth.isAuthenticated() ? 'login' : 'error',
+                    sizes: [],
+                  }),
+                ),
+              ),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((list) => {
+        this.sizeList.set(list);
+        // CHANGED: a variant whose size is no longer active is not offered, so it is no longer selected (the main
+        // product is). It used to select another variant by default.
+        this.dropUnofferedVariant();
+      });
+  }
+
+  /** The selected variant is no longer offered (e.g. its size is no longer active): the main product is selected. */
+  // CHANGED: was selectDefaultVariant, which selected the first variant in stock when none was selected.
+  private dropUnofferedVariant(): void {
+    const id = this.selectedVariantId();
+    if (id !== null && !this.variants().some((variant) => variant.id === id)) this.selectMainProduct();
   }
 
   // CHANGED (new): a variant chip was clicked.
-  protected selectVariant(variantId: string): void {
-    this.selectedVariantId.set(variantId);
+  // CHANGED: with whether its size was chosen (a new colour without the chosen size clears it); clears the message.
+  // CHANGED: another variant clears the size chosen from the size list.
+  // CHANGED: the gallery shows the selected variant's image (galleryImage).
+  protected selectVariant(choice: VariantChoice): void {
+    if (choice.id !== this.selectedVariantId()) this.chosenSizeId.set(null);
+    this.selectedVariantId.set(choice.id);
+    this.sizeChosen.set(choice.sizeChosen);
+    this.selectionError.set('');
     this.addedToCart.set(false);
     this.quantity.update((value) => Math.min(value, this.maxQuantity()));
+  }
+
+  /**
+   * The main product is selected (no variant): its own image, price, stock and details show, and Add to Cart / Buy Now
+   * send PRODUCT_VARIANT_ID null. A size chosen from the size list is cleared, as for another variant.
+   */
+  // CHANGED (new): the main image's thumbnail (pickImage).
+  protected selectMainProduct(): void {
+    if (this.selectedVariantId() === null) return;
+    this.selectedVariantId.set(null);
+    this.sizeChosen.set(false);
+    this.chosenSizeId.set(null);
+    this.selectionError.set('');
+    this.addedToCart.set(false);
+    this.quantity.update((value) => Math.min(value, this.maxQuantity()));
+  }
+
+  /**
+   * The customer moved the gallery to an image (a thumbnail or an arrow): the main image selects the main product, a
+   * variant's image selects that variant, as its card does. When several variants share the image (one colour in
+   * several sizes), the selected one is kept if it is one of them, else the first in stock is selected as a colour:
+   * the customer chooses its size next.
+   */
+  // CHANGED (new): the user asked that a variant's thumbnail selects it, so the image, price, details and cart agree.
+  protected pickImage(url: string): void {
+    if (url === this.productImage()) {
+      this.selectMainProduct();
+      return;
+    }
+    const urls = this.variantImageUrls();
+    const matching = this.variants().filter((variant) => urls.get(variant.id) === url);
+    if (!matching.length || matching.some((variant) => variant.id === this.selectedVariantId())) return;
+    const variant = matching.find((option) => option.stock > 0) ?? matching[0];
+    const sizeChosen = !variantHasSize(variant) || (matching.length === 1 && variant.stock > 0);
+    this.selectVariant({ id: variant.id, sizeChosen });
+  }
+
+  /**
+   * The image a cart row shows for what is added: the selected variant's image (VARIANT_IMAGE), else the product's own
+   * (PRODUCT_IMAGE), as its source (S3 key or path), never the signed URL (it expires). A variant without an image
+   * gives the product's. Null when there is none.
+   */
+  // CHANGED: was shownImageChoice (the gallery's big image); the gallery now always shows the selection's image, and
+  // the cart takes the selection's own image: the main product's for the main product, the variant's for a variant.
+  private selectionImage(): CartImageChoice | null {
+    const item = this.product();
+    if (!item) return null;
+    const variant = this.selectedVariant();
+    return (variant && cartImageChoice(variantImageSource(variant))) || cartImageChoice(item);
+  }
+
+  /** A size from the size list was chosen (its SIZE_ID). */
+  // CHANGED (new)
+  protected selectListedSize(sizeId: number): void {
+    this.chosenSizeId.set(sizeId);
+    this.selectionError.set('');
+    this.addedToCart.set(false);
   }
 
   // CHANGED (new): Retry after the variants call failed.
@@ -428,10 +848,29 @@ export class ProductDetail {
   }
 
   // CHANGED: sends the selected variant (if any); blocked while out of stock or while variants load.
+  // CHANGED: a variant with a size (chosen by the customer) opens the cart once shopping_cart/insert succeeds;
+  // any other product stays here with "Added to cart", as before.
+  // CHANGED: a size chosen from the size list is sent and kept the same way (and opens the cart too).
+  // CHANGED: a guest is no longer sent to Login: their item goes to their cart on this device (addToGuestCart, through
+  // submitToCart), with the same size checks; Login is asked for at Proceed to Checkout. Clothing whose sizes a guest
+  // cannot read (the backend refused its options or the size list) is not added: its size is chosen after signing in.
+  // CHANGED: with the image of what is added (selectionImage; it was the image in the big image area).
+  // CHANGED: the main product (no variant selected) is added without a variant, at its own price.
   protected addToCart(): void {
     const item = this.product();
     if (!item || this.cartBlocked() || !this.hasValidSelection(item)) return;
-    this.submitToCart(item, this.quantity(), () => this.addedToCart.set(true), this.selectedVariant());
+    const variant = this.selectedVariant();
+    const size = this.chosenListSize();
+    const image = this.selectionImage();
+    if (!this.auth.isAuthenticated() && this.clothing() === true && (this.optionsNeedLogin() || this.sizeListStatus() === 'login')) {
+      this.toast.showError(SIZES_AFTER_LOGIN);
+      return;
+    }
+    if ((variant && variantHasSize(variant)) || size) {
+      this.submitToCart(item, this.quantity(), { variant, size, openCart: true, image });
+    } else {
+      this.submitToCart(item, this.quantity(), { variant, image, onAdded: () => this.addedToCart.set(true) });
+    }
   }
 
   /**
@@ -439,19 +878,24 @@ export class ProductDetail {
    * added to the cart (shopping_cart/insert, the same body as Add to Cart), its new row is read back
    * (shopping_cart/get), and checkout opens for that row only: Delivery Address, then Payment (`?cartId=`), which
    * orders it with its CART_ID and leaves the rest of the cart as it is. A guest signs in first and comes back here,
-   * where it carries on (resumeBuyNow).
+   * where it carries on (resumeCartAction).
    */
   // CHANGED: opened the old demo checkout page (/checkout), which places no real order, after an Add to Cart.
+  // CHANGED: with the image of what is added, as Add to Cart.
+  // CHANGED: the main product (no variant selected) is ordered without a variant, as Add to Cart.
   protected buyNow(): void {
     const item = this.product();
     if (!item || this.cartBlocked() || !this.hasValidSelection(item)) return;
     const variant = this.selectedVariant();
+    // CHANGED (new): a size chosen from the size list.
+    const size = this.chosenListSize();
     const quantity = this.quantity();
     if (!this.auth.isAuthenticated()) {
-      this.signInToBuyNow(item, variant, quantity);
+      this.signInToContinue('buyNow', item, variant, quantity, size);
       return;
     }
-    const request = this.cartRequest(item, quantity, variant);
+    const image = this.selectionImage();
+    const request = this.cartRequest(item, quantity, variant, size);
     const customerId = this.auth.customerId();
     if (!request || customerId === undefined) return;
 
@@ -460,7 +904,7 @@ export class ProductDetail {
     this.adding.set(true);
     this.buyingNow.set(true);
     this.shoppingCart
-      .addItem(request.payload)
+      .addItem(request.payload, image)
       .pipe(
         tap(() => (added = true)),
         switchMap(() => this.shoppingCart.getCart(customerId)),
@@ -496,7 +940,7 @@ export class ProductDetail {
           // The same messages as Add to Cart; an ended session signs in and carries on afterwards.
           if (isAuthError(error)) {
             if (this.auth.isAuthenticated()) this.toast.showError(CART_ERROR);
-            else this.signInToBuyNow(item, variant, quantity);
+            else this.signInToContinue('buyNow', item, variant, quantity, size);
             return;
           }
           this.toast.showError(this.errorMessage(error));
@@ -504,9 +948,57 @@ export class ProductDetail {
       });
   }
 
+  /**
+   * A "You may also like" card's Add to Cart. Its card has no size choice, so its variants are read first
+   * (product_variant/get): a product with sizes opens its own page, where the customer (or guest) chooses one; any
+   * other product is added as before (a guest signs in first). When its variants cannot be read, nothing is added (the
+   * Add to Cart message; a guest whom product_variant/get refuses signs in).
+   */
+  // CHANGED: it added every product straight away (a product with sizes went in with no size chosen).
+  // CHANGED: a guest's sizes are checked before Login too (product_variant/get is public), so a guest is never sent to
+  // Login for a product whose size is not chosen yet.
+  // CHANGED: clothing (its category's name) always opens its page; any other product is added without a size. When the
+  // category's name is unknown, the variants decide, as before.
+  // CHANGED: a guest's product goes to their cart on this device (submitToCart); when product_variant/get refuses a
+  // guest, its page opens (its options decide there) instead of Login.
   protected addRelatedToCart(id: string): void {
     const item = this.productService.findById(id);
-    if (item) this.submitToCart(item, 1);
+    if (!item || this.adding()) return;
+    const productId = Number(item.id);
+    this.adding.set(true);
+    forkJoin({
+      variants: this.variantService.loadProductVariants(productId),
+      clothing: this.productService.loadCategories().pipe(
+        map((categories) => productIsClothing(item, categories)),
+        catchError(() => of(productIsClothing(item, []))),
+      ),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ variants, clothing }) => {
+          this.adding.set(false);
+          const needsSize =
+            clothing ??
+            variants.some(
+              (variant) =>
+                variant.productId === productId && variant.status.trim().toUpperCase() === 'ACTIVE' && variantHasSize(variant),
+            );
+          if (needsSize) this.chooseSizeOnProductPage(item);
+          else this.submitToCart(item, 1);
+        },
+        error: (error: unknown) => {
+          this.adding.set(false);
+          if (isAuthError(error) && !this.auth.isAuthenticated()) void this.router.navigate([this.routes.products, item.id]);
+          else this.toast.showError(CART_ERROR);
+        },
+      });
+  }
+
+  /** Opens `item`'s own page, where its size (and the rest of its options) is chosen before it is added. */
+  // CHANGED (new)
+  private chooseSizeOnProductPage(item: Product): void {
+    this.toast.showError(`Please select a size for ${item.name}.`);
+    void this.router.navigate([this.routes.products, item.id]);
   }
 
   // CHANGED: retries the product request (and the catalog, if it failed).
@@ -529,9 +1021,12 @@ export class ProductDetail {
    * undefined, so the wishlist uses the product's own variant from products/get.
    */
   // CHANGED: a computed signal (it was a method) so the template's heart follows the selected variant.
+  // CHANGED: for the main product (no variant is selected by default any more), the variant the page used to select
+  // by default (the first in stock, else the first): wishlist/manage needs a PRODUCT_VARIANT_ID, so the heart saves
+  // what it saved before.
   protected readonly wishlistVariantId = computed(() => {
     const variants = this.variants();
-    return this.selectedVariantId() ?? (variants.length === 1 ? variants[0].id : undefined);
+    return this.selectedVariantId() ?? (variants.find((variant) => variant.stock > 0) ?? variants[0])?.id;
   });
 
   /** A "You may also like" card's heart: that product with its default variant. */
@@ -565,7 +1060,26 @@ export class ProductDetail {
     );
   }
 
+  // CHANGED: also a size from the variants (sizeNeeded), checked first; the message shows under the sizes, which are
+  // brought into view with the first available one focused.
+  // CHANGED: clothing without a size to choose is never added (the message shows under Size).
+  // CHANGED: a size from the size list is required the same way. A guest whom the size list refused passes: they
+  // sign in and choose the size after Login (resumeCartAction asks for it).
   private hasValidSelection(item: Product): boolean {
+    if (this.sizeUnavailable()) {
+      this.selectionError.set(SIZE_UNAVAILABLE);
+      this.variantSelector()?.focusSizes();
+      return false;
+    }
+    if (this.sizeListFailed()) {
+      this.selectionError.set(SIZES_LOAD_ERROR);
+      return false;
+    }
+    if (this.sizeNeeded() || this.listSizeNeeded()) {
+      this.selectionError.set(SIZE_REQUIRED);
+      this.variantSelector()?.focusSizes();
+      return false;
+    }
     if (item.sizes?.length && !this.selectedSize()) {
       this.selectionError.set('Please select a size.');
       return false;
@@ -577,27 +1091,29 @@ export class ProductDetail {
    * Sends the product to the customer's cart through POST shopping_cart/insert,
    * then refreshes the cart from shopping_cart/get. `onAdded` runs after a successful insert.
    * With a `variant`, its VARIANT_ID, PRICE and SELLER_ID (when present) are sent instead of the product's.
+   * With `openCart`, a successful insert opens the cart instead (it reads shopping_cart/get itself); a failed one
+   * stays here with its message.
    */
   // CHANGED: optional selected variant.
-  private submitToCart(
-    item: Product,
-    quantity: number,
-    onAdded?: () => void,
-    variant: ProductVariant | null = null,
-  ): void {
+  // CHANGED: options object (was onAdded, variant), with openCart.
+  // CHANGED: and the size chosen from the size list (`size`), sent as SIZE.
+  // CHANGED: a guest's item goes to their cart on this device (addToGuestCart) instead of Login.
+  // CHANGED: the row keeps the image in the big image area (options.image).
+  private submitToCart(item: Product, quantity: number, options: CartAddOptions = {}): void {
     if (this.adding()) return;
+    const { variant = null, size = null, onAdded, openCart = false, image = null } = options;
 
     if (!this.auth.isAuthenticated()) {
-      this.signInAndReturn();
+      this.addToGuestCart(item, quantity, options);
       return;
     }
     // CHANGED: the checks and the body moved to cartRequest (shared with Buy Now); unchanged.
-    const request = this.cartRequest(item, quantity, variant);
+    const request = this.cartRequest(item, quantity, variant, size);
     if (!request) return;
     const { payload, itemName } = request;
     this.adding.set(true);
     this.shoppingCart
-      .addItem(payload)
+      .addItem(payload, image)
       .pipe(
         finalize(() => this.adding.set(false)),
         takeUntilDestroyed(this.destroyRef),
@@ -605,15 +1121,21 @@ export class ProductDetail {
       .subscribe({
         next: () => {
           this.toast.showSuccess(`${itemName} added to your cart.`);
+          if (openCart) {
+            void this.router.navigate([this.routes.cart]);
+            return;
+          }
           this.refreshCart();
           onAdded?.();
         },
         error: (error: unknown) => {
           // CHANGED: the session ended meanwhile (the interceptor could not renew it): Login, then back here. Still
           // signed in (the renewal could not reach the server): a plain message, never the backend's auth text.
+          // CHANGED: the item (with its option, size and quantity) goes to the guest's cart on this device instead,
+          // as for any guest (it was Login, then added).
           if (isAuthError(error)) {
             if (this.auth.isAuthenticated()) this.toast.showError(CART_ERROR);
-            else this.signInAndReturn();
+            else this.addToGuestCart(item, quantity, options);
             return;
           }
           this.toast.showError(this.errorMessage(error));
@@ -622,46 +1144,145 @@ export class ProductDetail {
   }
 
   /**
-   * The shopping_cart/insert body for `item`: the selected `variant`'s seller, ID and price, else the product's. Null,
-   * after telling the customer why, when it cannot be sent (not a customer account, seller or variant details missing).
+   * The shopping_cart/insert body for `item`: the selected `variant`'s seller, ID and price, else the main product's
+   * seller and price (no variant). Null, after telling the customer why, when it cannot be sent (not a customer
+   * account, variant or size details missing).
    */
   // CHANGED (new): moved out of submitToCart (same checks, messages and body) so Buy Now sends the same body.
+  // CHANGED: with the size chosen from the size list (`size`) for a variant saved without a size.
   private cartRequest(
     item: Product,
     quantity: number,
     variant: ProductVariant | null,
+    size: SizeOption | null = null,
   ): { payload: CartRequest; itemName: string } | null {
     if (this.auth.customerId() === undefined) {
       this.toast.showError('Only customer accounts can add items to the cart.');
       return null;
     }
+    return this.cartLine(item, quantity, variant, size);
+  }
+
+  /**
+   * The cart row for `item` (what shopping_cart/insert needs but the customer): the selected `variant`'s seller, ID and
+   * price, else the main product's seller and price (no variant), and the size. Null, after telling the visitor why,
+   * when variant or size details are missing. A guest's row (addToGuestCart) is checked the same way as a customer's.
+   */
+  // CHANGED (new): split from cartRequest (its checks and body, without the customer account check).
+  // CHANGED: the main product (no `variant`) sends PRODUCT_VARIANT_ID null (it sent products/get's VARIANT_ID, which
+  // the API does not send, so it could not be added), and SELLER_ID only when it has one (a product the Admin created
+  // has none): nothing is made up.
+  private cartLine(
+    item: Product,
+    quantity: number,
+    variant: ProductVariant | null,
+    size: SizeOption | null,
+  ): { payload: CartRequest; itemName: string } | null {
     // CHANGED: the selected variant's seller, ID and price; the product's when no variant is selected.
+    // CHANGED: no seller (neither the variant nor the product has one) is no longer an error: SELLER_ID is left out.
     const sellerId = variant?.sellerId ?? item.sellerId;
-    const variantId = variant ? Number(variant.id) : item.variantId;
+    const variantId = variant ? Number(variant.id) : null;
     const unitPrice = variant ? variant.price : item.price;
-    if (sellerId === undefined) {
-      this.toast.showError('This product cannot be added to the cart right now. Seller details are missing.');
-      return null;
-    }
-    if (variantId === undefined || !Number.isSafeInteger(variantId)) {
+    if (variantId !== null && (!Number.isSafeInteger(variantId) || variantId <= 0)) {
       this.toast.showError('This product cannot be added to the cart right now. Variant details are missing.');
       return null;
     }
+    // CHANGED (new): SIZE is the chosen variant's size ID (each variant row is one colour + size); null for a product
+    // without sizes. A size the customer chose must have its ID, or the row would be saved without it.
+    // CHANGED: a variant saved without a size sends the SIZE_ID chosen from the size list (sizes/get), if any.
+    const variantSized = !!variant && variantHasSize(variant);
+    const sizeId = variantSized ? variant.sizeId : (size?.id ?? null);
+    if (variantSized && sizeId === null) {
+      this.toast.showError('This product cannot be added to the cart right now. Size details are missing.');
+      return null;
+    }
+    const options = [variant?.name, !variantSized && size ? `Size ${size.name}` : ''].filter(Boolean).join(', ');
 
     const amounts = this.cartAmounts(unitPrice, quantity);
     return {
       payload: {
         PRODUCT_ID: Number(item.id),
-        SELLER_ID: sellerId,
+        // CHANGED: SELLER_ID only when there is one; PRODUCT_VARIANT_ID null for the main product (see above).
+        ...(sellerId !== undefined ? { SELLER_ID: sellerId } : {}),
         PRODUCT_VARIANT_ID: variantId,
+        SIZE: sizeId,
         QUANTITY: quantity,
         UNIT_PRICE: unitPrice,
         DISCOUNT: amounts.discount,
         TAX: amounts.tax,
         TOTAL_AMOUNT: amounts.total,
       },
-      itemName: variant ? `${item.name} (${variant.name})` : item.name,
+      // CHANGED: with the size list size ("Shirt (Charcoal, Size M)").
+      itemName: options ? `${item.name} (${options})` : item.name,
     };
+  }
+
+  /**
+   * A guest's Add to Cart: the item, with its variant, size, quantity and price, goes to their cart on this device
+   * (CartService.addGuestItem; the same product, variant and size adds to its quantity). No Login and no request:
+   * Proceed to Checkout signs them in and moves it into their own cart. `openCart` / `onAdded` as in submitToCart.
+   */
+  // CHANGED (new)
+  // CHANGED: the row shows the image of what is added (`image`) when there is one.
+  // CHANGED: the main product's row has no variant (variantId null), and no seller when the product has none.
+  private addToGuestCart(
+    item: Product,
+    quantity: number,
+    { variant = null, size = null, onAdded, openCart = false, image: addedImage = null }: CartAddOptions,
+  ): void {
+    const line = this.cartLine(item, quantity, variant, size);
+    if (!line) return;
+    const { payload, itemName } = line;
+    const variantSized = !!variant && variantHasSize(variant);
+    const sizeName = variantSized ? variantOptionValue(variant, 'size') : (size?.name ?? '');
+    const color = variant ? variantOptionValue(variant, 'colour') : '';
+    const material = variant ? variantOptionValue(variant, 'material') : '';
+    // The cart row shows the variant's image, price and stock (the product's when no variant is selected).
+    // CHANGED: the image of what is added when there is one (the product's own or the variant's).
+    const image = variant ? variantImageSource(variant) : {};
+    const base: Product = {
+      ...item,
+      price: payload.UNIT_PRICE,
+      ...(variant
+        ? { originalPrice: undefined, discountLabel: undefined, stockLeft: variant.stock, inStock: variant.stock > 0 }
+        : {}),
+    };
+    const product: Product = addedImage
+      ? withCartImage(base, addedImage)
+      : image.imageKey
+        ? { ...base, imageKey: image.imageKey }
+        : image.imageUrl
+          ? { ...base, imageKey: undefined, imagePath: undefined, imageUrl: image.imageUrl }
+          : base;
+    const added = this.cart.addGuestItem({
+      product,
+      quantity,
+      guest: {
+        variantId: payload.PRODUCT_VARIANT_ID,
+        sellerId: payload.SELLER_ID ?? null,
+        sizeId: payload.SIZE,
+        unitPrice: payload.UNIT_PRICE,
+        variant: {
+          ...(payload.PRODUCT_VARIANT_ID !== null ? { id: String(payload.PRODUCT_VARIANT_ID) } : {}),
+          ...(variant?.name ? { name: variant.name } : {}),
+          ...(color ? { color } : {}),
+          ...(sizeName ? { size: sizeName } : {}),
+          ...(payload.SIZE !== null ? { sizeId: payload.SIZE } : {}),
+          ...(material ? { material } : {}),
+        },
+        addedAt: Date.now(),
+      },
+    });
+    if (!added) {
+      this.toast.showError(`Your cart already has as many of ${itemName} as can be ordered.`);
+      return;
+    }
+    this.toast.showSuccess(`${itemName} added to your cart.`);
+    if (openCart) {
+      void this.router.navigate([this.routes.cart]);
+      return;
+    }
+    onAdded?.();
   }
 
   /** Login, then back to this product page (Login reads returnUrl). */
@@ -670,13 +1291,27 @@ export class ProductDetail {
     void this.router.navigate([this.routes.login], { queryParams: { returnUrl: this.router.url } });
   }
 
-  /** Keeps this Buy Now (product, option, size and quantity), then Login; back here, resumeBuyNow carries on. */
+  /**
+   * Keeps this Buy Now or Add to Cart (product, option with its size, and quantity), then Login; back here,
+   * resumeCartAction carries on.
+   */
   // CHANGED (new)
-  private signInToBuyNow(item: Product, variant: ProductVariant | null, quantity: number): void {
-    const pending: PendingBuyNow = {
+  // CHANGED: Add to Cart too (renamed from signInToBuyNow).
+  // CHANGED: with the size chosen from the size list.
+  // CHANGED: no image any more: the cart image follows the selection restored after Login (selectionImage).
+  private signInToContinue(
+    action: PendingAction,
+    item: Product,
+    variant: ProductVariant | null,
+    quantity: number,
+    size: SizeOption | null = null,
+  ): void {
+    const pending: PendingCartAction = {
+      action,
       productId: item.id,
       variantId: variant?.id ?? null,
       size: this.selectedSize(),
+      sizeId: size?.id ?? null,
       quantity,
       savedAt: Date.now(),
     };
@@ -685,13 +1320,16 @@ export class ProductDetail {
   }
 
   /**
-   * Carries on with the Buy Now a guest started on this product before signing in (signInToBuyNow): the same option
-   * (when one was chosen), size and quantity (at most what can be ordered now) are selected and Buy Now runs once.
+   * Carries on with the Buy Now or Add to Cart a guest started on this product before signing in (signInToContinue):
+   * the same option (when one was chosen), size and quantity (at most what can be ordered now) are selected and the
+   * button runs once (with its usual checks: no option chosen before Login means the size is asked for now).
    * It is dropped when it is older than BUY_NOW_RESUME_MS, or when its option is no longer offered (with a message).
    */
   // CHANGED (new)
-  private resumeBuyNow(item: Product): void {
-    const pending = pendingBuyNow(this.storage.get<unknown>(STORAGE_KEYS.buyNow));
+  // CHANGED: Add to Cart too (renamed from resumeBuyNow).
+  // CHANGED: no variant (variantId null) is the main product, which the page selects when it opens.
+  private resumeCartAction(item: Product): void {
+    const pending = pendingCartAction(this.storage.get<unknown>(STORAGE_KEYS.buyNow));
     if (!pending || pending.productId !== item.id) return;
     this.storage.remove(STORAGE_KEYS.buyNow);
     if (Date.now() - pending.savedAt > BUY_NOW_RESUME_MS) return;
@@ -700,11 +1338,23 @@ export class ProductDetail {
         this.toast.showError(BUY_NOW_OPTION_GONE);
         return;
       }
-      this.selectVariant(pending.variantId);
+      // CHANGED: Buy Now was pressed with this variant, so its size (when it has one) was chosen.
+      this.selectVariant({ id: pending.variantId, sizeChosen: true });
+    }
+    // CHANGED (new): the size chosen from the size list, unless it is no longer an active size. None chosen (the size
+    // list refused the guest) means the size is asked for now.
+    if (pending.sizeId !== null && this.listSizing() && this.sizeListStatus() === 'success') {
+      if (!this.sizeOptions().some((size) => size.id === pending.sizeId)) {
+        this.toast.showError(BUY_NOW_OPTION_GONE);
+        return;
+      }
+      this.selectListedSize(pending.sizeId);
     }
     if (pending.size) this.selectSize(pending.size);
     this.quantity.set(Math.min(pending.quantity, this.maxQuantity()));
-    this.buyNow();
+    // CHANGED: the image follows the restored selection (it was passed from the saved action).
+    if (pending.action === 'addToCart') this.addToCart();
+    else this.buyNow();
   }
 
   /**

@@ -28,7 +28,8 @@
                 Remove them before continuing to checkout.
               </app-alert>
             }
-            @for (item of cart.items(); track item.apiDetails?.cartId ?? item.product.id) {
+            <!-- CHANGED: rowKey (a guest can have the same product in two sizes). -->
+            @for (item of cart.items(); track rowKey(item)) {
               @let product = item.product;
               @let variant = variantOf(item);
               @let delisted = isDelisted(item);
@@ -87,8 +88,8 @@
                   }
 
                   <div class="cart-item__quantity">
-                    <span id="qty-{{ item.apiDetails?.cartId ?? product.id }}">Quantity:</span>
-                    <div class="quantity-control" role="group" [attr.aria-labelledby]="'qty-' + (item.apiDetails?.cartId ?? product.id)">
+                    <span id="qty-{{ rowKey(item) }}">Quantity:</span>
+                    <div class="quantity-control" role="group" [attr.aria-labelledby]="'qty-' + rowKey(item)">
                       <button type="button" [attr.aria-label]="'Decrease ' + product.name + ' quantity'" [disabled]="item.quantity <= 1 || isBusy(item) || delisted" (click)="setQuantity(item, item.quantity - 1)">
                         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" /></svg>
                       </button>
@@ -217,7 +218,8 @@
                 You're saving {{ totalSavings() | currency: 'INR' : 'symbol' : '1.0-0' }} on this order
               </app-alert>
             }
-            <app-button class="cart-checkout-action" variant="accent" [disabled]="cart.hasUnavailableItems()" (clicked)="proceedToCheckout()">Proceed to Checkout</app-button>
+            <!-- CHANGED: a guest signs in from here; busy while their rows are moved into their cart. -->
+            <app-button class="cart-checkout-action" variant="accent" [loading]="movingGuestRows()" [disabled]="cart.hasUnavailableItems() || movingGuestRows()" (clicked)="proceedToCheckout()">Proceed to Checkout</app-button>
             <small class="cart-summary__secure">
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
               Safe and secure checkout

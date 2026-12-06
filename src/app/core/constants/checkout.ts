@@ -10,6 +10,13 @@ export const FREE_SHIPPING_THRESHOLD = 999;
 // CHANGED (new)
 export const CHECKOUT_CART_ID_PARAM = 'cartId';
 
+/**
+ * Query parameter of the cart URL a guest returns to after Login from Proceed to Checkout (`/cart?checkout=1`): the
+ * rows they added as a guest are moved into their cart, then checkout continues.
+ */
+// CHANGED (new)
+export const CART_CHECKOUT_PARAM = 'checkout';
+
 /** A CART_ID in the checkout URL must be a positive whole number. */
 // CHANGED: moved here from the Payment page, so Delivery Address checks it the same way.
 export const CART_ID_PATTERN = /^[1-9]\d{0,14}$/;

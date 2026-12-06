@@ -1,5 +1,5 @@
 import { CurrencyPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { ProductVariant } from '@features/admin/services/product-variant.service';
 import { ProductImageSource } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
@@ -80,6 +80,91 @@ export function variantOptionsLabel(variant: ProductVariant): string {
     .join(' / ');
 }
 
+/**
+ * True when the variant has a size (SIZE_NAME, SIZE as text, or a size ID): the customer has to choose it before
+ * buying.
+ */
+// CHANGED (new)
+// CHANGED: a size ID alone counts too (its name comes from withSizeNames).
+export function variantHasSize(variant: ProductVariant): boolean {
+  return variantOptionValue(variant, 'size') !== '' || variant.sizeId !== null;
+}
+
+// ---- CHANGED (new): sizes are for clothing only ----
+
+/**
+ * Category names of clothing / apparel, whose products are bought by size. The store's category list (public
+ * all_category/get) has "Fashion" for clothing and "Electronics"; matched by name, not by CATEGORY_ID.
+ */
+const CLOTHING_CATEGORY = /\b(?:fashion|clothing|clothes|apparel|garments?)\b/i;
+
+/** True when a category with this name is clothing, so its products need a size. */
+export function isClothingCategory(name: string): boolean {
+  return CLOTHING_CATEGORY.test(name);
+}
+
+/**
+ * Whether `product` is clothing: from its CATEGORY_NAME, else the name its CATEGORY_ID ("category-2") has in
+ * `categories` (the category list). Null when its category's name is not known.
+ */
+export function productIsClothing(
+  product: { category: string; categoryName?: string },
+  categories: readonly { id: string; label: string }[],
+): boolean | null {
+  const name =
+    product.categoryName?.trim() ||
+    categories.find((category) => `category-${category.id}` === product.category)?.label.trim() ||
+    '';
+  return name ? isClothingCategory(name) : null;
+}
+
+/** The variant without its size: a product that is not clothing shows no sizes and sends none (SIZE null). */
+export function withoutSize(variant: ProductVariant): ProductVariant {
+  return variantHasSize(variant) ? { ...variant, size: '', sizeName: '', sizeId: null } : variant;
+}
+
+/** True when a variant has a size ID but no size name (no SIZE_NAME, and SIZE is the ID). */
+// CHANGED (new)
+export function needsSizeName(variant: ProductVariant): boolean {
+  return variant.sizeId !== null && variantOptionValue(variant, 'size') === '';
+}
+
+/**
+ * Names the sizes of variants that have a size ID but no size name: the name from `names` (SIZE_ID → SIZE_NAME of
+ * sizes/get), else the variant's own name ("Charcoal S"), so every size has a button.
+ */
+// CHANGED (new)
+export function withSizeNames(
+  variants: readonly ProductVariant[],
+  names: ReadonlyMap<number, string>,
+): ProductVariant[] {
+  return variants.map((variant) =>
+    variant.sizeId !== null && needsSizeName(variant)
+      ? { ...variant, sizeName: names.get(variant.sizeId) ?? variant.name }
+      : variant,
+  );
+}
+
+/**
+ * True when `variant` has `selected`'s colour and material (its size aside): one of the sizes offered with the
+ * selected colour. Null `selected`: every variant.
+ */
+// CHANGED (new)
+export function sameExceptSize(variant: ProductVariant, selected: ProductVariant | null): boolean {
+  return !selected || VARIANT_OPTIONS.every(({ key }) => key === 'size' || sameOption(variant, selected, key));
+}
+
+/**
+ * What the selector emits: the variant chosen, and whether the customer chose its size (a size chip, a variant card, or
+ * a colour that keeps the size they had chosen and is in stock in it). False means only its colour was chosen: the page
+ * shows that colour (image, price) and waits for a size before Add to Cart / Buy Now.
+ */
+// CHANGED (new)
+export interface VariantChoice {
+  id: string;
+  sizeChosen: boolean;
+}
+
 export function variantStockStatus(stock: number): { label: string; tone: BadgeTone } {
   if (stock <= 0) return { label: 'Out of stock', tone: 'danger' };
   if (stock <= LOW_STOCK_LIMIT) return { label: `Only ${stock} left`, tone: 'warning' };
@@ -105,6 +190,8 @@ function swatchColor(variant: ProductVariant, label: string): string {
  * - available: a variant with this value and the other selected values is in stock
  * - out: such a variant exists but is out of stock
  * - unavailable: no variant has this value with the other selected values (choosing it changes them)
+ * CHANGED: the selected size is not one of the "other selected values" of a colour or material (the size is chosen
+ * after them), and a size is only listed when it comes in the selected colour and material.
  */
 type ChoiceStatus = 'available' | 'out' | 'unavailable';
 
@@ -114,6 +201,16 @@ interface OptionChoice {
   status: ChoiceStatus;
   /** CSS colour of a colour swatch ('' shows the colour's initial instead). */
   swatch: string;
+  /** A size of the size list (sizeOptions): its SIZE_ID. Absent for a variant's own value. */
+  // CHANGED (new)
+  sizeId?: number;
+}
+
+/** One size of the size list (Admin → Size Management, sizes/get): SIZE_ID and SIZE_NAME. */
+// CHANGED (new)
+export interface SizeOption {
+  id: number;
+  name: string;
 }
 
 interface OptionGroup {
@@ -157,56 +254,104 @@ export class ProductVariantSelector {
   /** Image URLs the page resolved, by variant ID (signed S3 URLs); used before the variant's own legacy URL. */
   // CHANGED (new)
   readonly imageUrls = input<ReadonlyMap<string, string>>(new Map());
-  /** Emits the VARIANT_ID the customer chose. */
-  readonly selectedChange = output<string>();
+  /**
+   * False while the customer has not chosen a size for the selected variant's colour: no size, card or variant name is
+   * shown as selected. Only read when the selected variant has a size.
+   */
+  // CHANGED (new)
+  readonly sizeChosen = input(true);
+  /** Shown under the sizes (e.g. "Please select a size." after Add to Cart without one). */
+  // CHANGED (new)
+  readonly sizeError = input('');
+  /**
+   * A clothing product: its Size section is always shown, with "No sizes available" when the selected colour has
+   * none (its variants were saved without a size).
+   */
+  // CHANGED (new)
+  readonly sizeRequired = input(false);
+  /**
+   * The sizes to offer when the selected colour's variants have none of their own (a clothing product whose variants
+   * were saved without a size): the size list's active sizes. A choice emits sizeIdChange; the variant stays as it is.
+   */
+  // CHANGED (new)
+  readonly sizeOptions = input<readonly SizeOption[]>([]);
+  /** The SIZE_ID chosen from sizeOptions (null: none yet). */
+  // CHANGED (new)
+  readonly chosenSizeId = input<number | null>(null);
+  /** Shown under Size when there are no sizes to choose (e.g. "No sizes available right now."). */
+  // CHANGED (new)
+  readonly sizeNote = input('No sizes available right now.');
+  /** Emits the VARIANT_ID the customer chose, and whether they chose its size. */
+  // CHANGED: was the VARIANT_ID alone.
+  readonly selectedChange = output<VariantChoice>();
+  /** Emits the SIZE_ID chosen from sizeOptions. */
+  // CHANGED (new)
+  readonly sizeIdChange = output<number>();
 
   protected readonly selected = computed(
     () => this.variants().find((variant) => variant.id === this.selectedId()) ?? null,
   );
+  /** The selected variant once the customer chose it completely (its size too, when it has one); else null. */
+  // CHANGED (new)
+  protected readonly chosen = computed(() => {
+    const selected = this.selected();
+    return selected && (this.sizeChosen() || !variantHasSize(selected)) ? selected : null;
+  });
 
   // CHANGED (new): one group per attribute that at least one variant has, with each distinct value once.
+  // CHANGED: sizes are only those of the selected colour and material, and none is selected until the customer
+  // chooses one; a colour or material is offered whatever the selected size.
   protected readonly groups = computed<readonly OptionGroup[]>(() => {
     const variants = this.variants();
     const selected = this.selected();
+    const chosen = this.chosen();
     return VARIANT_OPTIONS.map(({ key, label }) => {
+      const offered = key === 'size' ? variants.filter((variant) => sameExceptSize(variant, selected)) : variants;
       const values = new Map<string, ProductVariant>();
-      for (const variant of variants) {
+      for (const variant of offered) {
         const value = variantOptionValue(variant, key);
         if (value && !values.has(value)) values.set(value, variant);
       }
+      const shown = key === 'size' ? chosen : selected;
       const choices = [...values].map(([value, first]): OptionChoice => {
-        const matching = variants.filter(
+        const matching = offered.filter(
           (variant) =>
             variantOptionValue(variant, key) === value &&
-            (!selected || VARIANT_OPTIONS.every((other) => other.key === key || sameOption(variant, selected, other.key))),
+            (!selected ||
+              VARIANT_OPTIONS.every((other) => other.key === key || other.key === 'size' || sameOption(variant, selected, other.key))),
         );
         return {
           value,
-          selected: !!selected && variantOptionValue(selected, key) === value,
+          selected: !!shown && variantOptionValue(shown, key) === value,
           status: !matching.length ? 'unavailable' : matching.some((variant) => variant.stock > 0) ? 'available' : 'out',
           swatch: key === 'colour' ? swatchColor(first, value) : '',
         };
       });
-      return { key, label, selected: selected ? variantOptionValue(selected, key) : '', choices };
-    }).filter((group) => group.choices.length > 0);
+      // CHANGED: the size list's sizes when the selected colour has none of its own.
+      if (key === 'size' && !choices.length && this.sizeOptions().length) return this.listedSizeGroup(label);
+      return { key, label, selected: shown ? variantOptionValue(shown, key) : '', choices };
+      // CHANGED: a clothing product keeps its Size section even without sizes.
+    }).filter((group) => group.choices.length > 0 || (group.key === 'size' && this.sizeRequired()));
   });
 
-  // CHANGED (new): variant cards (only useful when there is more than one variant).
+  // CHANGED (new): variant cards.
+  // CHANGED: shown for a single variant too (they were hidden unless there were two or more, so a product with one
+  // variant showed no variant at all).
   protected readonly cards = computed(() =>
-    this.variants().length > 1
-      ? this.variants().map((variant) => ({
-          variant,
-          image: this.imageFor(variant),
-          options: variantOptionsLabel(variant),
-          stock: variantStockStatus(variant.stock),
-        }))
-      : [],
+    this.variants().map((variant) => ({
+      variant,
+      image: this.imageFor(variant),
+      options: variantOptionsLabel(variant),
+      stock: variantStockStatus(variant.stock),
+    })),
   );
 
   /** Variants whose image failed to load; their cards show the fallback image. */
   private readonly brokenImages = signal<ReadonlySet<string>>(new Set());
 
   private readonly cardStrip = viewChild<ElementRef<HTMLElement>>('cardStrip');
+  // CHANGED (new): for focusSizes.
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   constructor() {
     // CHANGED (new): keeps the selected card visible in the sideways-scrolling strip (e.g. after choosing a colour).
@@ -224,27 +369,66 @@ export class ProductVariantSelector {
     });
   }
 
+  /** A size choice was clicked: a listed size emits its SIZE_ID; a variant's own size picks that variant. */
+  // CHANGED (new)
+  protected pick(key: VariantOptionKey, choice: OptionChoice): void {
+    if (choice.sizeId !== undefined) {
+      if (choice.status === 'available' && choice.sizeId !== this.chosenSizeId()) this.sizeIdChange.emit(choice.sizeId);
+      return;
+    }
+    this.choose(key, choice.value);
+  }
+
+  /**
+   * The Size group from the size list: every listed size, available while the selected variant is in stock (its stock
+   * is the same whatever the size), the chosen one selected.
+   */
+  // CHANGED (new)
+  private listedSizeGroup(label: string): OptionGroup {
+    const inStock = (this.selected()?.stock ?? 1) > 0;
+    const chosenId = this.chosenSizeId();
+    const choices = this.sizeOptions().map((size): OptionChoice => ({
+      value: size.name,
+      selected: size.id === chosenId,
+      status: inStock ? 'available' : 'out',
+      swatch: '',
+      sizeId: size.id,
+    }));
+    return { key: 'size', label, selected: choices.find((choice) => choice.selected)?.value ?? '', choices };
+  }
+
   protected hideImage(variantId: string): void {
     if (!this.brokenImages().has(variantId)) {
       this.brokenImages.update((ids) => new Set(ids).add(variantId));
     }
   }
 
+  /**
+   * A variant card was clicked: that variant, with its size, unless it is out of stock (a size that is out of stock
+   * cannot be chosen, so only its colour is).
+   */
+  // CHANGED: also says whether its size was chosen.
+  // CHANGED: emits even for the selected card (the page ignores a selection that changes nothing).
   protected select(variant: ProductVariant): void {
-    if (variant.id !== this.selectedId()) this.selectedChange.emit(variant.id);
+    this.selectedChange.emit({ id: variant.id, sizeChosen: !variantHasSize(variant) || variant.stock > 0 });
   }
 
   /**
    * A colour / size / material value was chosen. Picks the variant with that value that keeps most of
    * the other selected values, preferring one in stock when the match is equally good.
+   * CHANGED: a size keeps the selected colour and material (only their sizes are listed) and is chosen only when in
+   * stock. Another colour or material resets the size: a variant of it in stock is shown (its image and price) and
+   * the customer chooses the size again from its sizes. The colour / material already selected changes nothing.
    */
   // CHANGED (new)
   protected choose(key: VariantOptionKey, value: string): void {
     const selected = this.selected();
+    if (key !== 'size' && selected && variantOptionValue(selected, key) === value) return;
     const score = (variant: ProductVariant): number => {
       const kept = VARIANT_OPTIONS.filter(
         (other) =>
           other.key !== key &&
+          other.key !== 'size' &&
           !!selected &&
           variantOptionValue(selected, other.key) !== '' &&
           variantOptionValue(variant, other.key) === variantOptionValue(selected, other.key),
@@ -253,9 +437,41 @@ export class ProductVariantSelector {
     };
     let best: ProductVariant | null = null;
     for (const variant of this.variants()) {
-      if (variantOptionValue(variant, key) === value && (!best || score(variant) > score(best))) best = variant;
+      if (
+        variantOptionValue(variant, key) === value &&
+        (key !== 'size' || sameExceptSize(variant, selected)) &&
+        (!best || score(variant) > score(best))
+      ) {
+        best = variant;
+      }
     }
-    if (best) this.select(best);
+    if (!best) return;
+    if (key === 'size') {
+      if (best.stock > 0) this.emit(best, true);
+      return;
+    }
+    // A variant without a size is chosen as it is; one with a size waits for the customer's size.
+    this.emit(best, !variantHasSize(best));
+  }
+
+  /**
+   * Brings the sizes into view and focuses the first one that can be chosen (Add to Cart / Buy Now was pressed before
+   * a size was chosen, and the size buttons may be off screen, e.g. above the buttons on a phone).
+   */
+  // CHANGED (new)
+  focusSizes(): void {
+    const group = this.host.nativeElement.querySelector<HTMLElement>('[aria-labelledby="variant-option-size"]');
+    if (!group) return;
+    group.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    group.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }
+
+  // CHANGED (new): emits only a change (another variant, or its size chosen / no longer chosen). Colour, size and
+  // material choices use it; a card click emits directly (select).
+  private emit(variant: ProductVariant, sizeChosen: boolean): void {
+    const unchanged =
+      variant.id === this.selectedId() && (!variantHasSize(variant) || sizeChosen === this.sizeChosen());
+    if (!unchanged) this.selectedChange.emit({ id: variant.id, sizeChosen });
   }
 
   // CHANGED: a URL resolved by the page (signed S3 URL) comes first.

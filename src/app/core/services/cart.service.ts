@@ -1,7 +1,8 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FREE_SHIPPING_THRESHOLD } from '@core/constants/checkout';
 import { CartItem } from '@shared/models';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
+import { AuthService } from './auth.service';
 import { ProductCatalogService } from './product-catalog.service';
 import { StorageService } from './storage.service';
 import { take } from 'rxjs';
@@ -10,15 +11,99 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function isPositiveId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/**
+ * A guest's row is one product, variant and size: adding the same again adds to its quantity (never a second row).
+ */
+// CHANGED (new)
+export function guestRowKey(item: Pick<CartItem, 'product' | 'guest'>): string {
+  return `${item.product.id}:${item.guest?.variantId ?? ''}:${item.guest?.sizeId ?? ''}`;
+}
+
+/** A guest's row saved in storage (STORAGE_KEYS.guestCart), or null when it is not one. */
+// CHANGED (new)
+// CHANGED: a main product's row has no variant (variantId null), and no seller when the product has none.
+// CHANGED: and the CUSTOMER_ID of a row kept from a customer's cart at sign-out (fromCustomerId).
+function storedGuestItem(entry: unknown): CartItem | null {
+  if (!isRecord(entry) || !isRecord(entry['product']) || !isRecord(entry['guest'])) return null;
+  const product = entry['product'];
+  const guest = entry['guest'];
+  const quantity = entry['quantity'];
+  const valid =
+    typeof product['id'] === 'string' && !!product['id'] && typeof product['name'] === 'string' &&
+    typeof product['price'] === 'number' && Number.isFinite(product['price']) &&
+    isPositiveId(quantity) &&
+    (guest['variantId'] === null || isPositiveId(guest['variantId'])) &&
+    (guest['sellerId'] === null || isPositiveId(guest['sellerId'])) &&
+    (guest['sizeId'] === null || isPositiveId(guest['sizeId'])) &&
+    (guest['fromCustomerId'] === undefined || isPositiveId(guest['fromCustomerId'])) &&
+    typeof guest['unitPrice'] === 'number' && Number.isFinite(guest['unitPrice']) && guest['unitPrice'] >= 0;
+  if (!valid) return null;
+  // Missing display fields get harmless defaults (the row is still the product the guest added).
+  const defaults: Partial<CartItem['product']> = { description: '', currency: 'INR', imageUrl: '', category: '', inStock: true };
+  return {
+    product: { ...defaults, ...product } as unknown as CartItem['product'],
+    quantity: quantity as number,
+    guest: {
+      variantId: guest['variantId'] as number | null,
+      sellerId: guest['sellerId'] as number | null,
+      sizeId: guest['sizeId'] as number | null,
+      unitPrice: guest['unitPrice'] as number,
+      ...(isRecord(guest['variant']) ? { variant: guest['variant'] as NonNullable<CartItem['guest']>['variant'] } : {}),
+      addedAt: typeof guest['addedAt'] === 'number' ? guest['addedAt'] : 0,
+      ...(guest['fromCustomerId'] !== undefined ? { fromCustomerId: guest['fromCustomerId'] as number } : {}),
+    },
+  };
+}
+
+/**
+ * A customer's cart row (shopping_cart/get, in memory or as saved on this device) as a guest row, at sign-out: the
+ * same product (name, image, price, MRP, stock), PRODUCT_VARIANT_ID, SELLER_ID, size, quantity and UNIT_PRICE, with the
+ * CUSTOMER_ID it came from. Null for a row saved for later or one that is not a valid cart row.
+ */
+// CHANGED (new)
+function guestRowFromCustomerRow(entry: unknown, addedAt: number): CartItem | null {
+  if (!isRecord(entry) || !isRecord(entry['apiDetails'])) return null;
+  const details = entry['apiDetails'];
+  if (details['saveForLater'] !== false) return null;
+  const variant = isRecord(details['variant']) ? details['variant'] : undefined;
+  return storedGuestItem({
+    product: entry['product'],
+    quantity: entry['quantity'],
+    guest: {
+      variantId: variant?.['id'] === undefined ? null : Number(variant['id']),
+      sellerId: details['sellerId'] ?? null,
+      sizeId: variant?.['sizeId'] ?? null,
+      unitPrice: details['unitPrice'],
+      ...(variant ? { variant } : {}),
+      addedAt,
+      fromCustomerId: details['customerId'],
+    },
+  });
+}
+
+/** A customer's row in guestRowKey's form (product, variant, size), to find the guest row kept from it. */
+// CHANGED (new)
+function customerRowKey(item: CartItem): string {
+  const variant = item.apiDetails?.variant;
+  return `${item.product.id}:${variant?.id ?? ''}:${variant?.sizeId ?? ''}`;
+}
+
 @Injectable({ providedIn: 'root' })
 export class CartService {
   private readonly storage = inject(StorageService);
   private readonly catalog = inject(ProductCatalogService);
+  // CHANGED (new): signing out keeps the cart; signing in keeps only what belongs to that account.
+  private readonly auth = inject(AuthService);
   private readonly _items = signal<CartItem[]>([]);
   private readonly _savedItems = signal<CartItem[]>([]);
   /** Saved cart rows (ID and quantity) from storage, restored once a page loads the catalog. */
   // CHANGED: a field (was a constructor local) so `count` can include rows that are not restored yet.
-  private readonly storedItems = this.readStoredItems();
+  // CHANGED: not readonly: sign-out takes the customer's rows out (they become guest rows instead).
+  private storedItems = this.readStoredItems();
   private fetchedItems: CartItem[] | null = null;
   // CHANGED: a signal (was a boolean) so `badgeCount` updates when the saved rows are restored.
   private readonly localItemsLoaded = signal(false);
@@ -32,6 +117,9 @@ export class CartService {
 
   /** Active cart rows only. Rows saved for later live in `savedItems` and never reach totals. */
   readonly items = this._items.asReadonly();
+  /** A guest's rows (added without signing in), not in shopping_cart until GuestCartMergeService moves them. */
+  // CHANGED (new)
+  readonly guestItems = computed(() => this._items().filter((item) => item.guest !== undefined));
   /** Cart rows the backend reports as SAVE_FOR_LATER = 1 (the wishlist itself is WishlistService's). */
   // CHANGED: no longer adds rows saved during this session (Save for later now adds to the wishlist).
   readonly savedItems = this._savedItems.asReadonly();
@@ -80,13 +168,31 @@ export class CartService {
    */
   // CHANGED: removed `this.catalog.load()`. CartService is created by the storefront header, so it sent the
   // unfiltered products/get on every page, including the Home page, which has its own products request.
+  // CHANGED: a guest's rows are restored at once (they keep their own product values, variant and size), so the cart
+  // and the header count show them on every page, after a reload too.
+  // CHANGED: follows sign-in and sign-out (onSessionChange), also once at start.
   constructor() {
+    const guestItems = this.readStoredGuestItems();
+    if (guestItems.length) this._items.set(guestItems);
+    let session: string | null = null;
+    effect(() => {
+      const signedIn = this.auth.isAuthenticated();
+      const customerId = this.auth.customerId();
+      const current = signedIn ? `customer:${customerId ?? ''}` : 'signed-out';
+      if (current === session) return;
+      session = current;
+      untracked(() => this.onSessionChange(signedIn, customerId));
+    });
     this.catalog.productsLoaded$.pipe(take(1)).subscribe((catalogProducts) => {
       const products = new Map(catalogProducts.map((product) => [product.id, product]));
-      const localItems = this.storedItems.flatMap(({ id, quantity }) => {
-        const product = products.get(id);
-        return product ? [{ product, quantity: Math.min(quantity, this.maxQuantity(product)) }] : [];
-      });
+      // CHANGED: with the guest's rows (kept as they are).
+      const localItems: CartItem[] = [
+        ...this.guestItems(),
+        ...this.storedItems.flatMap(({ id, quantity }) => {
+          const product = products.get(id);
+          return product ? [{ product, quantity: Math.min(quantity, this.maxQuantity(product)) }] : [];
+        }),
+      ];
       this.localItemsLoaded.set(true);
       this.save(
         this.fetchedItems ? this.mergeFetchedAndLocalItems(this.fetchedItems, localItems) : localItems,
@@ -148,15 +254,72 @@ export class CartService {
     );
   }
 
+  // ---- CHANGED (new): a guest's rows ----
+
+  /**
+   * Adds a guest's row (`item.guest` set), or adds its quantity to the row of the same product, variant and size,
+   * whose product values are refreshed. False (nothing added) when it is out of stock or more than can be ordered.
+   */
+  addGuestItem(item: CartItem): boolean {
+    if (!item.guest || item.apiDetails || !item.product.inStock || !isPositiveId(item.quantity)) return false;
+    const key = guestRowKey(item);
+    const items = this._items();
+    const existing = items.find((row) => row.guest !== undefined && guestRowKey(row) === key);
+    const quantity = (existing?.quantity ?? 0) + item.quantity;
+    if (quantity > this.maxQuantity(item.product)) return false;
+    this.save(
+      existing
+        ? items.map((row) =>
+            row === existing ? { ...item, quantity, guest: { ...item.guest!, addedAt: existing.guest!.addedAt } } : row,
+          )
+        : [...items, item],
+    );
+    return true;
+  }
+
+  /** Sets one row's quantity: a customer's row by its CART_ID, a guest's by its product, variant and size. */
+  setItemQuantity(item: CartItem, quantity: number): void {
+    if (!item.guest) {
+      this.setQuantity(item.product.id, quantity, item.apiDetails?.cartId);
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      this.removeItem(item);
+      return;
+    }
+    if (quantity > this.maxQuantity(item.product)) return;
+    const key = guestRowKey(item);
+    this.save(this._items().map((row) => (row.guest !== undefined && guestRowKey(row) === key ? { ...row, quantity } : row)));
+  }
+
+  /** Removes one row: a customer's row by its CART_ID, a guest's by its product, variant and size. */
+  removeItem(item: CartItem): void {
+    if (!item.guest) {
+      this.remove(item.product.id, item.apiDetails?.cartId);
+      return;
+    }
+    const key = guestRowKey(item);
+    this.save(this._items().filter((row) => !(row.guest !== undefined && guestRowKey(row) === key)));
+  }
+
   // CHANGED: rows of products already known to be delisted are marked at once; the others are looked up.
+  // CHANGED: a row kept at sign-out that is in this customer's cart again is dropped (shown once, as the cart's row).
   mergeFetchedItems(fetched: CartItem[]): void {
     const items = this.markDelisted(fetched);
     const activeItems = items.filter((item) => !item.apiDetails?.saveForLater);
     this._savedItems.set(this.uniqueByCartId(items.filter((item) => item.apiDetails?.saveForLater)));
     this.fetchedItems = activeItems;
-    const localItems = this._items().filter((item) => !item.apiDetails);
+    const customerId = this.auth.customerId();
+    const inCart = new Set(activeItems.map(customerRowKey));
+    const before = this._items();
+    const localItems = before.filter((item) =>
+      !item.apiDetails &&
+      !(item.guest?.fromCustomerId !== undefined && item.guest.fromCustomerId === customerId && inCart.has(guestRowKey(item))));
     if (!this.localItemsLoaded()) {
-      this._items.set(activeItems);
+      // CHANGED: a guest's rows stay (they are moved into the cart by GuestCartMergeService, not dropped).
+      const guestItems = localItems.filter((item) => item.guest !== undefined);
+      this._items.set([...activeItems, ...guestItems]);
+      if (guestItems.length !== before.filter((item) => item.guest !== undefined).length) this.storeGuestItems(guestItems);
     } else {
       this.save(this.mergeFetchedAndLocalItems(activeItems, localItems));
     }
@@ -206,12 +369,81 @@ export class CartService {
     );
   }
 
+  // CHANGED: a guest's rows are saved under their own key (STORAGE_KEYS.guestCart).
   private save(items: CartItem[]): void {
     this._items.set(items);
-    this.storage.set(STORAGE_KEYS.cart, items);
+    this.storage.set(STORAGE_KEYS.cart, items.filter((item) => item.guest === undefined));
+    this.storeGuestItems(items);
     if (this.fetchedItems !== null) {
       this.fetchedItems = items.filter((item) => item.apiDetails !== undefined);
     }
+  }
+
+  /** Saves the guest's rows of `items` (STORAGE_KEYS.guestCart), or removes the key when there are none. */
+  // CHANGED (new): split from save.
+  private storeGuestItems(items: readonly CartItem[]): void {
+    const guestItems = items.filter((item) => item.guest !== undefined);
+    if (guestItems.length) this.storage.set(STORAGE_KEYS.guestCart, guestItems);
+    else this.storage.remove(STORAGE_KEYS.guestCart);
+  }
+
+  /**
+   * Sign-in and sign-out (and the state at start):
+   * - Signed out (logout, or a session that could not be refreshed): the customer's cart rows stay on this device as
+   *   guest rows, with their product, variant, size, image, quantity and price, so the cart looks the same, also after
+   *   a reload or a browser restart. They go back into the cart when that customer signs in again
+   *   (GuestCartMergeService; a row the cart already has is not added twice). Rows saved for later are the account's
+   *   and are no longer shown.
+   * - Signed in: rows kept from another customer's cart leave this device's cart (they are still in that customer's
+   *   own cart), so they never reach this account. A guest's own rows stay, as before.
+   */
+  // CHANGED (new)
+  private onSessionChange(signedIn: boolean, customerId: number | undefined): void {
+    if (signedIn) {
+      const items = this._items();
+      const own = items.filter((item) => item.guest?.fromCustomerId === undefined || item.guest.fromCustomerId === customerId);
+      if (own.length !== items.length) {
+        this._items.set(own);
+        this.storeGuestItems(own);
+      }
+      return;
+    }
+    this._savedItems.set([]);
+    const items = this._items();
+    const inMemory = items.filter((item) => item.apiDetails !== undefined);
+    const stored = this.storedCustomerRows();
+    const pendingCustomerRows = this.storedItems.some((entry) => entry.customerRow);
+    // The customer's rows: those read from shopping_cart/get on this page, else the ones saved on this device.
+    const customerRows: readonly unknown[] = this.fetchedItems !== null ? inMemory : stored;
+    this.fetchedItems = null;
+    this.storedItems = this.storedItems.filter((entry) => !entry.customerRow);
+    if (!inMemory.length && !stored.length && !pendingCustomerRows) return;
+
+    const keys = new Set(items.filter((item) => item.guest !== undefined).map(guestRowKey));
+    const addedAt = Date.now();
+    const kept = customerRows.flatMap((row) => {
+      const guestRow = guestRowFromCustomerRow(row, addedAt);
+      if (!guestRow || keys.has(guestRowKey(guestRow))) return [];
+      keys.add(guestRowKey(guestRow));
+      return [guestRow];
+    });
+    // Rows restored earlier from the saved cart (product only) are these same rows: they go.
+    const keptProductIds = new Set(kept.map((item) => item.product.id));
+    this.save([
+      ...kept,
+      ...items.filter((item) => !item.apiDetails && (item.guest !== undefined || !keptProductIds.has(item.product.id))),
+    ]);
+    // Rows saved on this device that no page has restored yet stay saved (without the customer's).
+    if (!this.localItemsLoaded() && this.storedItems.length) {
+      this.storage.set(STORAGE_KEYS.cart, this.storedItems.map(({ id, quantity }) => ({ product: { id }, quantity })));
+    }
+  }
+
+  /** The customer's rows (shopping_cart/get) saved on this device (STORAGE_KEYS.cart). */
+  // CHANGED (new)
+  private storedCustomerRows(): unknown[] {
+    const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
+    return Array.isArray(stored) ? stored.filter((entry) => isRecord(entry) && isRecord(entry['apiDetails'])) : [];
   }
 
   private mergeFetchedAndLocalItems(
@@ -219,10 +451,22 @@ export class CartService {
     localItems: CartItem[],
   ): CartItem[] {
     const fetchedProductIds = new Set(fetchedItems.map((item) => item.product.id));
+    // CHANGED: a guest's rows are always kept (GuestCartMergeService moves them, or drops one already in the cart).
     return [
       ...fetchedItems,
-      ...localItems.filter((item) => !fetchedProductIds.has(item.product.id)),
+      ...localItems.filter((item) => item.guest !== undefined || !fetchedProductIds.has(item.product.id)),
     ];
+  }
+
+  /** A guest's rows saved in storage (STORAGE_KEYS.guestCart); invalid entries are skipped. */
+  // CHANGED (new)
+  private readStoredGuestItems(): CartItem[] {
+    const stored = this.storage.get<unknown>(STORAGE_KEYS.guestCart);
+    if (!Array.isArray(stored)) return [];
+    return stored.flatMap((entry) => {
+      const item = storedGuestItem(entry);
+      return item ? [item] : [];
+    });
   }
 
   private uniqueByCartId(items: CartItem[]): CartItem[] {
@@ -246,11 +490,12 @@ export class CartService {
     );
   }
 
-  private readStoredItems(): { id: string; quantity: number }[] {
+  // CHANGED: `customerRow`: the entry is a customer's row (shopping_cart/get), which sign-out keeps as a guest row.
+  private readStoredItems(): { id: string; quantity: number; customerRow: boolean }[] {
     const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
     if (!Array.isArray(stored)) return [];
 
-    return stored.flatMap((entry): { id: string; quantity: number }[] => {
+    return stored.flatMap((entry): { id: string; quantity: number; customerRow: boolean }[] => {
       if (!isRecord(entry) || !isRecord(entry['product'])) return [];
 
       const id = entry['product']['id'];
@@ -264,7 +509,7 @@ export class CartService {
         return [];
       }
 
-      return [{ id, quantity }];
+      return [{ id, quantity, customerRow: isRecord(entry['apiDetails']) }];
     });
   }
 }

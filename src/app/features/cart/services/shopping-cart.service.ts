@@ -1,11 +1,15 @@
 import { Injectable, inject } from '@angular/core';
 import { CartApiDetails, CartInsertPayload, CartItem, CartVariantDetails, Product } from '@shared/models';
-import { Observable, map, throwError } from 'rxjs';
+import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 // CHANGED (new): PRODUCT_IMAGE can be an S3 key ("products/<file>"), shown through the S3 image API.
 import { isS3ImageKey } from '@core/services/s3-image.service';
+// CHANGED (new): a row's VARIANT_IMAGE is read like the product page reads it (S3 key, or a legacy file name).
+import { variantImageSource } from '@features/products/components/product-variant-selector/product-variant-selector';
+// CHANGED (new): the image the customer added each line with (the Product View's big image).
+import { CartImageChoice, CartImageChoiceService, cartItemLine } from './cart-image-choice.service';
 const FALLBACK_IMAGE = './images/latest-gadgets.svg';
 /** API name used in shopping cart error messages. */
 const SHOPPING_CART = 'shopping cart';
@@ -16,7 +20,9 @@ const SHOPPING_CART = 'shopping cart';
 interface CartDeletePayload {
   CART_ID: number;
   PRODUCT_ID: number;
-  SELLER_ID: number;
+  /** Sent for a row with a seller; left out for a row without one (SELLER_ID null). */
+  // CHANGED: optional.
+  SELLER_ID?: number;
   CUSTOMER_ID: number;
   /** Sent for a row with a variant; left out for a row without one (VARIANT_ID null). */
   PRODUCT_VARIANT_ID?: number;
@@ -65,6 +71,24 @@ function imageUrl(value: unknown): string {
   return `/${path.replace(/^\/+/, '')}`;
 }
 
+/**
+ * The image of a cart row: its variant's VARIANT_IMAGE when the variant has one, so the cart and checkout show the
+ * option the customer chose; otherwise the product's PRODUCT_IMAGE. An S3 key is kept as `imageKey` (the page loads
+ * its signed URL, `imageUrl` is then the stock image); anything else becomes its storefront URL.
+ */
+// CHANGED (new): the rows showed PRODUCT_IMAGE only, so every variant of a product showed the product's image.
+function rowImage(record: Record<string, unknown>): { imageKey?: string; imageUrl: string } {
+  const variantImage = variantImageSource({ imagePath: text(record['VARIANT_IMAGE']) ?? '' });
+  if (variantImage.imageKey) return { imageKey: variantImage.imageKey, imageUrl: FALLBACK_IMAGE };
+  if (variantImage.imageUrl) return { imageUrl: variantImage.imageUrl };
+  // CHANGED (new): an S3 key is kept as imageKey (the page loads its signed URL) instead of being turned into
+  // the broken relative URL "/products/<file>". Legacy paths ("uploads/products/...") keep their URL as before.
+  const productImage = text(record['PRODUCT_IMAGE']);
+  return productImage && isS3ImageKey(productImage)
+    ? { imageKey: productImage, imageUrl: FALLBACK_IMAGE }
+    : { imageUrl: imageUrl(productImage) };
+}
+
 function optionalVariant(record: Record<string, unknown>): CartVariantDetails | undefined {
   // CHANGED: also PRODUCT_VARIANT_ID, the column shopping_cart/insert writes (shopping_cart/get sends both keys), so a
   // row whose VARIANT_ID is empty still has its variant (the wishlist heart finds the row it inserted by it).
@@ -74,6 +98,8 @@ function optionalVariant(record: Record<string, unknown>): CartVariantDetails | 
   const barcode = text(record['BARCODE']);
   const color = text(record['COLOUR_NAME']);
   const size = text(record['SIZE_NAME']);
+  // CHANGED (new): the size's ID, to tell this row from a guest's row of the same variant in another size.
+  const sizeId = optionalNumber(record['SIZE_ID']);
   const material = text(record['MATERIAL_NAME']);
   if (!id && !name && !sku && !barcode && !color && !size && !material) return undefined;
   return {
@@ -83,6 +109,7 @@ function optionalVariant(record: Record<string, unknown>): CartVariantDetails | 
     ...(barcode ? { barcode } : {}),
     ...(color ? { color } : {}),
     ...(size ? { size } : {}),
+    ...(sizeId !== undefined && Number.isSafeInteger(sizeId) && sizeId > 0 ? { sizeId } : {}),
     ...(material ? { material } : {}),
   };
 }
@@ -99,7 +126,12 @@ function mapCartItem(value: unknown): CartItem {
 
   const cartId = text(value['CART_ID']);
   const productId = requiredId(value['PRODUCT_ID'], 'product ID');
-  const sellerId = requiredId(value['SELLER_ID'], 'seller ID');
+  // CHANGED: a row without a seller (the main product of a product the Admin created, which has none) is kept; an
+  // invalid one is still an error.
+  const rawSellerId = value['SELLER_ID'];
+  const sellerId = rawSellerId === null || rawSellerId === undefined || rawSellerId === ''
+    ? undefined
+    : requiredId(rawSellerId, 'seller ID');
   const customerId = requiredId(value['CUSTOMER_ID'], 'customer ID');
   const quantity = requiredId(value['CART_QUANTITY'], 'cart quantity');
   const name = text(value['PRODUCT_NAME']);
@@ -128,10 +160,8 @@ function mapCartItem(value: unknown): CartItem {
     variant?.material,
   ].filter(Boolean).join(' · ');
   const description = text(value['PRODUCT_DESCRIPTION']);
-  // CHANGED (new): an S3 key is kept as imageKey (the page loads its signed URL) instead of being turned into
-  // the broken relative URL "/products/<file>". Legacy paths ("uploads/products/...") keep their URL as before.
-  const productImage = text(value['PRODUCT_IMAGE']);
-  const imageKey = productImage && isS3ImageKey(productImage) ? productImage : undefined;
+  // CHANGED: the variant's image when it has one, else the product's (rowImage).
+  const { imageKey, imageUrl: rowImageUrl } = rowImage(value);
   const product: Product = {
     id: String(productId),
     name,
@@ -139,7 +169,7 @@ function mapCartItem(value: unknown): CartItem {
     price: unitPrice,
     currency: 'INR',
     // CHANGED: the stock image for an S3 key; screens that load S3 images use imageKey instead.
-    imageUrl: imageKey ? FALLBACK_IMAGE : imageUrl(productImage),
+    imageUrl: rowImageUrl,
     ...(imageKey ? { imageKey } : {}),
     category: 'uncategorized',
     inStock: stock === undefined || stock > 0,
@@ -153,7 +183,7 @@ function mapCartItem(value: unknown): CartItem {
   };
   const apiDetails: CartApiDetails = {
     cartId,
-    sellerId,
+    ...(sellerId !== undefined ? { sellerId } : {}),
     customerId,
     ...(cartSku ? { cartSku } : {}),
     ...(productSku ? { productSku } : {}),
@@ -269,14 +299,17 @@ function assertCartActionSucceeded(response: string, defaultError: string): void
 export class ShoppingCartService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
+  // CHANGED (new)
+  private readonly imageChoices = inject(CartImageChoiceService);
 
+  // CHANGED: a line added with a chosen image (addItem's `image`) shows it instead of VARIANT_IMAGE / PRODUCT_IMAGE.
   getCart(customerId: number): Observable<CartItem[]> {
     if (!Number.isSafeInteger(customerId) || customerId <= 0) {
       throw new RangeError('Customer ID must be a positive safe integer.');
     }
     return this.api
       .get<unknown>(API_ENDPOINTS.shoppingCart.get, { CUSTOMER_ID: customerId })
-      .pipe(map((response) => mapCartResponse(response, customerId)));
+      .pipe(map((response) => this.imageChoices.apply(customerId, mapCartResponse(response, customerId))));
   }
 
   /**
@@ -285,8 +318,11 @@ export class ShoppingCartService {
    * (auth.userId()); they are different values and are never substituted for each other.
    * The caller supplies the rest, including DISCOUNT, TAX and TOTAL_AMOUNT: no pricing rules
    * are applied here.
+   * With `image` (the image the customer had on the Product View), the line shows it in the cart once it is added; the
+   * insert body has no image field, so it is kept on this device (CartImageChoiceService).
    */
-  addItem(item: Omit<CartInsertPayload, 'CUSTOMER_ID' | 'CREATED_BY'>): Observable<void> {
+  // CHANGED: optional `image`.
+  addItem(item: Omit<CartInsertPayload, 'CUSTOMER_ID' | 'CREATED_BY'>, image?: CartImageChoice | null): Observable<void> {
     const customerId = this.auth.customerId();
     const createdBy = this.auth.userId();
     if (customerId === undefined || createdBy === undefined) {
@@ -299,10 +335,12 @@ export class ShoppingCartService {
       CREATED_BY: createdBy,
     };
 
+    // CHANGED: SELLER_ID and PRODUCT_VARIANT_ID are checked when they have a value: the main product has no variant
+    // (PRODUCT_VARIANT_ID null), and a product the Admin created has no seller (SELLER_ID left out).
     const ids = [
       payload.PRODUCT_ID,
-      payload.SELLER_ID,
-      payload.PRODUCT_VARIANT_ID,
+      ...(payload.SELLER_ID !== undefined ? [payload.SELLER_ID] : []),
+      ...(payload.PRODUCT_VARIANT_ID !== null ? [payload.PRODUCT_VARIANT_ID] : []),
       payload.QUANTITY,
       payload.CUSTOMER_ID,
       payload.CREATED_BY,
@@ -312,6 +350,10 @@ export class ShoppingCartService {
         () => new RangeError('Product, seller, variant, quantity, customer and user IDs must be positive whole numbers.'),
       );
     }
+    // CHANGED (new): SIZE is the chosen size's ID, or null for a product without sizes.
+    if (payload.SIZE !== null && (!Number.isSafeInteger(payload.SIZE) || payload.SIZE <= 0)) {
+      return throwError(() => new RangeError('The size ID must be a positive whole number.'));
+    }
 
     const amounts = [payload.UNIT_PRICE, payload.DISCOUNT, payload.TAX, payload.TOTAL_AMOUNT];
     if (amounts.some((value) => !Number.isFinite(value) || value < 0)) {
@@ -320,7 +362,19 @@ export class ShoppingCartService {
 
     return this.api
       .postText(API_ENDPOINTS.shoppingCart.insert, payload)
-      .pipe(map((response) => assertCartActionSucceeded(response, 'The item could not be added to the cart.')));
+      .pipe(
+        map((response) => assertCartActionSucceeded(response, 'The item could not be added to the cart.')),
+        // CHANGED (new): the line's image, once the row is in the cart.
+        tap(() => {
+          if (image) {
+            this.imageChoices.remember(
+              customerId,
+              { productId: payload.PRODUCT_ID, variantId: payload.PRODUCT_VARIANT_ID, sizeId: payload.SIZE },
+              image,
+            );
+          }
+        }),
+      );
   }
 
   /**
@@ -336,13 +390,17 @@ export class ShoppingCartService {
     // CHANGED: PRODUCT_VARIANT_ID only for a row with a variant. It was always sent, so a row without one sent NaN and
     // Remove failed with "Cart, product, seller and customer IDs must be positive safe integers." before any request.
     const variantId = details.variant?.id;
+    // CHANGED: SELLER_ID only for a row with a seller, as PRODUCT_VARIANT_ID.
     return this.deleteCartRow({
       CART_ID: Number(details.cartId),
       PRODUCT_ID: Number(item.product.id),
-      SELLER_ID: details.sellerId,
+      ...(details.sellerId !== undefined ? { SELLER_ID: details.sellerId } : {}),
       CUSTOMER_ID: details.customerId,
       ...(variantId !== undefined ? { PRODUCT_VARIANT_ID: Number(variantId) } : {}),
-    }, 'The item could not be removed from the cart.');
+    }, 'The item could not be removed from the cart.').pipe(
+      // CHANGED (new): a line that left the cart no longer keeps its image (added again, it gets the new one).
+      tap(() => this.imageChoices.forget(details.customerId, cartItemLine(item))),
+    );
   }
 
   private deleteCartRow(payload: CartDeletePayload, defaultError: string): Observable<void> {

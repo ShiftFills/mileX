@@ -18,10 +18,19 @@ export class ProductGallery {
   /** True while an image URL is still loading (e.g. a signed S3 URL); with no image, the placeholder shows it. */
   // CHANGED (new)
   readonly loading = input(false);
+  /** The image to show (one of images, e.g. the variant the customer picked); '' or one not shown: the first. */
+  // CHANGED (new)
+  readonly activeImage = input('');
   readonly wishlistToggle = output<void>();
   /** An image (its URL) could not be displayed, so the page can fetch a fresh S3 URL for it. */
   // CHANGED (new)
   readonly imageError = output<string>();
+  /**
+   * The customer moved to an image (a thumbnail or an arrow): its URL, so the page can select what it shows (the
+   * Product View selects the main product or that variant). Not emitted when activeImage moves the gallery.
+   */
+  // CHANGED (new)
+  readonly imagePick = output<string>();
 
   /** Image URLs that failed to load (e.g. a variant image missing on the server). */
   private readonly failedImages = signal<ReadonlySet<string>>(new Set());
@@ -38,18 +47,35 @@ export class ProductGallery {
 
   /** Resets to the first image whenever the image set changes (e.g. another product or variant). */
   // CHANGED: follows visibleImages (was images) so dropping a failed image shows the next one.
-  protected readonly index = linkedSignal<readonly string[], number>({
-    source: this.visibleImages,
-    computation: () => 0,
+  // CHANGED: goes to activeImage (else the first) whenever it or the image set changes.
+  protected readonly index = linkedSignal<{ images: readonly string[]; active: string }, number>({
+    source: () => ({ images: this.visibleImages(), active: this.activeImage() }),
+    computation: ({ images, active }) => Math.max(0, images.indexOf(active)),
   });
 
+  /** The image shown in the big image area (null: the placeholder). */
+  // CHANGED (new)
+  protected readonly shownImage = computed(() => this.visibleImages()[this.index()] ?? null);
+
+  // CHANGED: reports the image moved to (imagePick).
   protected step(delta: number): void {
     const count = this.visibleImages().length;
-    if (count > 1) this.index.update((value) => (value + delta + count) % count);
+    if (count > 1) {
+      this.index.update((value) => (value + delta + count) % count);
+      this.reportPick();
+    }
   }
 
+  // CHANGED: reports the image picked (imagePick).
   protected select(index: number): void {
     this.index.set(index);
+    this.reportPick();
+  }
+
+  // CHANGED (new)
+  private reportPick(): void {
+    const image = this.shownImage();
+    if (image) this.imagePick.emit(image);
   }
 
   // CHANGED (new): called by the <img> (error) events.

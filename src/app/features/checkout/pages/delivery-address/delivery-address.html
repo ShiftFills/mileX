@@ -179,7 +179,8 @@
         <section appCard class="order-summary" aria-labelledby="summary-title">
           <h2 id="summary-title" class="order-summary__title">Order Summary</h2>
 
-          @for (item of lines(); track item.product.id) {
+          <!-- CHANGED: one entry per cart row (two colours / sizes of one product are two rows), with its own colour and size. -->
+          @for (item of lines(); track item.apiDetails?.cartId ?? item.product.id) {
             <div class="order-summary__item">
               <!-- CHANGED: the product's own image (signed S3 URL); an empty image box while it loads or when there is none. -->
               @if (productImages.src(item.product); as src) {
@@ -189,8 +190,8 @@
               }
               <div class="order-summary__info">
                 <p class="order-summary__name">{{ item.product.name }}</p>
-                @if (variantOf(item.product)) {
-                  <p class="order-summary__meta">{{ variantOf(item.product) }}</p>
+                @if (variantOf(item)) {
+                  <p class="order-summary__meta">{{ variantOf(item) }}</p>
                 }
                 <p class="order-summary__meta">Qty: {{ item.quantity }}</p>
               </div>

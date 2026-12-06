@@ -8,10 +8,12 @@ import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ToastService } from '@core/services/toast.service';
 import { WishlistService } from '@core/services/wishlist.service';
+import { CartItem } from '@shared/models';
 import { Cart } from './cart';
 
 function clearStorage(): void {
   localStorage.removeItem(STORAGE_KEYS.cart);
+  localStorage.removeItem(STORAGE_KEYS.guestCart); // CHANGED (new)
   localStorage.removeItem(STORAGE_KEYS.wishlist);
   localStorage.removeItem(STORAGE_KEYS.user);
   localStorage.removeItem(STORAGE_KEYS.accessToken);
@@ -333,6 +335,23 @@ describe('Cart', () => {
     return { customerFixture, customerRoot: customerFixture.nativeElement as HTMLElement };
   }
 
+  // CHANGED (new): a main product row (no PRODUCT_VARIANT_ID, so no VARIANT_NAME) names its size once.
+  it('shows the size of a main product row once, and a variant row with its name', async () => {
+    const { customerFixture, customerRoot } = await openCustomerCart([
+      cartRow({ PRODUCT_NAME: 'Cotton Shirt', PRODUCT_VARIANT_ID: null, VARIANT_ID: null, VARIANT_NAME: null, SIZE_ID: 3, SIZE_NAME: 'M' }),
+      cartRow({ CART_ID: 71, PRODUCT_NAME: 'Linen Shirt', PRODUCT_VARIANT_ID: 6, VARIANT_ID: 6, VARIANT_NAME: 'Charcoal S', SIZE_ID: 2, SIZE_NAME: 'S' }),
+    ]);
+    const variantLabels = (name: string): string[] =>
+      Array.from(Array.from(customerRoot.querySelectorAll('.cart-items .cart-item'))
+        .find((article) => article.querySelector('h2')?.textContent?.includes(name))
+        ?.querySelectorAll('.cart-item__variant strong') ?? [])
+        .map((label) => label.textContent?.trim() ?? '');
+
+    expect(variantLabels('Cotton Shirt')).toEqual(['Size: M']);
+    expect(variantLabels('Linen Shirt')).toEqual(['Charcoal S', 'Size: S']);
+    customerFixture.destroy();
+  });
+
   // CHANGED (new)
   describe('product images', () => {
     const KEY = 'products/866dea6fc30de9342300a6e901f8df6f.png';
@@ -406,6 +425,65 @@ describe('Cart', () => {
       expect(imageOf(customerRoot, 'Head Set')?.getAttribute('aria-label')).toBe('No image for Head Set');
       expect(imageOf(customerRoot, 'Ear Buds')?.getAttribute('aria-label')).toBe('No image for Ear Buds');
       expect(customerRoot.querySelector('.cart-items img[src="./images/latest-gadgets.svg"]')).toBeNull();
+      customerFixture.destroy();
+    });
+
+    // CHANGED (new): each row shows the image of the variant it was added with (VARIANT_IMAGE), else the product's.
+    it("shows each row its variant's image, and the product image for a variant without one", async () => {
+      const WHITE = 'variants/white-shirt.png';
+      const signed = (key: string) => `https://milex.s3.amazonaws.com/${key}?X-Amz-Signature=v`;
+      const shirt = { PRODUCT_ID: 7, PRODUCT_NAME: 'Casual Shirt', PRODUCT_IMAGE: KEY };
+      const { customerFixture, customerRoot } = await openCustomerCart([
+        cartRow({ ...shirt, CART_ID: 80, PRODUCT_VARIANT_ID: 22, VARIANT_ID: 22, VARIANT_NAME: 'White S', VARIANT_IMAGE: WHITE }),
+        cartRow({ ...shirt, CART_ID: 81, PRODUCT_VARIANT_ID: 23, VARIANT_ID: 23, VARIANT_NAME: 'Blue M', VARIANT_IMAGE: null }),
+      ]);
+
+      const requests = imageRequests();
+      expect(requests.map((request) => request.request.url).sort()).toEqual([`/api/s3/images/${KEY}`, `/api/s3/images/${WHITE}`]);
+      for (const request of requests) {
+        const key = request.request.url.replace('/api/s3/images/', '');
+        request.flush({ success: true, imageKey: key, imageUrl: signed(key), expiresIn: 3600 });
+      }
+      await customerFixture.whenStable();
+      customerFixture.detectChanges();
+
+      const images = Array.from(customerRoot.querySelectorAll('.cart-items .cart-item'))
+        .filter((row) => row.querySelector('h2')?.textContent?.includes('Casual Shirt'))
+        .map((row) => row.querySelector('.cart-item__image')?.getAttribute('src'));
+      expect(images).toEqual([signed(WHITE), signed(KEY)]);
+      customerFixture.destroy();
+    });
+
+    // CHANGED (new): a line shows the image the customer had in the Product View's big image when they added it.
+    it('shows the image each line was added with, after the page is opened again', async () => {
+      const WHITE = 'variants/white-shirt.png';
+      const BLUE = 'variants/blue-shirt.png';
+      const signed = (key: string) => `https://milex.s3.amazonaws.com/${key}?X-Amz-Signature=v`;
+      // Kept on this device by Add to Cart: White with the main image, Blue with its own image.
+      localStorage.setItem('milex.cartImages', JSON.stringify({
+        [`${CUSTOMER_ID}:7:22:`]: { imageKey: KEY, savedAt: 2 },
+        [`${CUSTOMER_ID}:7:23:`]: { imageKey: BLUE, savedAt: 1 },
+      }));
+      const shirt = { PRODUCT_ID: 7, PRODUCT_NAME: 'Casual Shirt', PRODUCT_IMAGE: KEY };
+      const { customerFixture, customerRoot } = await openCustomerCart([
+        cartRow({ ...shirt, CART_ID: 80, PRODUCT_VARIANT_ID: 22, VARIANT_ID: 22, VARIANT_NAME: 'White S', VARIANT_IMAGE: WHITE }),
+        cartRow({ ...shirt, CART_ID: 81, PRODUCT_VARIANT_ID: 23, VARIANT_ID: 23, VARIANT_NAME: 'Blue M', VARIANT_IMAGE: BLUE }),
+      ]);
+
+      const requests = imageRequests();
+      // White's own image is not even requested.
+      expect(requests.map((request) => request.request.url).sort()).toEqual([`/api/s3/images/${KEY}`, `/api/s3/images/${BLUE}`]);
+      for (const request of requests) {
+        const key = request.request.url.replace('/api/s3/images/', '');
+        request.flush({ success: true, imageKey: key, imageUrl: signed(key), expiresIn: 3600 });
+      }
+      await customerFixture.whenStable();
+      customerFixture.detectChanges();
+
+      const images = Array.from(customerRoot.querySelectorAll('.cart-items .cart-item'))
+        .filter((row) => row.querySelector('h2')?.textContent?.includes('Casual Shirt'))
+        .map((row) => row.querySelector('.cart-item__image')?.getAttribute('src'));
+      expect(images).toEqual([signed(KEY), signed(BLUE)]);
       customerFixture.destroy();
     });
   });
@@ -755,6 +833,156 @@ describe('Cart', () => {
       expect(buttons.every((button) => button.disabled)).toBe(true);
       deleteRequests()[0].flush('SUCCESS');
       await customerFixture.whenStable();
+      customerFixture.destroy();
+    });
+  });
+
+  // CHANGED (new): a guest's cart (rows added without signing in), and moving it into their cart after Login.
+  describe('guest cart', () => {
+    /** A guest's row of Wireless Mouse (product 5), variant 32 "Brown", in `size` (none: null): ₹899, 3 in stock. */
+    function guestRow(size: { id: number; name: string } | null, quantity = 1): CartItem {
+      return {
+        product: {
+          id: '5', name: 'Wireless Mouse', description: '', price: 899, currency: 'INR', imageUrl: '', category: '',
+          inStock: true, stockLeft: 3,
+        },
+        quantity,
+        guest: {
+          variantId: 32, sellerId: 44, sizeId: size?.id ?? null, unitPrice: 899, addedAt: 1,
+          variant: { id: '32', name: 'Brown', color: 'Brown', ...(size ? { size: size.name, sizeId: size.id } : {}) },
+        },
+      };
+    }
+    const rowWith = (container: HTMLElement, label: string): HTMLElement =>
+      Array.from(container.querySelectorAll<HTMLElement>('.cart-items .cart-item'))
+        .find((article) => article.textContent?.includes(label))!;
+    const actionOf = (row: HTMLElement, label: string): HTMLButtonElement =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('.cart-item__actions button'))
+        .find((button) => button.textContent?.includes(label))!;
+    const movedRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      cartRow({
+        CART_ID: 80, PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_NAME: 'Wireless Mouse', CART_QUANTITY: 2, UNIT_PRICE: '899.00',
+        TOTAL_AMOUNT: '1798.00', PRODUCT_VARIANT_ID: 32, VARIANT_ID: 32, SIZE_ID: 2, SIZE_NAME: 'M', ...overrides,
+      });
+
+    it('shows a guest\'s rows with their size, and changes or removes only that row, without a request', async () => {
+      cart.addGuestItem(guestRow({ id: 2, name: 'M' }));
+      cart.addGuestItem(guestRow({ id: 3, name: 'L' }));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root.querySelectorAll('.cart-items .cart-item')).toHaveLength(3);
+      expect(rowWith(root, 'Size: M').querySelector('.cart-item__variant')?.textContent?.replace(/\s+/g, ' ').trim())
+        .toBe('Brown Brown Size: M');
+
+      await click(rowWith(root, 'Size: M').querySelector('.quantity-control button:last-child'));
+      fixture.detectChanges();
+      await click(actionOf(rowWith(root, 'Size: L'), 'Remove'));
+      fixture.detectChanges();
+
+      expect(cart.guestItems().map((row) => [row.guest?.sizeId, row.quantity])).toEqual([[2, 2]]);
+      expect(root.querySelectorAll('.cart-items .cart-item')).toHaveLength(2);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(1);
+      // The local row of product 4 is untouched.
+      expect(cart.items().find((row) => row.product.id === '4')?.quantity).toBe(1);
+    });
+
+    it('sends a guest to Login from Proceed to Checkout, back to the cart to continue', async () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      cart.addGuestItem(guestRow({ id: 2, name: 'M' }));
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      await click(root.querySelector('.cart-checkout-action button'));
+
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/cart?checkout=1' } });
+      expect(cart.guestItems()).toHaveLength(1);
+    });
+
+    it('moves a guest\'s rows into the customer\'s cart after Login, then continues to checkout', async () => {
+      cart.addGuestItem(guestRow({ id: 2, name: 'M' }, 2));
+      await TestBed.inject(Router).navigateByUrl('/?checkout=1');
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      signInCustomer();
+      const customerFixture = TestBed.createComponent(Cart);
+      customerFixture.detectChanges();
+
+      // The ?checkout=1 leaves the URL at once.
+      expect(navigate).toHaveBeenCalledWith([], expect.objectContaining({ queryParams: { checkout: null }, replaceUrl: true }));
+      answerWishlistSync();
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [cartRow()] });
+      const insert = http.expectOne((req) => req.url.endsWith('/shopping_cart/insert'));
+      expect(insert.request.body).toEqual({
+        PRODUCT_ID: 5, SELLER_ID: 44, PRODUCT_VARIANT_ID: 32, SIZE: 2, QUANTITY: 2, UNIT_PRICE: 899,
+        DISCOUNT: 0, TAX: 0, TOTAL_AMOUNT: 1798, CUSTOMER_ID, CREATED_BY: USER_ID,
+      });
+      insert.flush('Shopping cart item added successfully');
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [cartRow(), movedRow()] });
+      answerStatusLookups();
+      await customerFixture.whenStable();
+      customerFixture.detectChanges();
+
+      expect(cart.guestItems()).toEqual([]);
+      expect(cart.items().map((row) => row.apiDetails?.cartId).filter(Boolean)).toEqual(['70', '80']);
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'success', message: 'The items you added before signing in are in your cart.',
+      });
+      expect(navigate).toHaveBeenLastCalledWith([APP_ROUTES.deliveryAddress]);
+      customerFixture.destroy();
+    });
+
+    it('does not add a row the customer\'s cart already has, and says so', async () => {
+      cart.addGuestItem(guestRow({ id: 2, name: 'M' }));
+      signInCustomer();
+      const customerFixture = TestBed.createComponent(Cart);
+      customerFixture.detectChanges();
+      answerWishlistSync();
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [movedRow({ CART_QUANTITY: 1 })] });
+      http.expectNone((req) => req.url.endsWith('/shopping_cart/insert'));
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [movedRow({ CART_QUANTITY: 1 })] });
+      answerStatusLookups();
+      await customerFixture.whenStable();
+
+      expect(cart.guestItems()).toEqual([]);
+      expect(cart.items().filter((row) => row.product.id === '5')).toHaveLength(1);
+      expect(TestBed.inject(ToastService).current()?.message).toBe(
+        'The items you added before signing in are in your cart. Wireless Mouse was already in your cart.',
+      );
+      customerFixture.destroy();
+    });
+
+    it('keeps a row that could not be moved, stays on the cart, and moves it on Proceed to Checkout', async () => {
+      cart.addGuestItem(guestRow({ id: 2, name: 'M' }));
+      await TestBed.inject(Router).navigateByUrl('/?checkout=1');
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      signInCustomer();
+      const customerFixture = TestBed.createComponent(Cart);
+      customerFixture.detectChanges();
+      answerWishlistSync();
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [] });
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/insert'))
+        .flush({ message: 'Seller not found' }, { status: 500, statusText: 'Server Error' });
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [] });
+      await customerFixture.whenStable();
+      customerFixture.detectChanges();
+
+      const customerRoot = customerFixture.nativeElement as HTMLElement;
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'error', message: 'Wireless Mouse could not be added to your cart. Seller not found',
+      });
+      expect(navigate).not.toHaveBeenCalledWith([APP_ROUTES.deliveryAddress]);
+      expect(cart.guestItems()).toHaveLength(1);
+      expect(rowWith(customerRoot, 'Size: M')).toBeDefined();
+
+      await click(customerRoot.querySelector('.cart-checkout-action button'));
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [] });
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/insert')).flush('Shopping cart item added successfully');
+      http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [movedRow({ CART_QUANTITY: 1 })] });
+      answerStatusLookups();
+      await customerFixture.whenStable();
+
+      expect(cart.guestItems()).toEqual([]);
+      expect(navigate).toHaveBeenLastCalledWith([APP_ROUTES.deliveryAddress]);
       customerFixture.destroy();
     });
   });
