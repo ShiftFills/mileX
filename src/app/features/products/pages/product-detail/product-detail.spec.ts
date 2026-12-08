@@ -735,21 +735,22 @@ describe('ProductDetail', () => {
     fixture.detectChanges();
     expect(heart().classList.contains('is-active')).toBe(false);
 
-    // Product 3 lists no variants: its products/get row's VARIANT_ID (14), the variant Add to Cart sends too.
+    // CHANGED: no variant selected: the main product, PRODUCT_VARIANT_ID null (it was the products/get row's
+    // VARIANT_ID, 14).
     component.toggleWishlist();
     http.expectNone('/api/shopping_cart/insert');
     const add = http.expectOne('/api/wishlist/manage');
     expect(add.request.method).toBe('POST');
-    expect(add.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: 14, ACTION: 'ADD' });
-    add.flush({ status: true, message: 'ADDED TO WISHLIST', data: { CUSTOMER_ID: 4, PRODUCT_ID: 3, PRODUCT_VARIANT_ID: 14 } });
+    expect(add.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+    add.flush({ status: true, message: 'ADDED TO WISHLIST', data: { CUSTOMER_ID: 4, PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null } });
     fixture.detectChanges();
     expect(heart().classList.contains('is-active')).toBe(true);
     expect(heart().textContent).toContain('♥');
 
     component.toggleWishlist();
     const remove = http.expectOne('/api/wishlist/manage');
-    expect(remove.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: 14, ACTION: 'REMOVE' });
-    remove.flush({ status: true, message: 'REMOVED FROM WISHLIST', data: { CUSTOMER_ID: 4, PRODUCT_ID: 3, PRODUCT_VARIANT_ID: 14 } });
+    expect(remove.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+    remove.flush({ status: true, message: 'REMOVED FROM WISHLIST', data: { CUSTOMER_ID: 4, PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null } });
     fixture.detectChanges();
     expect(heart().classList.contains('is-active')).toBe(false);
     expect(heart().textContent).toContain('♡');
@@ -1889,16 +1890,16 @@ describe('ProductDetail', () => {
     });
 
     // CHANGED: the gallery heart sends POST wishlist/manage { PRODUCT_ID, PRODUCT_VARIANT_ID, ACTION } (it was PUT
-    // wishlist/save_for_later { CART_ID, VARIANT_ID }), with the variant chosen on this page, and is filled only when
-    // that variant is in the wishlist.
+    // wishlist/save_for_later { CART_ID, VARIANT_ID }), with the variant chosen on this page, else null for the main
+    // product, and is filled only when that item is in the wishlist.
     describe('gallery heart', () => {
       const heartButton = (): HTMLButtonElement =>
         fixture.nativeElement.querySelector('app-product-gallery .gallery__wish button');
       const heartActive = (): boolean =>
         fixture.nativeElement.querySelector('app-product-gallery .gallery__wish').classList.contains('is-active');
 
-      /** Reads the customer's wishlist once (wishlist/get) with these saved variants of product 5. */
-      function syncWishlist(variantIds: number[]): void {
+      /** Reads the customer's wishlist once (wishlist/get) with these saved items of product 5 (null: the main product). */
+      function syncWishlist(variantIds: (number | null)[]): void {
         TestBed.inject(WishlistService).sync();
         http.expectOne('/api/wishlist/get?LIMIT=100&OFFSET=0').flush({
           status: true,
@@ -1915,7 +1916,7 @@ describe('ProductDetail', () => {
         http.expectNone('/api/shopping_cart/insert');
         const request = http.expectOne('/api/wishlist/manage');
         expect(request.request.method).toBe('POST');
-        const body = request.request.body as { PRODUCT_ID: number; PRODUCT_VARIANT_ID: number; ACTION: string };
+        const body = request.request.body as { PRODUCT_ID: number; PRODUCT_VARIANT_ID: number | null; ACTION: string };
         request.flush({
           status: true,
           message: body.ACTION === 'ADD' ? 'ADDED TO WISHLIST' : 'REMOVED FROM WISHLIST',
@@ -1932,18 +1933,27 @@ describe('ProductDetail', () => {
         );
       });
 
-      it('adds the selected variant (the first in stock until the customer chooses)', () => {
+      // CHANGED: the main product, PRODUCT_VARIANT_ID null (it was the first variant in stock, Brown 32).
+      it('adds the main product until the customer selects a variant, never the first variant', () => {
         openProduct5();
         syncWishlist([]);
         expect(heartActive()).toBe(false);
-        // Brown (32), the first in stock.
-        expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 32, ACTION: 'ADD' });
+        expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
         expect(heartActive()).toBe(true);
+
+        // Brown (32), the first in stock, was not saved: its heart is empty.
+        cards()[1].click();
+        fixture.detectChanges();
+        expect(heartActive()).toBe(false);
       });
 
+      // CHANGED: the main product's heart is empty although Brown (32) is saved.
       it('follows the selected variant: filled for a saved one, and adds the one the customer picks', () => {
         openProduct5();
         syncWishlist([32]);
+        expect(heartActive()).toBe(false);
+        cards()[1].click();
+        fixture.detectChanges();
         expect(heartActive()).toBe(true);
 
         // Grey (33) is not saved, although Brown (32) of the same product is.
@@ -1954,20 +1964,31 @@ describe('ProductDetail', () => {
         expect(heartActive()).toBe(true);
       });
 
-      it('removes the selected variant when its filled heart is tapped', () => {
+      // CHANGED: the variant is selected first (none is by default); and the saved main product is removed with null.
+      it('removes the selected variant, or the main product, when its filled heart is tapped', () => {
         openProduct5();
-        syncWishlist([32]);
+        syncWishlist([32, null]);
+        expect(heartActive()).toBe(true);
+        expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+        expect(heartActive()).toBe(false);
+
+        cards()[1].click();
+        fixture.detectChanges();
         expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 32, ACTION: 'REMOVE' });
         expect(heartActive()).toBe(false);
       });
 
-      it('sends the only variant of a product that has one, even when it is out of stock', () => {
+      // CHANGED: a product with one variant opens on the main product too; its card selects the variant.
+      it('sends the only variant of a product that has one once its card is selected, even when it is out of stock', () => {
         openProduct5({ status: 'SUCCESS', data: [PRODUCT_5_VARIANTS[0]] });
         syncWishlist([]);
+        cards()[0].click();
+        fixture.detectChanges();
         expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 31, ACTION: 'ADD' });
       });
 
-      it('is off while the variants load, and uses the product\'s own VARIANT_ID when they cannot be loaded', () => {
+      // CHANGED: the main product when they cannot be loaded (it was the products/get row's VARIANT_ID, 16).
+      it('is off while the variants load, and adds the main product when they cannot be loaded', () => {
         fixture.componentRef.setInput('id', '5');
         fixture.detectChanges();
         flushProduct(5);
@@ -1979,8 +2000,7 @@ describe('ProductDetail', () => {
         http.expectOne(variantUrl(5)).flush({ status: 'FAILURE', message: 'Variants are unavailable' });
         fixture.detectChanges();
         expect(heartButton().disabled).toBe(false);
-        // Product 5's products/get row: VARIANT_ID 16 (the variant Add to Cart sends too).
-        expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 16, ACTION: 'ADD' });
+        expect(tapHeart()).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
       });
     });
 

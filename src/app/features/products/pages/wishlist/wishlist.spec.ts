@@ -45,8 +45,12 @@ const MUG_ROW = {
   PRICE: '500.00', STOCK_QUANTITY: 0, SELLER_ID: 7,
 };
 
+/** The Leather Wallet saved as the main product (no variant): MATCHED_VARIANT_ID 9 must not make it variant 9. */
+// CHANGED (new)
+const MAIN_ROW = { PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 9 };
+
 const wishlistResponse = (data: unknown[]) => ({ status: true, message: 'WISHLIST DETAILS FETCHED SUCCESSFULLY', data });
-const managed = (productId: number, variantId: number, action: 'ADD' | 'REMOVE') => ({
+const managed = (productId: number, variantId: number | null, action: 'ADD' | 'REMOVE') => ({
   status: true,
   message: action === 'ADD' ? 'ADDED TO WISHLIST' : 'REMOVED FROM WISHLIST',
   data: { CUSTOMER_ID, PRODUCT_ID: productId, PRODUCT_VARIANT_ID: variantId },
@@ -134,7 +138,8 @@ describe('Wishlist', () => {
     localStorage.clear();
   });
 
-  it('shows each item with the row\'s name, SKU and prices, its brand and its saved variant', async () => {
+  // CHANGED: a saved variant shows its own price (as the Product View does when it is selected), not the product's.
+  it('shows each item with the row\'s name and SKU, its brand, and its saved variant with that variant\'s price', async () => {
     await openAsCustomer([wishlistRow(), wishlistRow(MUG_ROW)]);
     expect(root().querySelector('[role="status"]')?.textContent).toContain('Loading your wishlist');
     flushDetails([3, 4]);
@@ -145,9 +150,10 @@ describe('Wishlist', () => {
     expect(text(wallet.querySelector('h2'))).toBe('Leather Wallet');
     expect(text(wallet)).toContain('Brand: Hidesign');
     expect(text(wallet)).toContain('Classic · Brown / M');
+    // The variant has no SKU of its own: the product's.
     expect(text(wallet)).toContain('SKU: SKU0003');
-    // SELLING_PRICE, struck PRICE (MRP), then round((1299 − 899) ÷ 1299 × 100) = 31% OFF.
-    expect(priceRow(wallet)).toBe('₹899 ₹1,299 31% OFF');
+    // Variant 9's PRICE, with no struck MRP or "% OFF" (the product's ₹899 / ₹1,299 / 31% OFF are not its prices).
+    expect(priceRow(wallet)).toBe('₹949');
     expect(wallet.querySelector('.product-card--unavailable')).toBeNull();
     expect(moveButton(wallet).textContent).toContain('Move to Cart');
     expect(moveButton(wallet).disabled).toBe(false);
@@ -242,6 +248,134 @@ describe('Wishlist', () => {
     expect(priceRow(wallet)).toBe('₹899 ₹1,299 31% OFF');
     expect(text(wallet)).not.toContain('Classic');
     expect(moveButton(wallet).disabled).toBe(false);
+  });
+
+  // CHANGED (new): the main product saved without a variant (PRODUCT_VARIANT_ID null).
+  describe('the main product (saved without a variant)', () => {
+    /** The product image's S3 request, answered with a signed URL. */
+    function flushImage(key: string): void {
+      http.expectOne((request) => request.url.endsWith(`/s3/images/${key}`)).flush({
+        success: true, imageKey: key, imageUrl: `https://bucket.s3.amazonaws.com/${key}?sig=1`, expiresIn: 3600,
+      });
+    }
+
+    it('shows the row\'s own image, prices, SKU and stock with no variant details, and reads no variants', async () => {
+      await openAsCustomer([wishlistRow(MAIN_ROW)]);
+      // The brand names only: no product_variant/get for the main product.
+      flushDetails([]);
+      await settle();
+      const [wallet] = cards();
+
+      expect(text(wallet.querySelector('h2'))).toBe('Leather Wallet');
+      expect(text(wallet)).toContain('Brand: Hidesign');
+      expect(text(wallet)).toContain('SKU: SKU0003');
+      expect(text(wallet)).not.toContain('Classic');
+      expect(text(wallet)).not.toContain('Brown');
+      expect(priceRow(wallet)).toBe('₹899 ₹1,299 31% OFF');
+      expect(moveButton(wallet).disabled).toBe(false);
+      // PRODUCT_IMAGE, not the image of variant 9 (MATCHED_VARIANT_ID).
+      http.expectNone((request) => request.url.endsWith('/s3/images/variants/brown.png'));
+      flushImage('products/wallet.png');
+      await settle();
+      expect(wallet.querySelector('img')?.getAttribute('src')).toBe('https://bucket.s3.amazonaws.com/products/wallet.png?sig=1');
+    });
+
+    it('lists the main product apart from the product\'s saved variants, each with its own image and details', async () => {
+      await openAsCustomer([
+        wishlistRow(MAIN_ROW),
+        wishlistRow({ WISHLIST_ID: 5 }),
+        wishlistRow({ WISHLIST_ID: 6, PRODUCT_VARIANT_ID: 10, MATCHED_VARIANT_ID: 10 }),
+      ]);
+      // Slim has a SKU of its own; Classic has none.
+      http.expectOne(BRANDS_URL).flush({ status: 'SUCCESS', data: [{ BRAND_ID: 2, BRAND_NAME: 'Hidesign' }] });
+      http.expectOne(variantUrl(3)).flush({
+        status: 'SUCCESS', data: [PRODUCT_3_VARIANTS[0], { ...PRODUCT_3_VARIANTS[1], SKU: 'SKU0003-SLIM' }],
+      });
+      await settle();
+      const [main, classic, slim] = cards();
+
+      expect(cards()).toHaveLength(3);
+      expect(text(main)).not.toContain('Classic');
+      expect(text(main)).not.toContain('Slim');
+      expect(text(main)).toContain('SKU: SKU0003');
+      expect(priceRow(main)).toBe('₹899 ₹1,299 31% OFF');
+      expect(text(classic)).toContain('Classic · Brown / M');
+      expect(text(classic)).toContain('SKU: SKU0003');
+      expect(priceRow(classic)).toBe('₹949');
+      expect(text(slim)).toContain('Slim · Black');
+      expect(text(slim)).toContain('SKU: SKU0003-SLIM');
+      expect(priceRow(slim)).toBe('₹899');
+      // The product's image for the main product and for Slim (it has no image of its own); Brown's for Classic.
+      flushImage('products/wallet.png');
+      flushImage('variants/brown.png');
+      await settle();
+      expect([main, classic, slim].map((card) => card.querySelector('img')?.getAttribute('src'))).toEqual([
+        'https://bucket.s3.amazonaws.com/products/wallet.png?sig=1',
+        'https://bucket.s3.amazonaws.com/variants/brown.png?sig=1',
+        'https://bucket.s3.amazonaws.com/products/wallet.png?sig=1',
+      ]);
+    });
+
+    // CHANGED (new): a product without variants broke the whole page ("without a valid product or variant ID").
+    it('shows products without variants and with variants together, each linking to its page and removable', async () => {
+      // The Travel Mug has no variants at all; its row names none with 0.
+      const mug = { ...MUG_ROW, PRODUCT_VARIANT_ID: 0, MATCHED_VARIANT_ID: null, STOCK_QUANTITY: 8 };
+      await openAsCustomer([wishlistRow(mug), wishlistRow(MAIN_ROW), wishlistRow({ WISHLIST_ID: 5 })]);
+      // product_variant/get only for the wallet, whose variant 9 is saved.
+      flushDetails([3]);
+      await settle();
+      ignoreImages();
+      const [mugCard, walletMain, walletClassic] = cards();
+
+      expect(cards()).toHaveLength(3);
+      expect(text(root())).not.toContain('without a valid');
+      expect(text(mugCard.querySelector('h2'))).toBe('Travel Mug');
+      expect(Array.from(mugCard.querySelectorAll('.product-card__detail'), (line) => text(line))).toEqual([
+        'Brand: Milton', 'SKU: SKU0004',
+      ]);
+      expect(priceRow(mugCard)).toBe('₹450 ₹500 10% OFF');
+      expect(moveButton(mugCard).disabled).toBe(false);
+      expect(Array.from(walletMain.querySelectorAll('.product-card__detail'), (line) => text(line))).toEqual([
+        'Brand: Hidesign', 'SKU: SKU0003',
+      ]);
+      expect(text(walletClassic)).toContain('Classic · Brown / M');
+      expect([mugCard, walletMain, walletClassic].map((card) => card.querySelector('a')?.getAttribute('href'))).toEqual([
+        '/products/4', '/products/3', '/products/3',
+      ]);
+
+      removeButton(mugCard).click();
+      await settle();
+      const remove = http.expectOne(MANAGE_URL);
+      expect(remove.request.body).toEqual({ PRODUCT_ID: 4, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+      remove.flush(managed(4, null, 'REMOVE'));
+      await settle();
+      expect(cards()).toHaveLength(2);
+      http.expectOne(WISHLIST_URL()).flush(wishlistResponse([wishlistRow(MAIN_ROW), wishlistRow({ WISHLIST_ID: 5 })]));
+      await settle();
+      expect(cards()).toHaveLength(2);
+    });
+
+    it('removes the main product with PRODUCT_VARIANT_ID null, leaving its saved variant', async () => {
+      await openAsCustomer([wishlistRow(MAIN_ROW), wishlistRow({ WISHLIST_ID: 5 })]);
+      flushDetails([3]);
+      await settle();
+      ignoreImages();
+
+      removeButton(cards()[0]).click();
+      await settle();
+      const remove = http.expectOne(MANAGE_URL);
+      expect(remove.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+      remove.flush(managed(3, null, 'REMOVE'));
+      await settle();
+
+      expect(cards()).toHaveLength(1);
+      expect(text(cards()[0])).toContain('Classic');
+      http.expectOne(WISHLIST_URL()).flush(wishlistResponse([wishlistRow({ WISHLIST_ID: 5 })]));
+      await settle();
+      const wishlist = TestBed.inject(WishlistService);
+      expect(wishlist.has({ id: '3' })).toBe(false);
+      expect(wishlist.has({ id: '3' }, 9)).toBe(true);
+    });
   });
 
   describe('Remove', () => {
@@ -343,9 +477,10 @@ describe('Wishlist', () => {
       await flushCategories(); // CHANGED
       const insert = http.expectOne(INSERT_URL);
       // CHANGED: with SIZE, the saved variant's size ID.
+      // CHANGED: at the variant's price shown on the card (949; it was the product's 899).
       expect(insert.request.body).toEqual({
-        PRODUCT_ID: 3, SELLER_ID: 6, PRODUCT_VARIANT_ID: 9, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 899, DISCOUNT: 0, TAX: 0,
-        TOTAL_AMOUNT: 899, CUSTOMER_ID, CREATED_BY: USER_ID,
+        PRODUCT_ID: 3, SELLER_ID: 6, PRODUCT_VARIANT_ID: 9, SIZE: 2, QUANTITY: 1, UNIT_PRICE: 949, DISCOUNT: 0, TAX: 0,
+        TOTAL_AMOUNT: 949, CUSTOMER_ID, CREATED_BY: USER_ID,
       });
       expect(moveButton(cards()[0]).getAttribute('aria-busy')).toBe('true');
       expect(cards().every((card) => moveButton(card).disabled && removeButton(card).disabled)).toBe(true);
@@ -404,6 +539,51 @@ describe('Wishlist', () => {
       });
       // The cart is read again, so the header count shows the new row.
       http.expectOne(CART_URL).flush({ success: true, data: [] });
+    });
+
+    // CHANGED (new)
+    it('moves the main product with PRODUCT_VARIANT_ID null and SIZE null, then removes it with null', async () => {
+      await openAsCustomer([wishlistRow(MAIN_ROW)]);
+      flushDetails([]);
+      await settle();
+      ignoreImages();
+
+      moveButton(cards()[0]).click();
+      await settle();
+      await flushCategories('Accessories');
+      const insert = http.expectOne(INSERT_URL);
+      expect(insert.request.body).toEqual({
+        PRODUCT_ID: 3, SELLER_ID: 6, PRODUCT_VARIANT_ID: null, SIZE: null, QUANTITY: 1, UNIT_PRICE: 899, DISCOUNT: 0,
+        TAX: 0, TOTAL_AMOUNT: 899, CUSTOMER_ID, CREATED_BY: USER_ID,
+      });
+      insert.flush('Shopping cart item added successfully');
+      const remove = http.expectOne(MANAGE_URL);
+      expect(remove.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+      remove.flush(managed(3, null, 'REMOVE'));
+      await settle();
+
+      http.expectOne(CART_URL).flush({ success: true, data: [] });
+      http.expectOne(WISHLIST_URL()).flush(wishlistResponse([]));
+      await settle();
+      expect(text()).toContain('Your wishlist is empty');
+    });
+
+    // CHANGED (new)
+    it('opens a clothing main product\'s page to choose its size, moving nothing and reading no variants', async () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      await openAsCustomer([wishlistRow(MAIN_ROW)]);
+      flushDetails([]);
+      await settle();
+      ignoreImages();
+
+      moveButton(cards()[0]).click();
+      await settle();
+      await flushCategories();
+
+      http.expectNone(INSERT_URL);
+      http.expectNone((request) => request.url.includes('/product_variant/get'));
+      expect(toast.current()).toEqual({ type: 'error', message: 'Please select a size for Leather Wallet.' });
+      expect(navigate).toHaveBeenCalledWith(['/products', '3']);
     });
 
     it('does not offer Move to Cart for an out-of-stock item', async () => {

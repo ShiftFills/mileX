@@ -43,8 +43,8 @@ function wishlistRow(overrides: Record<string, unknown> = {}): Record<string, un
 
 const wishlistResponse = (data: unknown[]) => ({ status: true, message: 'WISHLIST DETAILS FETCHED SUCCESSFULLY', data });
 
-/** The documented POST wishlist/manage success response. */
-const managed = (productId: number, variantId: number, action: 'ADD' | 'REMOVE') => ({
+/** The documented POST wishlist/manage success response (PRODUCT_VARIANT_ID null for the main product). */
+const managed = (productId: number, variantId: number | null, action: 'ADD' | 'REMOVE') => ({
   status: true,
   message: action === 'ADD' ? 'ADDED TO WISHLIST' : 'REMOVED FROM WISHLIST',
   data: { CUSTOMER_ID, PRODUCT_ID: productId, PRODUCT_VARIANT_ID: variantId },
@@ -70,7 +70,7 @@ describe('WishlistService', () => {
   }
 
   /** Taps the heart and returns the POST wishlist/manage request. */
-  function tap(product: Product, variantId?: string): ReturnType<HttpTestingController['expectOne']> {
+  function tap(product: Product, variantId?: string | null): ReturnType<HttpTestingController['expectOne']> {
     wishlist.toggleProduct(product, variantId);
     const request = http.expectOne(MANAGE_URL);
     expect(request.request.method).toBe('POST');
@@ -114,17 +114,25 @@ describe('WishlistService', () => {
     http.expectNone(() => true);
   });
 
-  it('reads the wishlist once and fills the heart of each saved product variant only', () => {
-    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28, PRODUCT_NAME: 'tissuee' })]);
+  // CHANGED: a card's heart (no variant) is the main product; it was the card's default variant.
+  it('reads the wishlist once and fills the heart of each saved item only', () => {
+    syncWishlist([
+      wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28, PRODUCT_NAME: 'tissuee' }),
+      wishlistRow({ PRODUCT_ID: 20, PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 41 }),
+    ]);
     wishlist.sync();
     http.expectNone((request) => request.url.endsWith('/wishlist/get'));
 
-    // The card's default variant (28, the first in stock) is saved.
-    expect(wishlist.has(TISSUE)).toBe(true);
+    // Variant 28 of tissuee is saved, not the main product: the card's heart stays empty although 28 is its first
+    // variant in stock.
+    expect(wishlist.has(TISSUE)).toBe(false);
     expect(wishlist.has(TISSUE, '28')).toBe(true);
     // Another variant of the same product is a different wishlist item.
     expect(wishlist.has(TISSUE, '29')).toBe(false);
-    expect(wishlist.has({ ...TISSUE, id: '19' })).toBe(false);
+    // Product 20 is saved as the main product: its card's heart is filled, its variant 41's is not.
+    expect(wishlist.has({ ...TISSUE, id: '20' })).toBe(true);
+    expect(wishlist.has({ ...TISSUE, id: '20' }, null)).toBe(true);
+    expect(wishlist.has({ ...TISSUE, id: '20' }, 41)).toBe(false);
   });
 
   it('reads every page of a long wishlist (LIMIT 100 and OFFSET) for the hearts', () => {
@@ -134,8 +142,8 @@ describe('WishlistService', () => {
     http.expectOne(syncUrl(0)).flush(wishlistResponse(full));
     http.expectOne(syncUrl(100)).flush(wishlistResponse([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28 })]));
 
-    expect(wishlist.has({ ...TISSUE, id: '100', variantOptions: [], variantId: 1 })).toBe(true);
-    expect(wishlist.has(TISSUE)).toBe(true);
+    expect(wishlist.has({ id: '100' }, 1)).toBe(true);
+    expect(wishlist.has(TISSUE, 28)).toBe(true);
   });
 
   it('reads the wishlist again on the next screen when the first read failed', () => {
@@ -146,30 +154,34 @@ describe('WishlistService', () => {
     http.expectOne(syncUrl()).flush(wishlistResponse([]));
   });
 
-  it('adds with POST { PRODUCT_ID, PRODUCT_VARIANT_ID, ACTION: "ADD" }, once however often it is tapped', () => {
+  // CHANGED: a card's heart adds the main product, PRODUCT_VARIANT_ID null (it sent the first variant in stock, 28).
+  it('adds the main product with POST { PRODUCT_ID, PRODUCT_VARIANT_ID: null, ACTION: "ADD" }, once however often it is tapped', () => {
     syncWishlist([]);
 
     const add = tap(TISSUE);
-    expect(add.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28, ACTION: 'ADD' });
+    expect(add.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
     expect(wishlist.isPending('18')).toBe(true);
     // A second tap while the request is in flight sends nothing.
     wishlist.toggleProduct(TISSUE);
     http.expectNone(MANAGE_URL);
     // The heart stays empty until the API succeeded.
     expect(wishlist.has(TISSUE)).toBe(false);
-    add.flush(managed(18, 28, 'ADD'));
+    add.flush(managed(18, null, 'ADD'));
 
     expect(wishlist.has(TISSUE)).toBe(true);
+    // None of its variants is saved.
+    expect(wishlist.has(TISSUE, '28')).toBe(false);
     expect(wishlist.isPending('18')).toBe(false);
     expect(toast.current()).toEqual({ type: 'success', message: 'tissuee was added to your wishlist.' });
   });
 
+  // CHANGED: the saved main product (PRODUCT_VARIANT_ID null) is removed with null.
   it('removes with ACTION "REMOVE" when the filled heart is tapped', () => {
-    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28 })]);
+    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null })]);
 
     const remove = tap(TISSUE);
-    expect(remove.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28, ACTION: 'REMOVE' });
-    remove.flush(managed(18, 28, 'REMOVE'));
+    expect(remove.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+    remove.flush(managed(18, null, 'REMOVE'));
 
     expect(wishlist.has(TISSUE)).toBe(false);
     expect(toast.current()).toEqual({ type: 'success', message: 'tissuee was removed from your wishlist.' });
@@ -185,42 +197,54 @@ describe('WishlistService', () => {
     expect(wishlist.has(TISSUE, '29')).toBe(true);
     expect(wishlist.has(TISSUE, '28')).toBe(true);
 
-    // Removing 29 leaves 28 saved.
+    // Removing 29 leaves 28 saved (and the main product, never saved, stays unsaved).
     tap(TISSUE, '29').flush(managed(18, 29, 'REMOVE'));
     expect(wishlist.has(TISSUE, '29')).toBe(false);
-    expect(wishlist.has(TISSUE)).toBe(true);
+    expect(wishlist.has(TISSUE, '28')).toBe(true);
+    expect(wishlist.has(TISSUE)).toBe(false);
   });
 
-  it('sends the VARIANT_ID of the product\'s own products/get row when it has no VARIANTS list', () => {
+  // CHANGED: it sent the VARIANT_ID of the product's own row.
+  it('sends PRODUCT_VARIANT_ID null for a card whatever variant fields its product has', () => {
     syncWishlist([]);
     const mouse: Product = { ...TISSUE, id: '5', name: 'Wireless Mouse', variantOptions: undefined, variantId: 16 };
-
-    const add = tap(mouse);
-    expect(add.request.body).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: 16, ACTION: 'ADD' });
-    add.flush(managed(5, 16, 'ADD'));
-    expect(wishlist.has(mouse)).toBe(true);
-  });
-
-  it('says why a product without any variant cannot be saved, without a request', () => {
-    syncWishlist([]);
     const plain: Product = { ...TISSUE, id: '7', name: 'Plain Mug', variantOptions: [], variantId: undefined };
 
-    wishlist.toggleProduct(plain);
+    const addMouse = tap(mouse);
+    expect(addMouse.request.body).toEqual({ PRODUCT_ID: 5, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+    addMouse.flush(managed(5, null, 'ADD'));
+    expect(wishlist.has(mouse)).toBe(true);
+    expect(wishlist.has(mouse, 16)).toBe(false);
+
+    // A product without any variant is saved too (it said "Variant details are missing").
+    const addMug = tap(plain);
+    expect(addMug.request.body).toEqual({ PRODUCT_ID: 7, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+    addMug.flush(managed(7, null, 'ADD'));
+    expect(wishlist.has(plain)).toBe(true);
+  });
+
+  // CHANGED (new)
+  it('says why an invalid variant ID cannot be saved, without a request', () => {
+    syncWishlist([]);
+
+    wishlist.toggleProduct(TISSUE, 'abc');
     http.expectNone(MANAGE_URL);
     expect(toast.current()).toEqual({
-      type: 'error', message: 'Plain Mug cannot be saved to your wishlist right now. Variant details are missing.',
+      type: 'error', message: 'tissuee cannot be saved to your wishlist right now. Variant details are missing.',
     });
   });
 
-  it('fills, and removes, a saved variant of a product card that names no variant of its own', () => {
+  // CHANGED: a card's heart no longer stands for a saved variant (it filled for, and removed, variant 40).
+  it('keeps the main product apart from its saved variants: a card\'s heart neither fills for nor removes one', () => {
     syncWishlist([wishlistRow({ PRODUCT_ID: 7, PRODUCT_VARIANT_ID: 40 })]);
     const plain: Product = { ...TISSUE, id: '7', name: 'Plain Mug', variantOptions: [], variantId: undefined };
 
-    expect(wishlist.has(plain)).toBe(true);
-    const remove = tap(plain);
-    expect(remove.request.body).toEqual({ PRODUCT_ID: 7, PRODUCT_VARIANT_ID: 40, ACTION: 'REMOVE' });
-    remove.flush(managed(7, 40, 'REMOVE'));
     expect(wishlist.has(plain)).toBe(false);
+    const add = tap(plain);
+    expect(add.request.body).toEqual({ PRODUCT_ID: 7, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+    add.flush(managed(7, null, 'ADD'));
+    expect(wishlist.has(plain)).toBe(true);
+    expect(wishlist.has(plain, 40)).toBe(true);
   });
 
   it('keeps the heart as it was and shows the API error when the request fails', () => {
@@ -236,7 +260,8 @@ describe('WishlistService', () => {
     expect(wishlist.has(TISSUE)).toBe(false);
     expect(toast.current()).toEqual({ type: 'error', message: 'PRODUCT VARIANT NOT FOUND' });
 
-    // A success for another product or variant does not fill this heart.
+    // A success for another product or variant does not fill this heart: here the API reports variant 29 saved for
+    // the main product (null sent).
     tap(TISSUE).flush(managed(18, 29, 'ADD'));
     expect(wishlist.has(TISSUE)).toBe(false);
     expect(toast.current()).toEqual({ type: 'error', message: 'The wishlist API returned a different product.' });
@@ -269,7 +294,7 @@ describe('WishlistService', () => {
   });
 
   it('never shows another customer\'s saved items', () => {
-    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28 })]);
+    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null })]);
     expect(wishlist.has(TISSUE)).toBe(true);
 
     TestBed.inject(AuthService).setSession(
@@ -329,20 +354,65 @@ describe('WishlistService', () => {
       expect(pages.map((page) => page.items)).toEqual([[], []]);
     });
 
-    it('uses MATCHED_VARIANT_ID when PRODUCT_VARIANT_ID is empty', () => {
+    // CHANGED: MATCHED_VARIANT_ID no longer stands in for an empty PRODUCT_VARIANT_ID: that is the main product.
+    // CHANGED: so are 0, "0" and "null" (a row of a product without variants broke the whole page).
+    it('maps a PRODUCT_VARIANT_ID that names no variant as the main product, even when MATCHED_VARIANT_ID names one', () => {
       let page: WishlistPage | undefined;
       wishlist.loadPage(10, 0).subscribe((result) => (page = result));
-      http.expectOne('/api/wishlist/get?LIMIT=10&OFFSET=0').flush(
-        wishlistResponse([wishlistRow({ PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 33 })]),
-      );
-      expect(page?.items[0].variantId).toBe(33);
+      http.expectOne('/api/wishlist/get?LIMIT=10&OFFSET=0').flush(wishlistResponse([
+        wishlistRow({ PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 33 }),
+        wishlistRow({ WISHLIST_ID: 4, PRODUCT_ID: 20, PRODUCT_VARIANT_ID: '', MATCHED_VARIANT_ID: null }),
+        wishlistRow({ WISHLIST_ID: 5, PRODUCT_ID: 21, PRODUCT_VARIANT_ID: 0, MATCHED_VARIANT_ID: null }),
+        wishlistRow({ WISHLIST_ID: 6, PRODUCT_ID: 22, PRODUCT_VARIANT_ID: '0', MATCHED_VARIANT_ID: null }),
+        wishlistRow({ WISHLIST_ID: 7, PRODUCT_ID: 23, PRODUCT_VARIANT_ID: 'null', MATCHED_VARIANT_ID: 'null' }),
+      ]));
+
+      expect(page?.items.map((item) => [item.productId, item.variantId])).toEqual([
+        [19, null], [20, null], [21, null], [22, null], [23, null],
+      ]);
+      // The card names no variant: the row's own product, image and prices.
+      expect(page?.items[0].product.variantId).toBeUndefined();
+      expect(page?.items[0].product).toMatchObject({ id: '19', price: 3000, originalPrice: 4000 });
+      expect(wishlist.has({ id: '19' })).toBe(true);
+      expect(wishlist.has({ id: '19' }, 33)).toBe(false);
+      expect(['20', '21', '22', '23'].every((id) => wishlist.has({ id }))).toBe(true);
     });
 
-    it('rejects rows for another customer, rows without a product or variant ID, and a failed response', () => {
+    // CHANGED (new)
+    it('uses MATCHED_VARIANT_ID only when the row has no PRODUCT_VARIANT_ID field', () => {
+      const withMatch = wishlistRow({ MATCHED_VARIANT_ID: 33 });
+      const withoutMatch = wishlistRow({ PRODUCT_ID: 20, MATCHED_VARIANT_ID: null });
+      delete withMatch['PRODUCT_VARIANT_ID'];
+      delete withoutMatch['PRODUCT_VARIANT_ID'];
+      let page: WishlistPage | undefined;
+      wishlist.loadPage(10, 0).subscribe((result) => (page = result));
+      http.expectOne('/api/wishlist/get?LIMIT=10&OFFSET=0').flush(wishlistResponse([withMatch, withoutMatch]));
+
+      expect(page?.items.map((item) => item.variantId)).toEqual([33, null]);
+    });
+
+    // CHANGED (new)
+    it('shows an item the API lists twice once, keeping the page\'s paging', () => {
+      let page: WishlistPage | undefined;
+      wishlist.loadPage(3, 0).subscribe((result) => (page = result));
+      http.expectOne('/api/wishlist/get?LIMIT=3&OFFSET=0').flush(wishlistResponse([
+        wishlistRow({ PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 31 }),
+        wishlistRow({ PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: 32 }),
+        wishlistRow({ PRODUCT_VARIANT_ID: 31 }),
+      ]));
+
+      expect(page?.items.map((item) => item.variantId)).toEqual([null, 31]);
+      // A full page (3 rows for LIMIT 3): there may be more.
+      expect(page?.hasNext).toBe(true);
+    });
+
+    // CHANGED: only the product ID makes a row invalid (any variant value is shown, as the main product when it names
+    // no variant).
+    it('rejects rows for another customer, rows without a valid product ID, and a failed response', () => {
       const errors: unknown[] = [];
       for (const data of [
         [wishlistRow({ CUSTOMER_ID: 3 })],
-        [wishlistRow({ PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: null })],
+        [wishlistRow({ PRODUCT_ID: null, PRODUCT_VARIANT_ID: null })],
         [wishlistRow({ PRODUCT_NAME: '' })],
       ]) {
         wishlist.loadPage(10, 0).subscribe({ error: (caught: unknown) => errors.push(caught) });
@@ -353,7 +423,7 @@ describe('WishlistService', () => {
 
       expect(errors).toEqual([
         new Error('The wishlist API returned an item for a different customer.'),
-        new Error('The wishlist API returned an item without a valid product or variant ID.'),
+        new Error('The wishlist API returned an item without a valid product ID.'),
         new Error('The wishlist API returned an item without a product name or price.'),
         new Error('Token expired'),
       ]);
@@ -386,6 +456,26 @@ describe('WishlistService', () => {
       expect(remove.request.body).toEqual({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: 31, ACTION: 'REMOVE' });
       remove.flush(managed(19, 31, 'REMOVE'));
       expect(wishlist.has({ id: '19' }, 31)).toBe(false);
+    });
+
+    // CHANGED (new)
+    it('sends PRODUCT_VARIANT_ID null for the main product, as an item apart from its variants', () => {
+      wishlist.manage(19, 31, 'ADD').subscribe();
+      http.expectOne(MANAGE_URL).flush(managed(19, 31, 'ADD'));
+
+      wishlist.manage(19, null, 'ADD').subscribe();
+      const add = http.expectOne(MANAGE_URL);
+      expect(add.request.body).toEqual({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+      add.flush(managed(19, null, 'ADD'));
+      expect(wishlist.has({ id: '19' })).toBe(true);
+
+      wishlist.manage(19, null, 'REMOVE').subscribe();
+      const remove = http.expectOne(MANAGE_URL);
+      expect(remove.request.body).toEqual({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+      remove.flush(managed(19, null, 'REMOVE'));
+      expect(wishlist.has({ id: '19' })).toBe(false);
+      // Variant 31 is still saved.
+      expect(wishlist.has({ id: '19' }, 31)).toBe(true);
     });
 
     it('rejects invalid IDs without a request', () => {

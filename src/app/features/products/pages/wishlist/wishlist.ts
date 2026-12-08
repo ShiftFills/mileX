@@ -34,6 +34,7 @@ import {
   variantHasSize,
   variantImageSource,
   variantOptionsLabel,
+  variantText,
 } from '../../components/product-variant-selector/product-variant-selector';
 import { WishlistService } from '../../services/wishlist.service';
 
@@ -50,7 +51,10 @@ type SavedAction = 'move' | 'remove';
 /** One wishlist/get item (identified by PRODUCT_ID and PRODUCT_VARIANT_ID) and the product card shown for it. */
 // CHANGED: a wishlist/get item (it was a move_to_cart/get row, identified by its CART_ID).
 interface SavedItem {
-  /** `PRODUCT_ID:PRODUCT_VARIANT_ID`: several variants of one product can be saved, each its own card. */
+  /**
+   * `PRODUCT_ID:PRODUCT_VARIANT_ID` (`PRODUCT_ID:` for the main product): several variants of one product, and the
+   * main product itself, can be saved, each its own card.
+   */
   key: string;
   item: WishlistItem;
   product: Product;
@@ -82,47 +86,61 @@ function cartSize(variant: ProductVariant | null): number | null | undefined {
   return variantHasSize(variant) ? undefined : null;
 }
 
-/** The card shown with the variant's own image, when the variant has one. */
-function withVariantImage(card: Product, variant: ProductVariant | null): Product {
-  const image = variant ? variantImageSource(variant) : {};
-  if (!image.imageKey && !image.imageUrl) return card;
-  const withImage: Product = { ...card, imageUrl: image.imageUrl ?? PRODUCT_FALLBACK_IMAGE };
-  delete withImage.imageKey;
-  delete withImage.imagePath;
-  if (image.imageKey) withImage.imageKey = image.imageKey;
-  return withImage;
+/**
+ * The card of a saved variant, as the Product View shows that variant when it is selected: its own image (when it has
+ * one), its own PRICE with no struck MRP or "% OFF" (the variant API has no MRP), and its own SKU (else the product's).
+ */
+// CHANGED: also the variant's price and SKU (it was only its image, so the card showed the product's prices).
+function withVariant(card: Product, variant: ProductVariant): Product {
+  const image = variantImageSource(variant);
+  const withDetails: Product = { ...card, price: variant.price };
+  delete withDetails.originalPrice;
+  delete withDetails.discountLabel;
+  const sku = variantText(variant.sku);
+  if (sku) withDetails.sku = sku;
+  if (!image.imageKey && !image.imageUrl) return withDetails;
+  withDetails.imageUrl = image.imageUrl ?? PRODUCT_FALLBACK_IMAGE;
+  delete withDetails.imageKey;
+  delete withDetails.imagePath;
+  if (image.imageKey) withDetails.imageKey = image.imageKey;
+  return withDetails;
 }
 
 /**
  * The card of one wishlist item, from the wishlist/get row itself:
- * - Name, SKU, image, and prices priced like the product listing: SELLING_PRICE, then PRICE (MRP) struck through with
- *   its "% OFF" only when it is higher.
- * - Brand (from BRAND_ID) and the saved variant's name and options, image and stock from product_variant/get, when
- *   they could be loaded (without them, the card is shown from the row alone).
+ * - The main product (saved without a variant, PRODUCT_VARIANT_ID null): the row's name, SKU, PRODUCT_IMAGE, stock,
+ *   and prices priced like the product listing (SELLING_PRICE, then PRICE (MRP) struck through with its "% OFF" only
+ *   when it is higher). No variant details.
+ * - A saved variant: its name and options, image, price, SKU and stock from product_variant/get, when they could be
+ *   loaded (without them, the card is shown from the row alone).
+ * - Brand from BRAND_ID.
  * - Delisted (IS_ACTIVE "INACTIVE", or a variant whose STATUS is not ACTIVE): its prices greyed out, "no longer
  *   available", no link to its page, and no Move to Cart. Otherwise stock decides: zero stock is "Out of stock".
  */
 // CHANGED: from the wishlist/get row (it combined a move_to_cart/get row with products/get and product_variant/get).
+// CHANGED: the main product has no variant; a variant's card shows its own price and SKU too.
 function savedItem(
   item: WishlistItem,
   variants: readonly ProductVariant[] | undefined,
   brands: ReadonlyMap<string, string>,
 ): SavedItem {
   const { product } = item;
-  const variant =
-    variants?.find((option) => option.id === String(item.variantId) && option.productId === item.productId) ?? null;
+  const variant = item.variantId === null
+    ? null
+    : (variants?.find((option) => option.id === String(item.variantId) && option.productId === item.productId) ?? null);
+  const card = variant ? withVariant(product, variant) : product;
   const brand = product.brandName ?? (product.brand ? brands.get(product.brand) : undefined);
   const details = [
     ...(brand ? [`Brand: ${brand}`] : []),
     ...(variant ? [[variant.name, variantOptionsLabel(variant)].filter(Boolean).join(' · ')] : []),
-    ...(product.sku ? [`SKU: ${product.sku}`] : []),
+    ...(card.sku ? [`SKU: ${card.sku}`] : []),
   ];
-  const card = withVariantImage(product, variant);
   const sellerId = variant?.sellerId ?? product.sellerId;
   // CHANGED (new): the saved variant's size ID for Move to Cart.
-  const size = cartSize(variant);
+  // CHANGED: none for the main product (clothing then has its size chosen on its page).
+  const size = item.variantId === null ? null : cartSize(variant);
   const entry = {
-    key: `${item.productId}:${item.variantId}`,
+    key: `${item.productId}:${item.variantId ?? ''}`,
     item,
     ...(sellerId !== undefined && sellerId !== null ? { sellerId } : {}),
     ...(size !== undefined ? { size } : {}),
@@ -308,7 +326,10 @@ export class Wishlist {
     return pending.action === 'move' ? 'add' : 'wishlist';
   }
 
-  /** Remove (the filled heart): POST wishlist/manage with the item's PRODUCT_ID, PRODUCT_VARIANT_ID and "REMOVE". */
+  /**
+   * Remove (the filled heart): POST wishlist/manage with the item's PRODUCT_ID, PRODUCT_VARIANT_ID (null for the main
+   * product) and "REMOVE".
+   */
   // CHANGED: wishlist/manage (it was DELETE shopping_cart/delete with the saved row's IDs).
   protected removeSaved(entry: SavedItem): void {
     const { productId, variantId } = entry.item;
@@ -316,9 +337,10 @@ export class Wishlist {
   }
 
   /**
-   * Move to Cart: POST shopping_cart/insert with the item's PRODUCT_ID, PRODUCT_VARIANT_ID, its SIZE, its seller and
-   * the selling price shown on the card (one unit, with the Product View's placeholder amounts: no discount or tax),
-   * then POST wishlist/manage "REMOVE", so the item leaves the wishlist only once it is in the cart.
+   * Move to Cart: POST shopping_cart/insert with the item's PRODUCT_ID, PRODUCT_VARIANT_ID (null for the main
+   * product), its SIZE, its seller and the selling price shown on the card (one unit, with the Product View's
+   * placeholder amounts: no discount or tax), then POST wishlist/manage "REMOVE", so the item leaves the wishlist only
+   * once it is in the cart.
    */
   // CHANGED: shopping_cart/insert + wishlist/manage (move_to_cart/update needed a saved cart row's CART_ID, which a
   // wishlist item does not have).
@@ -506,18 +528,21 @@ export class Wishlist {
   }
 
   /**
-   * The details a wishlist/get row does not carry: the brand names (cached app-wide) and, for each PRODUCT_ID not seen
-   * yet, product_variant/get?PRODUCT_ID=<id>&VARIANT_ID=-1 (the saved variant's name, options, image, seller and
-   * stock). A product whose variants fail is shown from its row and requested again next time.
+   * The details a wishlist/get row does not carry: the brand names (cached app-wide) and, for each PRODUCT_ID with a
+   * saved variant not seen yet, product_variant/get?PRODUCT_ID=<id>&VARIANT_ID=-1 (the saved variant's name, options,
+   * image, price, seller and stock). The main product needs none. A product whose variants fail is shown from its row
+   * and requested again next time.
    */
   // CHANGED: no products/get per product any more (the wishlist/get row has the product's name, image and prices).
+  // CHANGED: no product_variant/get for a product saved only as the main product.
   private loadVariantDetails(items: readonly WishlistItem[]): Observable<ReadonlyMap<string, string>> {
     if (!items.length) return of(new Map<string, string>());
     const brands$ = this.catalog.loadAllBrands().pipe(
       map((brands) => new Map(brands.map((brand) => [`brand-${brand.id}`, brand.label] as const))),
       catchError(() => of(new Map<string, string>())),
     );
-    const missing = [...new Set(items.map((item) => item.productId))].filter((id) => !this.productVariants.has(id));
+    const withVariants = items.filter((item) => item.variantId !== null).map((item) => item.productId);
+    const missing = [...new Set(withVariants)].filter((id) => !this.productVariants.has(id));
     if (!missing.length) return brands$;
 
     return forkJoin({

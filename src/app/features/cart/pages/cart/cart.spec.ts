@@ -558,15 +558,22 @@ describe('Cart', () => {
       customerFixture.destroy();
     });
 
-    it('says why a row without a variant cannot be saved, without a request', async () => {
+    // CHANGED: a main-product row is saved as the main product (it said "Variant details are missing").
+    it('saves a row without a variant as the main product (PRODUCT_VARIANT_ID null), then deletes the cart row', async () => {
       const { customerFixture, customerRoot } = await openCustomerCart([cartRow()]);
 
       saveButtonOf(customerRoot).click();
-      http.expectNone(MANAGE_URL);
-      http.expectNone(DELETE_URL);
-      expect(TestBed.inject(ToastService).current()).toEqual({
-        type: 'error', message: 'Head Set cannot be saved to your wishlist right now. Variant details are missing.',
-      });
+      const add = http.expectOne(MANAGE_URL);
+      expect(add.request.body).toEqual({ PRODUCT_ID: 12, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+      add.flush({ status: true, message: 'ADDED TO WISHLIST', data: { CUSTOMER_ID, PRODUCT_ID: 12, PRODUCT_VARIANT_ID: null } });
+      const remove = http.expectOne(DELETE_URL);
+      expect(remove.request.body).toEqual({ CART_ID: 70, PRODUCT_ID: 12, SELLER_ID: 8, CUSTOMER_ID });
+      remove.flush('SUCCESS');
+      await customerFixture.whenStable();
+
+      expect(TestBed.inject(ToastService).current()).toEqual({ type: 'success', message: 'Head Set was moved to your wishlist.' });
+      expect(TestBed.inject(WishlistService).has({ id: '12' })).toBe(true);
+      expect(TestBed.inject(WishlistService).has({ id: '12' }, 21)).toBe(false);
       customerFixture.destroy();
     });
 

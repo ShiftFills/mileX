@@ -244,8 +244,9 @@ export class Cart {
 
   /**
    * Save for later moves an API row to the wishlist: POST wishlist/manage `{ PRODUCT_ID, PRODUCT_VARIANT_ID,
-   * ACTION: "ADD" }` with the row's product and variant (skipped when that variant is already in the wishlist), then
-   * DELETE shopping_cart/delete for the row. The row leaves the cart only after both succeeded.
+   * ACTION: "ADD" }` with the row's product and variant, or PRODUCT_VARIANT_ID null for a main-product row (skipped
+   * when that item is already in the wishlist), then DELETE shopping_cart/delete for the row. The row leaves the cart
+   * only after both succeeded.
    */
   // CHANGED: the wishlist API (wishlist/manage) replaces PUT wishlist/save_for_later, which marked the cart row as
   // saved for later; the row is then deleted from the cart, as Save for later used to take it out of the cart.
@@ -260,11 +261,9 @@ export class Cart {
       return;
     }
     if (this.pendingCartActions().has(cartId)) return;
-    const variantId = item.apiDetails?.variant?.id;
-    if (!variantId) {
-      this.toast.showError(`${item.product.name} cannot be saved to your wishlist right now. Variant details are missing.`);
-      return;
-    }
+    // CHANGED: a main-product row (no variant) is saved as the main product, PRODUCT_VARIANT_ID null. It said "Variant
+    // details are missing", because the wishlist took a variant only.
+    const variantId = item.apiDetails?.variant?.id ?? null;
 
     this.setPending(cartId, 'save');
     let saved = false;

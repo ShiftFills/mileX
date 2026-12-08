@@ -21,8 +21,9 @@ const SYNC_PAGE_SIZE = 100;
 const MAX_SYNC_PAGES = 20;
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-/** The products a heart can be for: the product card's fields that name its default variant. */
-type HeartProduct = Pick<Product, 'id' | 'variantId' | 'variantOptions'>;
+/** The products a heart can be for. */
+// CHANGED: only the ID (the product's variant fields no longer pick a default variant).
+type HeartProduct = Pick<Product, 'id'>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -46,23 +47,24 @@ function optionalNumber(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-/** The key of one wishlist item: its PRODUCT_ID and PRODUCT_VARIANT_ID (a product alone is not an item). */
-function itemKey(productId: string | number, variantId: string | number): string {
-  return `${Number(productId)}:${Number(variantId)}`;
+/**
+ * The key of one wishlist item: its PRODUCT_ID and PRODUCT_VARIANT_ID. The main product saved without a variant
+ * (PRODUCT_VARIANT_ID null) is an item of its own, apart from each of its variants.
+ */
+// CHANGED: a null variant (the main product).
+function itemKey(productId: string | number, variantId: number | null): string {
+  return `${Number(productId)}:${variantId ?? ''}`;
 }
 
 /**
- * The VARIANT_ID a heart sends for a product card when no variant was chosen (Products listing, search, related
- * products, an offer's products; Product View before its variants load): the Product View's default, i.e. the first of
- * its VARIANTS in stock, else the first one; else the VARIANT_ID of the product's own products/get row (the variant
- * Add to Cart sends); null for a product without one.
+ * The PRODUCT_VARIANT_ID for a heart: the variant the customer selected, or null for the main product when none is
+ * (a product card, or the Product View before a variant is picked). Never a default or first variant. Undefined for
+ * an ID that is not a positive whole number.
  */
-function defaultVariantId(product: HeartProduct): string | null {
-  const options = product.variantOptions ?? [];
-  const option = options.find((candidate) => candidate.inStock) ?? options[0];
-  if (option) return option.id;
-  const rowVariant = product.variantId;
-  return rowVariant !== undefined && Number.isSafeInteger(rowVariant) && rowVariant > 0 ? String(rowVariant) : null;
+// CHANGED (new): replaces defaultVariantId, which picked the first variant in stock (else the first, else the
+// products/get row's VARIANT_ID) when no variant was selected.
+function heartVariant(variantId: string | number | null | undefined): number | null | undefined {
+  return variantId === null || variantId === undefined ? null : positiveId(variantId);
 }
 
 /** True for a `status` / `success` value that reports success (true, 1, 200, "SUCCESS", …). */
@@ -84,17 +86,30 @@ function assertSuccessfulEnvelope(response: unknown, fallback: string): Record<s
 }
 
 /**
- * One wishlist/get row. PRODUCT_ID and PRODUCT_VARIANT_ID (else MATCHED_VARIANT_ID) must be positive whole numbers:
- * they identify the item, and Remove sends them back. The product is mapped from the row's own fields, like a
- * products/get record. A row of another customer is rejected.
+ * The variant a wishlist/get row was saved with: its PRODUCT_VARIANT_ID when that is a positive whole number, else null
+ * for the main product, saved without a variant. Null, a missing or empty value, 0 and text such as "null" all mean no
+ * variant, so such a row is always shown, never rejected. MATCHED_VARIANT_ID is read only when the row has no
+ * PRODUCT_VARIANT_ID field at all: for a main product it may name a variant the customer never chose.
  */
+// CHANGED (new): a null PRODUCT_VARIANT_ID is the main product (MATCHED_VARIANT_ID used to stand in for it).
+// CHANGED: any value that is not a variant ID is the main product; it rejected the whole page for 0 or "null".
+function savedVariantId(row: Record<string, unknown>): number | null {
+  const value = 'PRODUCT_VARIANT_ID' in row ? row['PRODUCT_VARIANT_ID'] : row['MATCHED_VARIANT_ID'];
+  return positiveId(value) ?? null;
+}
+
+/**
+ * One wishlist/get row. PRODUCT_ID must be a positive whole number, and PRODUCT_VARIANT_ID names the saved variant, or
+ * none (the main product): they identify the item, and Remove sends them back. The product is mapped from the row's
+ * own fields, like a products/get record. A row of another customer is rejected.
+ */
+// CHANGED: an item may be the main product (variantId null).
+// CHANGED: only the product ID can make a row invalid now, and the message says so.
 function mapWishlistItem(value: unknown, customerId: number): WishlistItem {
   if (!isRecord(value)) throw new Error('The wishlist API returned an invalid item.');
   const productId = positiveId(value['PRODUCT_ID']);
-  const variantId = positiveId(value['PRODUCT_VARIANT_ID']) ?? positiveId(value['MATCHED_VARIANT_ID']);
-  if (productId === undefined || variantId === undefined) {
-    throw new Error('The wishlist API returned an item without a valid product or variant ID.');
-  }
+  const variantId = savedVariantId(value);
+  if (productId === undefined) throw new Error('The wishlist API returned an item without a valid product ID.');
   const rowCustomerId = positiveId(value['CUSTOMER_ID']);
   if (rowCustomerId !== undefined && rowCustomerId !== customerId) {
     throw new Error('The wishlist API returned an item for a different customer.');
@@ -102,18 +117,24 @@ function mapWishlistItem(value: unknown, customerId: number): WishlistItem {
   const product = mapProduct(value);
   if (!product) throw new Error('The wishlist API returned an item without a product name or price.');
   const wishlistId = text(value['WISHLIST_ID']);
+  // The main product's card names no variant.
+  const card: Product = { ...product };
+  delete card.variantId;
+  if (variantId !== null) card.variantId = variantId;
   return {
     ...(wishlistId ? { wishlistId } : {}),
     productId,
     variantId,
-    product: { ...product, variantId },
+    product: card,
   };
 }
 
 /**
  * One wishlist/get page (`data: null` is an empty one). Without a reported total_records, the page is the last one
- * when it has fewer rows than LIMIT, which also gives the total.
+ * when it has fewer rows than LIMIT, which also gives the total. An item the API lists twice (the same product and
+ * variant, or the same main product) is shown once.
  */
+// CHANGED: one card per item (a main product joined to each of its variants can come back once per variant).
 function mapWishlistPage(response: unknown, customerId: number, limit: number, offset: number): WishlistPage {
   const envelope = assertSuccessfulEnvelope(response, 'The wishlist could not be loaded.');
   const data = envelope['data'] ?? envelope['DATA'];
@@ -121,7 +142,15 @@ function mapWishlistPage(response: unknown, customerId: number, limit: number, o
     throw new Error('The wishlist API returned an invalid item list.');
   }
   const rows: unknown[] = Array.isArray(data) ? data : [];
-  const items = rows.map((row) => mapWishlistItem(row, customerId));
+  const seen = new Set<string>();
+  const items = rows
+    .map((row) => mapWishlistItem(row, customerId))
+    .filter((item) => {
+      const key = itemKey(item.productId, item.variantId);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   const reported = optionalNumber(envelope['total_records'] ?? envelope['TOTAL_RECORDS']);
   const total = reported !== undefined && Number.isSafeInteger(reported) && reported >= 0
     ? reported
@@ -137,9 +166,11 @@ function mapWishlistPage(response: unknown, customerId: number, limit: number, o
 
 /**
  * Checks a POST wishlist/manage response (`{ status: true, message, data: { CUSTOMER_ID, PRODUCT_ID,
- * PRODUCT_VARIANT_ID } }`): it must report success, for the product and variant that were sent.
+ * PRODUCT_VARIANT_ID } }`): it must report success, for the product and variant that were sent. For the main product
+ * (null sent), a returned variant ID means the API saved a variant instead, which is an error.
  */
-function assertManaged(response: unknown, productId: number, variantId: number, action: WishlistAction): void {
+// CHANGED: variantId null (the main product).
+function assertManaged(response: unknown, productId: number, variantId: number | null, action: WishlistAction): void {
   const envelope = assertSuccessfulEnvelope(
     response,
     action === 'ADD' ? 'The item could not be added to your wishlist.' : 'The item could not be removed from your wishlist.',
@@ -159,7 +190,8 @@ function assertManaged(response: unknown, productId: number, variantId: number, 
 /**
  * The wishlist, shared by every screen with a heart (Products listing and search, Product View, related products,
  * an offer's products, the Wishlist screen and the cart's Save for later):
- * - Signed-in customers: the server wishlist. An item is a PRODUCT_ID with its PRODUCT_VARIANT_ID. POST
+ * - Signed-in customers: the server wishlist. An item is a PRODUCT_ID with its PRODUCT_VARIANT_ID: the variant the
+ *   customer selected, or null for the main product when none was selected (never a default or first variant). POST
  *   wishlist/manage adds or removes one (ACTION "ADD" / "REMOVE"); GET wishlist/get lists them a page at a time.
  *   Which items are saved is kept here (`has`), from wishlist/get and from every successful add or remove, so all
  *   hearts stay in step without asking the API again.
@@ -200,14 +232,15 @@ export class WishlistService {
   });
 
   /**
-   * A filled heart. Customers: the product's variant the heart is for (`variantId`, else the product's default
-   * variant) is in their wishlist; another saved variant of the product does not fill it. Guests: the product is
-   * saved on this device.
+   * A filled heart. Customers: what the heart is for is in their wishlist: the variant `variantId`, or the main
+   * product without one (a product card's heart). Another saved variant of the product, or the main product for a
+   * variant, does not fill it. Guests: the product is saved on this device.
    */
+  // CHANGED: without `variantId`, the main product (it was the product's default variant).
   has(product: HeartProduct, variantId?: string | number | null): boolean {
     if (!this.isCustomer()) return this.productIds().includes(product.id);
-    const variant = this.heartVariant(product, variantId);
-    return variant !== null && this.savedKeys().has(itemKey(product.id, variant));
+    const variant = heartVariant(variantId);
+    return variant !== undefined && this.savedKeys().has(itemKey(product.id, variant));
   }
 
   /** True when this product ID is saved on this device (the device wishlist). */
@@ -273,13 +306,15 @@ export class WishlistService {
   }
 
   /**
-   * Adds or removes one product variant: POST wishlist/manage `{ PRODUCT_ID, PRODUCT_VARIANT_ID, ACTION }`. Only a
-   * response that reports success (for that product and variant) changes the saved state, and with it every heart
-   * for that variant. Used by the hearts, the Wishlist screen and the cart's Save for later.
+   * Adds or removes one item: POST wishlist/manage `{ PRODUCT_ID, PRODUCT_VARIANT_ID, ACTION }`, with
+   * PRODUCT_VARIANT_ID null for the main product. Only a response that reports success (for that product and
+   * variant) changes the saved state, and with it every heart for that item. Used by the hearts, the Wishlist screen
+   * and the cart's Save for later.
    */
-  manage(productId: string | number, variantId: string | number, action: WishlistAction): Observable<void> {
+  // CHANGED: variantId null sends PRODUCT_VARIANT_ID null (the main product).
+  manage(productId: string | number, variantId: string | number | null, action: WishlistAction): Observable<void> {
     const product = positiveId(productId);
-    const variant = positiveId(variantId);
+    const variant = heartVariant(variantId);
     if (product === undefined || variant === undefined) {
       return throwError(() => new RangeError('Product and variant IDs must be positive whole numbers.'));
     }
@@ -300,12 +335,12 @@ export class WishlistService {
 
   /**
    * A heart was tapped. Signed out: Login, then back to this page. Signed in but not as a customer: an error.
-   * Customers: POST wishlist/manage for the product's variant the heart is for (`variantId`, the screen's selected
-   * variant, else the product's default; without either, the product's saved variant): ACTION "REMOVE" for a filled
-   * heart, "ADD" for an empty one. One request at a time per product; the heart changes only after the API succeeded,
-   * and a toast reports the result.
+   * Customers: POST wishlist/manage for what the heart is for (`variantId`, the screen's selected variant; without
+   * one, the main product with PRODUCT_VARIANT_ID null): ACTION "REMOVE" for a filled heart, "ADD" for an empty one.
+   * One request at a time per product; the heart changes only after the API succeeded, and a toast reports the result.
    */
-  toggleProduct(product: Product, variantId?: string | null): void {
+  // CHANGED: without `variantId`, the main product (it was the product's default variant, else its saved one).
+  toggleProduct(product: Product, variantId?: string | number | null): void {
     if (!this.auth.isAuthenticated()) {
       this.signInAndReturn();
       return;
@@ -320,8 +355,8 @@ export class WishlistService {
     }
     if (this.isPending(product.id)) return;
 
-    const variant = this.heartVariant(product, variantId);
-    if (variant === null) {
+    const variant = heartVariant(variantId);
+    if (variant === undefined) {
       this.toast.showError(`${product.name} cannot be saved to your wishlist right now. Variant details are missing.`);
       return;
     }
@@ -356,20 +391,6 @@ export class WishlistService {
   // CHANGED (new): shared by the signed-out check and an ended session.
   private signInAndReturn(): void {
     void this.router.navigate([APP_ROUTES.login], { queryParams: { returnUrl: this.router.url } });
-  }
-
-  /**
-   * The variant a heart is for: `variantId`, else the product's default variant; without either, the product's saved
-   * variant (so its filled heart can still remove it); null when there is none.
-   */
-  private heartVariant(product: HeartProduct, variantId: string | number | null | undefined): string | null {
-    const chosen = positiveId(variantId);
-    if (chosen !== undefined) return String(chosen);
-    const fallback = defaultVariantId(product);
-    if (fallback !== null) return fallback;
-    const prefix = `${Number(product.id)}:`;
-    const saved = [...this.savedKeys()].find((key) => key.startsWith(prefix));
-    return saved ? saved.slice(prefix.length) : null;
   }
 
   /** Changes this customer's saved items (another customer's are dropped first). */

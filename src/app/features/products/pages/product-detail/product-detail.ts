@@ -491,10 +491,7 @@ export class ProductDetail {
       this.variantStatus() === 'loading' ||
       (this.variantStatus() === 'success' && (this.categoryPending() || this.sizesPending())),
   );
-  /**
-   * The gallery heart is off while the variants load (no variant is selected yet, so it would save none) and while
-   * its own request runs.
-   */
+  /** The gallery heart is off while the variants load and while its own request runs. */
   // CHANGED (new)
   protected readonly wishlistBlocked = computed(() => {
     const item = this.product();
@@ -1007,7 +1004,10 @@ export class ProductDetail {
     this.productService.load();
   }
 
-  /** The gallery heart: adds (or removes) the viewed product with the variant chosen on this page. */
+  /**
+   * The gallery heart: adds (or removes) the variant selected on this page, else the main product (PRODUCT_VARIANT_ID
+   * null).
+   */
   // CHANGED: POST wishlist/manage with PRODUCT_ID and wishlistVariantId() as PRODUCT_VARIANT_ID.
   protected toggleWishlist(): void {
     const item = this.product();
@@ -1016,20 +1016,15 @@ export class ProductDetail {
 
   /**
    * The PRODUCT_VARIANT_ID of the gallery heart (POST wishlist/manage, and whether the heart is filled): the variant
-   * selected on this page, i.e. the product's only variant, or the one the customer chose when it has several (the
-   * first in stock until they choose). Without any (no ACTIVE variants listed, or they could not be loaded):
-   * undefined, so the wishlist uses the product's own variant from products/get.
+   * the customer selected on this page (its card, a colour / size / material, or its gallery thumbnail), else null:
+   * the main product, which the page shows until a variant is selected.
    */
   // CHANGED: a computed signal (it was a method) so the template's heart follows the selected variant.
-  // CHANGED: for the main product (no variant is selected by default any more), the variant the page used to select
-  // by default (the first in stock, else the first): wishlist/manage needs a PRODUCT_VARIANT_ID, so the heart saves
-  // what it saved before.
-  protected readonly wishlistVariantId = computed(() => {
-    const variants = this.variants();
-    return this.selectedVariantId() ?? (variants.find((variant) => variant.stock > 0) ?? variants[0])?.id;
-  });
+  // CHANGED: null for the main product. It was the first variant in stock (else the first) when none was selected,
+  // so the wishlist showed a variant the customer never chose.
+  protected readonly wishlistVariantId = computed(() => this.selectedVariant()?.id ?? null);
 
-  /** A "You may also like" card's heart: that product with its default variant. */
+  /** A "You may also like" card's heart: that product (the main product: a card selects no variant). */
   // CHANGED (new): split from toggleWishlist, which only handles the viewed product now.
   protected toggleRelatedWishlist(item: Product): void {
     this.wishlist.toggleProduct(item);
