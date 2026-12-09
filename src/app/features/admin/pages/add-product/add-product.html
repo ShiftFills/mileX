@@ -60,6 +60,83 @@
           <div class="col-12 col-lg-6">
             <section appCard class="product-panel media-panel">
               <h2>Media</h2>
+              <!-- CHANGED (new): an Admin adds several images and videos; they are sent as files with the product. -->
+              @if (multipleMedia()) {
+              <div class="row g-2">
+                <div class="col-12 col-sm-6">
+                  <label class="product-label" for="product-images">Product Images <b>*</b></label>
+                  <div class="upload-zone" [class.upload-zone--invalid]="attemptedSave() && !mediaImages().length" [class.upload-zone--preview]="mediaImages().length > 0" [attr.aria-busy]="isSubmitting()">
+                    @if (mediaImages().length) {
+                      <ul class="media-grid" aria-label="Selected product images">
+                        @for (image of mediaImages(); track image.id) {
+                          <li class="media-grid__item" [class.is-uploading]="isSubmitting()" [title]="image.file.name + ' · ' + image.sizeLabel">
+                            <img [src]="image.preview" [alt]="'Preview of ' + image.file.name" (error)="mediaImagePreviewFailed(image.id)" />
+                            <button type="button" class="media-grid__remove" [disabled]="isSubmitting()" [attr.aria-label]="'Remove ' + image.file.name" (click)="removeMediaImage(image.id)">×</button>
+                          </li>
+                        }
+                      </ul>
+                      <small>{{ mediaImages().length }} of {{ maxImages }} images · JPG, PNG or WEBP, max 5 MB each</small>
+                      @if (!isSubmitting() && mediaImages().length < maxImages) {
+                        <app-file-upload inputId="product-images" name="images" [accept]="imageTypes" multiple buttonLabel="Add images" appearance="accent-outline" (fileSelected)="addMediaImage($event)" />
+                      }
+                    } @else {
+                      <span class="upload-zone__icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4.5 18 5-5 3 3 2-2 5 5"/></svg>
+                      </span>
+                      <p>Choose product images</p>
+                      <app-file-upload inputId="product-images" name="images" [accept]="imageTypes" multiple buttonLabel="Browse files" appearance="accent-outline" (fileSelected)="addMediaImage($event)" />
+                      <small>(JPG, PNG or WEBP, max 5 MB each, up to {{ maxImages }})</small>
+                    }
+                  </div>
+                  @if (attemptedSave() && !mediaImages().length && !imageError()) { <span class="product-error">Please upload at least one product image.</span> }
+                  @if (imageError()) { <span class="product-error" role="alert">{{ imageError() }}</span> }
+                </div>
+                <div class="col-12 col-sm-6">
+                  <label class="product-label" for="product-videos">Product Videos <span class="optional-label">(Optional)</span></label>
+                  <div class="upload-zone" [class.upload-zone--preview]="mediaVideos().length > 0" [attr.aria-busy]="isSubmitting()">
+                    @if (mediaVideos().length) {
+                      <ul class="media-list" aria-label="Selected product videos">
+                        @for (video of mediaVideos(); track video.id) {
+                          <li class="media-list__item" [class.is-uploading]="isSubmitting()">
+                            @if (video.previewFailed) {
+                              <span class="media-list__thumb media-list__thumb--icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5 3.5-5 3.5v-7Z"/></svg>
+                              </span>
+                            } @else {
+                              <video class="media-list__thumb" [src]="video.preview" preload="metadata" muted playsinline [attr.aria-label]="'Preview of ' + video.file.name" (error)="mediaVideoPreviewFailed(video.id)"></video>
+                            }
+                            <span class="media-list__name" [title]="video.file.name">{{ video.file.name }}<small>{{ video.sizeLabel }}</small></span>
+                            <button type="button" class="upload-zone__remove" [disabled]="isSubmitting()" [attr.aria-label]="'Remove ' + video.file.name" (click)="removeMediaVideo(video.id)">Remove</button>
+                          </li>
+                        }
+                      </ul>
+                      <small>{{ mediaVideos().length }} of {{ maxVideos }} videos · MP4 or MOV, max 20 MB each</small>
+                      @if (!isSubmitting() && mediaVideos().length < maxVideos) {
+                        <app-file-upload inputId="product-videos" name="videos" [accept]="videoTypes" multiple buttonLabel="Add videos" appearance="accent-outline" (fileSelected)="addMediaVideo($event)" />
+                      }
+                    } @else {
+                      <span class="upload-zone__icon upload-zone__icon--play" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5 3.5-5 3.5v-7Z"/></svg>
+                      </span>
+                      <app-file-upload inputId="product-videos" name="videos" [accept]="videoTypes" multiple buttonLabel="Upload Videos" appearance="accent-outline" (fileSelected)="addMediaVideo($event)" />
+                      <small>(MP4, MOV, Max 20MB each, up to {{ maxVideos }})</small>
+                    }
+                  </div>
+                  @if (videoError()) { <span class="product-error" role="alert">{{ videoError() }}</span> }
+                </div>
+                @if (isSubmitting()) {
+                  <div class="col-12">
+                    <div class="media-upload-status" role="status">
+                      <span>Uploading {{ mediaSummary() }}…</span>
+                      <!-- The share sent is unknown (the app's fetch-based HttpClient reports no upload progress). -->
+                      <span class="media-upload-status__bar" role="progressbar" aria-label="Uploading the product">
+                        <span class="is-indeterminate"></span>
+                      </span>
+                    </div>
+                  </div>
+                }
+              </div>
+              } @else {
               <div class="row g-2">
                 <div class="col-12 col-sm-6">
                   <!-- CHANGED: one product image with a preview; it is uploaded to S3 when the product is saved. -->
@@ -105,6 +182,7 @@
                   @if (videoError()) { <span class="product-error">{{ videoError() }}</span> }
                 </div>
               </div>
+              }
             </section>
           </div>
 
@@ -169,11 +247,27 @@
           </div>
         </section>
 
-        @if (saved()) { <p class="save-message" role="status">Product added successfully.</p> }
+        @if (saved()) {
+          <p class="save-message" role="status">Product added successfully.</p>
+          <!-- CHANGED (new): the Admin's added product: its SKU and the image and video records the API stored (their URLs). -->
+          @if (insertResult(); as result) {
+            @if (result.sku || result.images.length || result.videos.length) {
+              <div class="saved-media" aria-label="Uploaded media">
+                @if (result.sku) { <span class="saved-media__sku">SKU {{ result.sku }}</span> }
+                @for (image of result.images; track $index) {
+                  <a class="saved-media__image" [href]="image.url" target="_blank" rel="noopener"><img [src]="image.url" [alt]="'Uploaded image ' + ($index + 1)" /></a>
+                }
+                @for (video of result.videos; track $index) {
+                  <a class="saved-media__video" [href]="video.url" target="_blank" rel="noopener">Video {{ $index + 1 }}</a>
+                }
+              </div>
+            }
+          }
+        }
         <footer class="product-actions">
           <app-button variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="cancel()">Cancel</app-button>
-          <!-- CHANGED: says when the image is being uploaded. -->
-          <app-button variant="accent" size="small" [loading]="isSubmitting()" [disabled]="isSubmitting()" (clicked)="saveProduct()">{{ isSubmitting() ? (saveStage() === 'uploading' ? 'Uploading image…' : 'Saving…') : 'Save Product' }}</app-button>
+          <!-- CHANGED: says what the save waits for (the image upload, or an Admin's files and product). -->
+          <app-button variant="accent" size="small" [loading]="isSubmitting()" [disabled]="isSubmitting()" (clicked)="saveProduct()">{{ saveLabel() }}</app-button>
         </footer>
       </form>
 </main>

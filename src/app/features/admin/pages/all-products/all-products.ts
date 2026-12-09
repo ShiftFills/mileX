@@ -1,11 +1,13 @@
 import {
-  ChangeDetectionStrategy, Component, DestroyRef, TemplateRef, WritableSignal, computed, inject, linkedSignal, signal,
-  viewChild,
+  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, TemplateRef, WritableSignal, afterNextRender,
+  computed, inject, linkedSignal, signal, viewChild,
 } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import {
-  EMPTY, Observable, Subject, catchError, defer, distinctUntilChanged, map, of, shareReplay, switchMap, tap, throwError,
+  EMPTY, Observable, Subject, catchError, defer, distinctUntilChanged, finalize, fromEvent, map, merge, of, shareReplay,
+  switchMap, tap, throwError,
 } from 'rxjs';
 import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -27,6 +29,7 @@ import {
 } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { SearchService, moduleRecordIds } from '@core/services/search.service';
+import { ToastService } from '@core/services/toast.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { applySearchFromUrl, loadEach, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
@@ -52,6 +55,9 @@ interface ProductEditForm {
 
 const DEFAULT_PAGE_SIZE = 5;
 const PAGE_SIZES = [5, 10, 20] as const;
+/** Room (px) a row menu needs above its ⋮ button; with less it opens below the button. */
+// CHANGED (new)
+const ACTION_MENU_ROOM = 96;
 
 /** A row's image fields as ProductImageDisplayService reads them (`image` is the catalog's imageUrl). */
 // CHANGED (new)
@@ -157,6 +163,10 @@ function mapAdminProduct(product: Product): AdminProductRow {
     image: product.imageUrl,
     ...(product.imageKey ? { imageKey: product.imageKey } : {}),
     ...(product.imagePath ? { imagePath: product.imagePath } : {}),
+    // CHANGED (new): the IDs products/delete identifies the product by.
+    ...(product.categoryId !== undefined ? { categoryId: product.categoryId } : {}),
+    ...(product.subCategoryId !== undefined ? { subCategoryId: product.subCategoryId } : {}),
+    ...(product.brandId !== undefined ? { brandId: product.brandId } : {}),
   };
 }
 
@@ -177,6 +187,9 @@ export class AllProducts {
   private readonly auth = inject(AuthService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
   private readonly variantService = inject(ProductVariantService);
+  // CHANGED (new): the Delete's success and error messages.
+  private readonly toast = inject(ToastService);
+  private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   // CHANGED: the product images (S3 signed URLs, legacy paths, placeholder, expiry and refresh) are handled by
   // ProductImageDisplayService, shared with the Home page.
@@ -185,6 +198,19 @@ export class AllProducts {
   private readonly isSeller = computed(
     () => this.auth.user()?.userType?.trim().toUpperCase() === 'SELLER',
   );
+  // CHANGED (new): Delete is an Admin action; a Seller's listing has no Delete.
+  protected readonly canDeleteProducts = computed(() => !this.isSeller());
+  /** The product whose Delete was clicked (the confirmation popup is open while set). */
+  // CHANGED (new)
+  protected readonly deleteTarget = signal<AdminProductRow | null>(null);
+  /** products/delete is in flight: the popup's Delete shows a spinner and nothing else can be sent or closed. */
+  // CHANGED (new)
+  protected readonly deleting = signal(false);
+  protected readonly deleteError = signal('');
+  private readonly deleteDialog = viewChild<ElementRef<HTMLElement>>('deleteDialog');
+  /** The next page read keeps the table on screen (the refresh after a delete). */
+  // CHANGED (new)
+  private quietRefresh = false;
   protected readonly products = signal<AdminProductRow[]>([]);
   protected readonly loadStatus = signal<'loading' | 'success' | 'error'>('loading');
   protected readonly loadError = signal<string | null>(null);
@@ -209,6 +235,9 @@ export class AllProducts {
   protected readonly pageSizes = PAGE_SIZES;
   protected readonly selectedIds = signal<ReadonlySet<number>>(new Set());
   protected readonly openActionMenuId = signal<number | null>(null);
+  /** Where the open row menu is drawn (screen coordinates); null keeps the menu's own CSS position. */
+  // CHANGED (new)
+  protected readonly actionMenuPosition = signal<{ top: number; right: number; above: boolean } | null>(null);
   protected readonly editingProduct = signal<AdminProductRow | null>(null);
   protected readonly editForm = signal<ProductEditForm | null>(null);
   protected readonly editError = signal('');
@@ -377,6 +406,12 @@ export class AllProducts {
           (Object.keys(current) as (keyof ProductPageRequest)[]).every((key) => previous[key] === current[key]),
         ),
         tap(() => {
+          // CHANGED (new): the refresh after a delete keeps the rows on screen (the deleted one is already gone) until
+          // the page arrives; every other read shows the loading state as before.
+          if (this.quietRefresh) {
+            this.quietRefresh = false;
+            return;
+          }
           this.loadStatus.set('loading');
           this.loadError.set(null);
           this.products.set([]);
@@ -439,6 +474,14 @@ export class AllProducts {
         takeUntilDestroyed(),
       )
       .subscribe();
+
+    // CHANGED (new): an open row menu is fixed to the screen, so it closes when anything scrolls or the window resizes
+    // (instead of staying behind while its row moves).
+    merge(fromEvent(window, 'scroll', { capture: true }), fromEvent(window, 'resize'))
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => {
+        if (this.openActionMenuId() !== null) this.openActionMenuId.set(null);
+      });
 
     // CHANGED (new): loads the variants of the product whose Variant button was clicked. switchMap only stops
     // listening to a previous product; its request still finishes and stays cached (see productVariants).
@@ -689,6 +732,107 @@ export class AllProducts {
     this.variantDialog.set(null);
   }
 
+  /** Delete in a row's menu: opens the confirmation popup. Nothing is sent until the Admin confirms. */
+  // CHANGED (new)
+  protected openDelete(product: AdminProductRow): void {
+    this.openActionMenuId.set(null);
+    if (!this.canDeleteProducts() || this.deleting()) return;
+    this.deleteError.set('');
+    this.deleteTarget.set(product);
+    // Focus moves into the popup, so Escape closes it and screen readers announce it.
+    afterNextRender(() => this.deleteDialog()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  /** Cancel, × or the backdrop: closes the popup without deleting (ignored while the delete is being sent). */
+  // CHANGED (new)
+  protected closeDelete(): void {
+    if (this.deleting()) return;
+    this.deleteTarget.set(null);
+    this.deleteError.set('');
+  }
+
+  /**
+   * The popup's Delete: DELETE products/delete with this row's own PRODUCT_ID, CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID,
+   * one request at a time. On success a toast confirms, the row leaves the table at once and the page (and a search on
+   * screen) is read again. On failure the popup stays open with the reason (also as a toast), to try again or cancel.
+   */
+  // CHANGED (new)
+  protected confirmDelete(): void {
+    const product = this.deleteTarget();
+    if (!product || this.deleting()) return;
+    this.deleting.set(true);
+    this.deleteError.set('');
+    this.catalog
+      .deleteProduct({
+        PRODUCT_ID: product.id,
+        CATEGORY_ID: product.categoryId,
+        SUB_CATEGORY_ID: product.subCategoryId,
+        BRAND_ID: product.brandId,
+      })
+      .pipe(
+        finalize(() => this.deleting.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (message) => {
+          this.toast.showSuccess(message);
+          this.deleting.set(false);
+          this.closeDelete();
+          this.removeRow(product.id);
+          this.refreshAfterDelete();
+        },
+        error: (error: unknown) => {
+          const message = this.deleteErrorMessage(error);
+          this.deleteError.set(message);
+          this.toast.showError(message);
+        },
+      });
+  }
+
+  /** Takes a deleted product off the page, the search results and the selection, and out of the known total. */
+  // CHANGED (new)
+  private removeRow(productId: number): void {
+    const without = (rows: AdminProductRow[]): AdminProductRow[] => rows.filter((row) => row.id !== productId);
+    this.products.update(without);
+    this.searchRows.update(without);
+    this.selectedIds.update((selected) => {
+      if (!selected.has(productId)) return selected;
+      const next = new Set(selected);
+      next.delete(productId);
+      return next;
+    });
+    this.knownTotal.update((total) => (total === null ? null : Math.max(0, total - 1)));
+    this.pageData.update((data) =>
+      data?.total === undefined ? data : { ...data, total: Math.max(0, data.total - 1) },
+    );
+  }
+
+  /**
+   * After a delete: a search on screen is sent again (its kept answer still lists the product), and the page is read
+   * again with the table kept on screen. The last product of a later page goes back to the page before it.
+   */
+  // CHANGED (new)
+  private refreshAfterDelete(): void {
+    this.searchService.clearCache();
+    this.search.retry();
+    this.paginationNotice.set(null);
+    if (this.page() > 1 && this.products().length === 0) {
+      this.page.update((page) => page - 1);
+      return;
+    }
+    this.quietRefresh = true;
+    this.retryCount.update((retry) => retry + 1);
+  }
+
+  /** The reason a delete failed; an HTML error page (e.g. "Cannot DELETE") becomes a short message with its HTTP status. */
+  // CHANGED (new)
+  private deleteErrorMessage(error: unknown): string {
+    const message = this.catalog.getErrorMessage(error);
+    if (!/<[a-z!/]/i.test(message)) return message;
+    const status = error instanceof HttpErrorResponse && error.status ? ` (HTTP ${error.status})` : '';
+    return `The product could not be deleted.${status}`;
+  }
+
   /**
    * The row's own image (signed S3 URL, API image URL or legacy /uploads path), or null for the "no image"
    * placeholder: see ProductImageDisplayService.
@@ -723,8 +867,29 @@ export class AllProducts {
     this.productImages.failed(variant.imageSource, src);
   }
 
-  protected toggleActionMenu(productId: number): void {
-    this.openActionMenuId.update((openId) => openId === productId ? null : productId);
+  /**
+   * Opens or closes a row's ⋮ menu. With the click, the menu is fixed to the screen next to its ⋮ button (above it as
+   * before, or below when there is no room), so the table's scroll box cannot cut off Edit or Delete.
+   */
+  // CHANGED: takes the click to place the menu (the menu now holds Delete too, which the table used to clip).
+  protected toggleActionMenu(productId: number, event?: Event): void {
+    if (this.openActionMenuId() === productId) {
+      this.openActionMenuId.set(null);
+      return;
+    }
+    const trigger = event?.currentTarget;
+    if (trigger instanceof HTMLElement) {
+      const bounds = trigger.getBoundingClientRect();
+      const above = bounds.top >= ACTION_MENU_ROOM;
+      this.actionMenuPosition.set({
+        top: above ? bounds.top - 3 : bounds.bottom + 3,
+        right: Math.max(8, document.documentElement.clientWidth - bounds.right),
+        above,
+      });
+    } else {
+      this.actionMenuPosition.set(null);
+    }
+    this.openActionMenuId.set(productId);
   }
 
   protected closeActionMenu(productId: number): void {

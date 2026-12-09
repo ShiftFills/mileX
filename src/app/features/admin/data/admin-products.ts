@@ -13,6 +13,10 @@ export interface AdminProductRow {
   imageKey?: string;
   // CHANGED (new): a PRODUCT_IMAGE that is not an S3 key (legacy "uploads/products/..." path).
   imagePath?: string;
+  // CHANGED (new): the product's CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID from products/get (sent by Delete).
+  categoryId?: number;
+  subCategoryId?: number;
+  brandId?: number;
 }
 
 /** Extra catalogue fields shown on the full Edit Product screen (demo data, no API connected yet). */

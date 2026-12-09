@@ -4,6 +4,8 @@ import { EMPTY, Observable, defer, expand, map, reduce, shareReplay, throwError 
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import type { ProductImageSource } from '@core/services/product-image-display.service';
+import { isS3ImageKey } from '@core/services/s3-image.service';
 
 export interface ProductVariant {
   id: string;
@@ -38,41 +40,66 @@ export interface ProductVariantPage {
   hasNext: boolean;
 }
 
+// CHANGED: the insert body of the API spec. SIZE is a list of SIZE_IDs (one variant record per size); COLOR and
+// MATERIAL are IDs. (The old SIZE_ID / COLOUR_ID / MATERIAL_ID keys were not stored: every variant the form created
+// on dev has SIZE, COLOR and MATERIAL null.) VARIANT_IMAGE is null: the images are added afterwards through
+// product_variant/images/insert, per created VARIANT_ID.
 export interface ProductVariantInsertPayload {
   VARIANT_NAME: string;
   BARCODE: string | null;
-  SIZE_ID?: number;
-  COLOUR_ID?: number;
-  MATERIAL_ID?: number;
+  SIZE?: number[];
+  COLOR?: number;
+  MATERIAL?: number;
   WEIGHT: number | null;
   PRICE: number;
   STOCK_QUANTITY: number;
-  VARIANT_IMAGE: string;
+  VARIANT_IMAGE: null;
   PRODUCT_ID: number;
   SELLER_ID: number;
   SELLER_NAME: string;
   CREATED_BY: number;
 }
 
+// CHANGED: the update body of the API spec. SIZE / COLOR / MATERIAL carry the lookup ID (the text is sent only for a
+// value no lookup option matches, as before); UPDATED_BY replaces CREATED_BY. VARIANT_IMAGE keeps the variant's
+// saved single image (null when it has none): images are never sent here, they have their own API.
 export interface ProductVariantUpdatePayload {
   VARIANT_ID: number;
   VARIANT_NAME: string;
   BARCODE: string | null;
-  SIZE_ID?: number;
-  SIZE?: string;
-  COLOR_ID?: number;
-  COLOR?: string;
-  MATERIAL_ID?: number;
-  MATERIAL?: string;
+  SIZE?: number | string;
+  COLOR?: number | string;
+  MATERIAL?: number | string;
   WEIGHT: number | null;
   PRICE: number;
   STOCK_QUANTITY: number;
-  VARIANT_IMAGE: string;
+  VARIANT_IMAGE: string | null;
   PRODUCT_ID: number;
   SELLER_ID: number;
   SELLER_NAME: string;
   STATUS: string;
-  CREATED_BY: number;
+  UPDATED_BY: number;
+}
+
+/**
+ * product_variant/insert's answer: its message, and the VARIANT_IDs it reports having created (empty when it reports
+ * none; the caller then finds them, see findCreatedVariantIds).
+ */
+// CHANGED (new)
+export interface ProductVariantInsertResult {
+  message: string;
+  variantIds: number[];
+}
+
+/**
+ * One image of a variant (product_variant/images/get), shown like a product image (ProductImageDisplayService):
+ * `imageKey` for an IMAGE_PATH that is an S3 key, else its http(s) `imageUrl`, else a legacy `imagePath`.
+ * Variant-level only: never one of the product's own images.
+ */
+// CHANGED (new)
+export interface VariantImage extends ProductImageSource {
+  /** VARIANT_IMAGE_ID, needed to replace or delete the image; null when the API sent none. */
+  id: number | null;
 }
 
 export interface ProductVariantDeletePayload {
@@ -338,7 +365,39 @@ function mapVariantPage(response: unknown, limit: number, offset: number): Produ
   };
 }
 
-function mapVariantInsertResponse(response: unknown): string {
+/** A positive whole-number ID (number or digit string), else undefined. */
+function positiveId(value: unknown): number | undefined {
+  const id = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+const INSERTED_ID_KEYS = ['VARIANT_ID', 'PRODUCT_VARIANT_ID'] as const;
+const INSERTED_ID_LIST_KEYS = ['VARIANT_IDS', 'variantIds', 'VARIANTS', 'variants', 'insertedIds'] as const;
+
+/**
+ * The VARIANT_IDs an insert answer reports: a VARIANT_ID on `data` (or the answer), on each record of a `data` list,
+ * or in a VARIANT_IDS / variants list. The answer seen so far (`data: { SUCCES }`) reports none. A MySQL `insertId`
+ * is not read: for several sizes it names the first new row only.
+ */
+// CHANGED (new)
+function insertedVariantIds(response: Record<string, unknown>): number[] {
+  const collect = (value: unknown, depth: number): unknown[] => {
+    if (depth > 3) return [];
+    if (Array.isArray(value)) {
+      return value.flatMap((entry) => (isRecord(entry) || Array.isArray(entry) ? collect(entry, depth + 1) : [entry]));
+    }
+    if (!isRecord(value)) return [];
+    return [
+      ...INSERTED_ID_KEYS.flatMap((key) => (value[key] === undefined || value[key] === null ? [] : [value[key]])),
+      ...INSERTED_ID_LIST_KEYS.flatMap((key) => (value[key] === undefined ? [] : collect(value[key], depth + 1))),
+    ];
+  };
+  const data = response['data'] ?? response['DATA'];
+  const found = [...collect(data, 0), ...INSERTED_ID_KEYS.flatMap((key) => (response[key] == null ? [] : [response[key]]))];
+  return [...new Set(found.flatMap((value) => positiveId(value) ?? []))];
+}
+
+function mapVariantInsertResponse(response: unknown): ProductVariantInsertResult {
   if (!isRecord(response)) {
     throw new Error('The product variant API returned an invalid response.');
   }
@@ -362,14 +421,19 @@ function mapVariantInsertResponse(response: unknown): string {
     );
   }
 
-  return typeof message === 'string' && message.trim()
-    ? message.trim()
-    : 'Product variant added successfully.';
+  return {
+    message: typeof message === 'string' && message.trim() ? message.trim() : 'Product variant added successfully.',
+    variantIds: insertedVariantIds(response),
+  };
 }
 
-function mapVariantMutationResponse(response: unknown, action: 'updated' | 'deleted'): string {
+// CHANGED: takes its texts (the variant's update / delete keep theirs; the image calls name the image).
+function mapVariantMutationResponse(
+  response: unknown,
+  texts: { invalid: string; failed: string; succeeded: string },
+): string {
   if (!isRecord(response)) {
-    throw new Error(`The product variant API returned an invalid ${action} response.`);
+    throw new Error(texts.invalid);
   }
   const status = response['status'] ?? response['STATUS'];
   const message = response['message'] ?? response['MESSAGE'];
@@ -396,15 +460,83 @@ function mapVariantMutationResponse(response: unknown, action: 'updated' | 'dele
     response['SUCCESS'] === false ||
     (typeof status === 'string' && ['FAILURE', 'FAILED', 'ERROR'].includes(normalizedStatus))
   ) {
+    throw new Error(typeof message === 'string' && message.trim() ? message.trim() : texts.failed);
+  }
+  return typeof message === 'string' && message.trim() ? message.trim() : texts.succeeded;
+}
+
+/** The texts of the variant's own update / delete answers (unchanged). */
+function variantMutationTexts(action: 'updated' | 'deleted') {
+  return {
+    invalid: `The product variant API returned an invalid ${action} response.`,
+    failed: `The product variant could not be ${action}.`,
+    succeeded: `Product variant ${action} successfully.`,
+  };
+}
+
+/** The texts of a variant image answer. */
+// CHANGED (new)
+function variantImageTexts(action: 'uploaded' | 'replaced' | 'deleted', subject: string) {
+  return {
+    invalid: 'The variant images API returned an invalid response.',
+    failed: `${subject} could not be ${action}.`,
+    succeeded: `${subject} ${subject.endsWith('images') ? 'were' : 'was'} ${action} successfully.`,
+  };
+}
+
+/**
+ * One product_variant/images/get entry as it is shown (see VariantImage), or null when it has neither an ID nor an
+ * image to show. An entry with an ID but no usable image is kept (shown as a placeholder), so it can still be deleted.
+ */
+// CHANGED (new): the entry fields are not confirmed yet (no dev variant had images); the product IMAGES names
+// (IMAGE_PATH / IMAGE_URL) are read first, then VARIANT_IMAGE / VARIANT_IMAGE_URL.
+function mapVariantImage(entry: unknown): VariantImage | null {
+  if (!isRecord(entry)) return null;
+  const id = positiveId(firstValue(entry, ['VARIANT_IMAGE_ID', 'IMAGE_ID', 'ID'])) ?? null;
+  const path = optionalTextValue(entry, ['IMAGE_PATH', 'VARIANT_IMAGE_PATH', 'VARIANT_IMAGE']);
+  const url = optionalTextValue(entry, ['IMAGE_URL', 'VARIANT_IMAGE_URL', 'URL']);
+  const source: ProductImageSource = isS3ImageKey(path)
+    ? { imageKey: path }
+    : /^https?:\/\//i.test(url)
+      ? { imageUrl: url, ...(path ? { imagePath: path } : {}) }
+      : /^\/?uploads\//i.test(path) ? { imagePath: path } : {};
+  if (id === null && !source.imageKey && !source.imageUrl && !source.imagePath) return null;
+  return { id, ...source };
+}
+
+/** product_variant/images/get -> the variant's images in the API's order ([] for `data: []` or none). */
+// CHANGED (new)
+function mapVariantImagesResponse(response: unknown): VariantImage[] {
+  if (!isRecord(response)) throw new Error('The variant images API returned an invalid response.');
+  const status = response['status'] ?? response['STATUS'];
+  const message = response['message'] ?? response['MESSAGE'];
+  if (
+    (status !== undefined &&
+      status !== true &&
+      !(typeof status === 'string' && ['SUCCESS', 'OK', '200'].includes(status.trim().toUpperCase()))) ||
+    response['success'] === false
+  ) {
     throw new Error(
-      typeof message === 'string' && message.trim()
-        ? message.trim()
-        : `The product variant could not be ${action}.`,
+      typeof message === 'string' && message.trim() ? message.trim() : 'The variant images could not be loaded.',
     );
   }
-  return typeof message === 'string' && message.trim()
-    ? message.trim()
-    : `Product variant ${action} successfully.`;
+  const data = response['data'] ?? response['DATA'];
+  if (data === undefined || data === null) return [];
+  if (!Array.isArray(data)) throw new Error('The variant images API returned an invalid image list.');
+  const seen = new Set<string>();
+  return data.flatMap((entry) => {
+    const image = mapVariantImage(entry);
+    const key = image && (image.id !== null ? `id:${image.id}` : image.imageKey ?? image.imageUrl ?? image.imagePath ?? '');
+    if (!image || !key || seen.has(key)) return [];
+    seen.add(key);
+    return [image];
+  });
+}
+
+/** Checks a product / variant / image ID before a request is sent. */
+// CHANGED (new)
+function assertPositiveId(value: number, name: string): void {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${name} must be a positive safe integer.`);
 }
 
 @Injectable({ providedIn: 'root' })
@@ -519,7 +651,12 @@ export class ProductVariantService {
     });
   }
 
-  insertVariant(payload: Omit<ProductVariantInsertPayload, 'CREATED_BY'>): Observable<string> {
+  /**
+   * POST product_variant/insert (JSON). With several SIZE IDs the backend creates one variant record per size.
+   * Resolves to the API's message and the VARIANT_IDs it reports (see insertedVariantIds; none so far).
+   */
+  // CHANGED: resolves to the message and the created VARIANT_IDs (was the message only).
+  insertVariant(payload: Omit<ProductVariantInsertPayload, 'CREATED_BY'>): Observable<ProductVariantInsertResult> {
     const createdBy = this.auth.userId();
     if (createdBy === undefined) {
       return throwError(() => new Error('A valid authenticated user ID is required to create a variant.'));
@@ -529,20 +666,126 @@ export class ProductVariantService {
       .pipe(map(mapVariantInsertResponse));
   }
 
-  updateVariant(payload: Omit<ProductVariantUpdatePayload, 'CREATED_BY'>): Observable<string> {
-    if (!Number.isSafeInteger(payload.VARIANT_ID) || payload.VARIANT_ID <= 0) {
-      throw new RangeError('Variant ID must be a positive safe integer.');
+  /**
+   * The VARIANT_IDs one insert created, read back from the product's variants: one per requested size (the newest row
+   * of that size), or one size-less row when no size was sent. `before` holds the product's VARIANT_IDs read just
+   * before the insert; rows in it are never picked, so an older variant never receives the new images. A row with
+   * the inserted VARIANT_NAME is preferred. Without `before` (that read failed) only rows with the name are picked.
+   * A size with no new row is left out, so the result can be shorter than the sizes asked for.
+   */
+  // CHANGED (new): the insert answer reports no VARIANT_ID, and one ID never stands for several sizes.
+  findCreatedVariantIds(
+    productId: number,
+    before: ReadonlySet<string> | null,
+    variantName: string,
+    sizeIds: readonly number[],
+  ): Observable<number[]> {
+    const name = variantName.trim().toLowerCase();
+    return this.loadProductVariants(productId).pipe(
+      map((variants) => {
+        const created = variants.filter((variant) => !before?.has(variant.id) && positiveId(variant.id) !== undefined);
+        const named = created.filter((variant) => variant.name.trim().toLowerCase() === name);
+        const pool = named.length || !before ? named : created;
+        const wanted: (number | null)[] = sizeIds.length ? [...new Set(sizeIds)] : [null];
+        return wanted.flatMap((sizeId) => {
+          const ids = pool.filter((variant) => variant.sizeId === sizeId).map((variant) => Number(variant.id));
+          return ids.length ? [Math.max(...ids)] : [];
+        });
+      }),
+    );
+  }
+
+  // CHANGED: sends UPDATED_BY (the logged-in user) as the API spec asks, instead of CREATED_BY; errors are returned
+  // as an error notification (they used to be thrown).
+  updateVariant(payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>): Observable<string> {
+    try {
+      assertPositiveId(payload.VARIANT_ID, 'Variant ID');
+      assertPositiveId(payload.PRODUCT_ID, 'Product ID');
+    } catch (error) {
+      return throwError(() => error);
     }
-    if (!Number.isSafeInteger(payload.PRODUCT_ID) || payload.PRODUCT_ID <= 0) {
-      throw new RangeError('Product ID must be a positive safe integer.');
-    }
-    const createdBy = this.auth.userId();
-    if (createdBy === undefined) {
+    const updatedBy = this.auth.userId();
+    if (updatedBy === undefined) {
       return throwError(() => new Error('A valid authenticated user ID is required to update a variant.'));
     }
     return this.api
-      .put<unknown>(API_ENDPOINTS.productVariants.update, { ...payload, CREATED_BY: createdBy })
-      .pipe(map((response) => mapVariantMutationResponse(response, 'updated')));
+      .put<unknown>(API_ENDPOINTS.productVariants.update, { ...payload, UPDATED_BY: updatedBy })
+      .pipe(map((response) => mapVariantMutationResponse(response, variantMutationTexts('updated'))));
+  }
+
+  /** GET product_variant/images/get: the images of one variant (only that variant's, never the product's). */
+  // CHANGED (new)
+  loadVariantImages(productId: number, variantId: number): Observable<VariantImage[]> {
+    try {
+      assertPositiveId(productId, 'Product ID');
+      assertPositiveId(variantId, 'Variant ID');
+    } catch (error) {
+      return throwError(() => error);
+    }
+    return this.api
+      .get<unknown>(API_ENDPOINTS.productVariants.images.get, { PRODUCT_ID: productId, VARIANT_ID: variantId })
+      .pipe(map(mapVariantImagesResponse));
+  }
+
+  /**
+   * POST product_variant/images/insert as multipart/form-data: PRODUCT_ID, VARIANT_ID, then every file under the same
+   * `images` key. The browser sets the multipart Content-Type. Call it once the variant exists (its VARIANT_ID).
+   */
+  // CHANGED (new)
+  insertVariantImages(productId: number, variantId: number, files: readonly File[]): Observable<string> {
+    try {
+      assertPositiveId(productId, 'Product ID');
+      assertPositiveId(variantId, 'Variant ID');
+    } catch (error) {
+      return throwError(() => error);
+    }
+    if (!files.length) return throwError(() => new RangeError('Select at least one variant image.'));
+    const body = new FormData();
+    body.append('PRODUCT_ID', String(productId));
+    body.append('VARIANT_ID', String(variantId));
+    for (const file of files) body.append('images', file, file.name);
+    return this.api
+      .post<unknown>(API_ENDPOINTS.productVariants.images.insert, body)
+      .pipe(map((response) => mapVariantMutationResponse(response, variantImageTexts('uploaded', 'The variant images'))));
+  }
+
+  /** PUT product_variant/images/update as multipart/form-data: replaces one image (VARIANT_IMAGE_ID) with `file`. */
+  // CHANGED (new)
+  updateVariantImage(productId: number, variantId: number, variantImageId: number, file: File): Observable<string> {
+    try {
+      assertPositiveId(productId, 'Product ID');
+      assertPositiveId(variantId, 'Variant ID');
+      assertPositiveId(variantImageId, 'Variant image ID');
+    } catch (error) {
+      return throwError(() => error);
+    }
+    const body = new FormData();
+    body.append('PRODUCT_ID', String(productId));
+    body.append('VARIANT_ID', String(variantId));
+    body.append('VARIANT_IMAGE_ID', String(variantImageId));
+    body.append('images', file, file.name);
+    return this.api
+      .put<unknown>(API_ENDPOINTS.productVariants.images.update, body)
+      .pipe(map((response) => mapVariantMutationResponse(response, variantImageTexts('replaced', 'The variant image'))));
+  }
+
+  /** DELETE product_variant/images/delete `{ PRODUCT_ID, VARIANT_ID, VARIANT_IMAGE_ID }`: one image, not the variant. */
+  // CHANGED (new)
+  deleteVariantImage(productId: number, variantId: number, variantImageId: number): Observable<string> {
+    try {
+      assertPositiveId(productId, 'Product ID');
+      assertPositiveId(variantId, 'Variant ID');
+      assertPositiveId(variantImageId, 'Variant image ID');
+    } catch (error) {
+      return throwError(() => error);
+    }
+    return this.api
+      .delete<unknown>(API_ENDPOINTS.productVariants.images.delete, {
+        PRODUCT_ID: productId,
+        VARIANT_ID: variantId,
+        VARIANT_IMAGE_ID: variantImageId,
+      })
+      .pipe(map((response) => mapVariantMutationResponse(response, variantImageTexts('deleted', 'The variant image'))));
   }
 
   deleteVariant(payload: ProductVariantDeletePayload): Observable<string> {
@@ -554,7 +797,7 @@ export class ProductVariantService {
     }
     return this.api
       .delete<unknown>(API_ENDPOINTS.productVariants.delete, payload)
-      .pipe(map((response) => mapVariantMutationResponse(response, 'deleted')));
+      .pipe(map((response) => mapVariantMutationResponse(response, variantMutationTexts('deleted'))));
   }
 
   getErrorMessage(error: unknown): string {

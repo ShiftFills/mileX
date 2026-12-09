@@ -3,6 +3,26 @@ export const API_ENDPOINTS = {
     get: 'products/get',
     insert: 'products/insert',
     update: 'products/update',
+    // CHANGED (new): Admin All Products' Delete.
+    // CHANGED: DELETE (the 2026-12-08 spec said POST; the user confirmed DELETE on 2026-12-09).
+    /** DELETE with JSON body `{ PRODUCT_ID, CATEGORY_ID, SUB_CATEGORY_ID, BRAND_ID }` (the product's own IDs). */
+    delete: 'products/delete',
+    // CHANGED (new): a product's own images and videos (products/get IMAGES / VIDEOS), edited one by one on Admin Edit
+    // Product. Never a variant's images (productVariants.images below).
+    // CHANGED: no insert route. products/images/insert answered 404 "Cannot POST" on dev (2026-12-09); the backend has
+    // no route that adds media to a saved product, so Edit Product only replaces and deletes.
+    images: {
+      /** PUT multipart: PRODUCT_ID, PRODUCT_IMAGE_ID and the replacement file under `images`. */
+      update: 'products/images/update',
+      /** DELETE with JSON body `{ PRODUCT_ID, PRODUCT_IMAGE_ID }`. */
+      delete: 'products/images/delete',
+    },
+    videos: {
+      /** PUT multipart: PRODUCT_ID, PRODUCT_VIDEO_ID and the replacement file under `videos`. */
+      update: 'products/videos/update',
+      /** DELETE with JSON body `{ PRODUCT_ID, PRODUCT_VIDEO_ID }`. */
+      delete: 'products/videos/delete',
+    },
   },
   productLookups: {
     // Public endpoint: storefront visitors who are not logged in have no access token.
@@ -144,11 +164,37 @@ export const API_ENDPOINTS = {
     /** DELETE with body `{ BANNER_ID }`. */
     delete: 'banner/delete',
   },
+  // Organization logos. The confirmed endpoints are managed from the Admin Logo Management screen.
+  logoManagement: {
+    get: 'logo/get',
+    insert: 'logo/insert',
+    update: 'logo/update',
+    delete: 'logo/delete',
+  },
   productVariants: {
     get: 'product_variant/get',
+    /**
+     * POST JSON. `SIZE` is an array of sizes/get SIZE_IDs: the backend creates one variant record per size (product 4's
+     * variants 11–14 on dev came from one insert with SIZE [1, 2, 3, 4]). COLOR / MATERIAL are single IDs.
+     */
     insert: 'product_variant/insert',
     update: 'product_variant/update',
     delete: 'product_variant/delete',
+    // CHANGED (new): a variant's own images (several per variant), never the product's images. The spec named them
+    // product-variant/images/*, which answers 404; the backend serves product_variant/images/* like the routes above.
+    images: {
+      /**
+       * GET `?PRODUCT_ID=<id>&VARIANT_ID=<id>` (public): `{ status, message, PRODUCT_ID, VARIANT_ID, total_images,
+       * data: [...] }`; an unknown pair answers `{ status: "FAILURE", message: "Variant does not exist for this product" }`.
+       */
+      get: 'product_variant/images/get',
+      /** POST multipart: PRODUCT_ID, VARIANT_ID and every file under the repeated `images` key. */
+      insert: 'product_variant/images/insert',
+      /** PUT multipart: PRODUCT_ID, VARIANT_ID, VARIANT_IMAGE_ID and the replacement file under `images`. */
+      update: 'product_variant/images/update',
+      /** DELETE with JSON body `{ PRODUCT_ID, VARIANT_ID, VARIANT_IMAGE_ID }`. */
+      delete: 'product_variant/images/delete',
+    },
   },
   variantLookups: {
     colours: 'colours/get',

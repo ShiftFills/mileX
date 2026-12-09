@@ -11,9 +11,47 @@ import { ToastService } from '@core/services/toast.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { ProductVariants } from './product-variants';
 
-// CHANGED (new): variant images are uploaded to S3 ("variants/<unique file name>") before the variant is saved.
-const UPLOADED_VARIANT_KEY = expect.stringMatching(/^variants\/[0-9a-f]{32}\.png$/);
+// CHANGED: S3 is only read (signed URLs) on this page; variant images are uploaded through product_variant/images/*.
 const SIGNED = (key: string) => `https://bucket.s3.ap-south-1.amazonaws.com/${key}?X-Amz-Signature=abc`;
+const IMAGES_GET = '/product_variant/images/get';
+
+/** Answers every open product_variant/images/get (the list thumbnails' first images) with no images. */
+// CHANGED (new)
+function flushImageReads(http: HttpTestingController): void {
+  for (const request of http.match((req) => req.url.endsWith(IMAGES_GET))) {
+    if (!request.cancelled) request.flush({ status: 'SUCCESS', data: [] });
+  }
+}
+
+/** Answers the Edit dialog's product_variant/images/get of this variant. */
+// CHANGED (new)
+function flushSavedImages(
+  http: HttpTestingController, productId: number, variantId: number, data: Record<string, unknown>[] = [],
+): void {
+  http.expectOne((req) =>
+    req.url.endsWith(IMAGES_GET) && req.params.get('PRODUCT_ID') === String(productId) &&
+    req.params.get('VARIANT_ID') === String(variantId),
+  ).flush({ status: 'SUCCESS', message: 'Variant images fetched successfully', PRODUCT_ID: productId, VARIANT_ID: variantId, total_images: data.length, data });
+}
+
+/** Answers one product_variant/get of a product's variants (before an insert, and to find the created records). */
+// CHANGED (new)
+function flushProductVariants(http: HttpTestingController, productId: number, rows: Record<string, unknown>[]): void {
+  http.expectOne((req) =>
+    req.url.endsWith('/product_variant/get') && req.params.get('PRODUCT_ID') === String(productId) &&
+    req.params.get('VARIANT_ID') === '-1',
+  ).flush({ status: 'SUCCESS', data: rows });
+}
+
+/** Picks these files in the dialog's image picker (one pick). */
+// CHANGED (new)
+function pickImages(component: unknown, ...files: File[]): void {
+  const input = document.createElement('input');
+  Object.defineProperty(input, 'files', { value: files });
+  (component as { onImagesChange(event: Event): void }).onImagesChange({ target: input } as unknown as Event);
+}
+
+const png = (name: string) => new File(['image'], name, { type: 'image/png' });
 function s3ImagesMock() {
   return {
     uploadImage: vi.fn((_file: File, fileName: string, folderName: string) => of(`${folderName}/${fileName}`)),
@@ -45,6 +83,7 @@ interface VariantForm {
   barcode: string;
   size: string;
   sizeId: number | null;
+  sizeIds: number[];
   color: string;
   colorId: number | null;
   material: string;
@@ -58,7 +97,7 @@ interface VariantForm {
 interface ProductVariantsHarness {
   variants: WritableSignal<VariantRow[]>;
   products: WritableSignal<{ id: string; name: string }[]>;
-  selectedImage: WritableSignal<File | null>;
+  pickedImages(): { id: number; file: File; preview: string | null }[];
   selected(): VariantRow | null;
   dialog(): 'add' | 'edit' | 'delete' | null;
   form: WritableSignal<VariantForm>;
@@ -167,7 +206,11 @@ describe('ProductVariants edit action', () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => http.verify());
+  // CHANGED: rows without a VARIANT_IMAGE ask product_variant/images/get for their first image (answered here).
+  afterEach(() => {
+    flushImageReads(http);
+    http.verify();
+  });
 
   // CHANGED (new): the search (the global search API's VARIANTS).
   describe('search', () => {
@@ -249,16 +292,21 @@ describe('ProductVariants edit action', () => {
     });
   });
 
-  // CHANGED (new): variant images on S3.
+  // CHANGED: variant images: the row's VARIANT_IMAGE or its first uploaded image, and the Edit dialog's images.
   describe('variant images', () => {
     const page = () => component as unknown as {
       retryLoad(): void;
-      onImageChange(event: Event): void;
       imageError(): string;
-      imagePreview(): string | null;
+      replaceSavedImage(image: unknown, event: Event): void;
+      askDeleteImage(image: unknown): void;
+      cancelDeleteImage(): void;
+      confirmDeleteImage(): void;
+      savedImages(): { status: string; images: { id: number | null }[]; error: string | null };
+      removePickedImage(id: number): void;
     };
+    const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
     const thumbnails = () => Array.from(
-      fixture.nativeElement.querySelectorAll('td .variant-thumb') as NodeListOf<HTMLElement>,
+      root().querySelectorAll('td .variant-thumb') as NodeListOf<HTMLElement>,
       (cell) => cell instanceof HTMLImageElement ? cell.getAttribute('src') : 'placeholder',
     );
     const s3Row = (id: number, image: string | null) => ({
@@ -271,11 +319,20 @@ describe('ProductVariants edit action', () => {
       http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: rows });
       fixture.detectChanges();
     };
-    const chooseFile = (file: File) => {
-      const input = document.createElement('input');
-      Object.defineProperty(input, 'files', { value: [file] });
-      page().onImageChange({ target: input } as unknown as Event);
+    const savedEntries = [
+      { VARIANT_IMAGE_ID: 5, IMAGE_PATH: 'product_variants/4/21/front.jpg', IMAGE_URL: 'https://bucket.s3.amazonaws.com/product_variants/4/21/front.jpg' },
+      { VARIANT_IMAGE_ID: 6, IMAGE_PATH: 'variants/back.png' },
+    ];
+    const openEditWithImages = (data: Record<string, unknown>[] = savedEntries) => {
+      component.openEdit(component.variants()[0]);
+      flushVariantLookups(http);
+      flushSavedImages(http, 4, 21, data);
+      fixture.detectChanges();
     };
+    const savedSources = () => Array.from(
+      root().querySelectorAll('.saved-images .image-grid__item img') as NodeListOf<HTMLImageElement>,
+      (image) => image.getAttribute('src'),
+    );
 
     it('shows each variant its own image: an S3 key through its signed URL, a legacy name through /uploads', () => {
       expect(thumbnails()).toEqual(['/uploads/black_leather.png']);
@@ -286,49 +343,254 @@ describe('ProductVariants edit action', () => {
       expect(thumbnails()).toEqual([SIGNED('variants/aa11.png'), SIGNED('variants/bb22.png'), 'placeholder']);
     });
 
-    it('keeps the saved S3 key when a variant is edited without choosing a new image', () => {
+    // CHANGED (new)
+    it('shows the first uploaded image of a variant without VARIANT_IMAGE, asking only for those variants', () => {
+      reload([s3Row(31, 'variants/aa11.png'), s3Row(33, null), s3Row(34, null)]);
+
+      http.expectNone((req) => req.url.endsWith(IMAGES_GET) && req.params.get('VARIANT_ID') === '31');
+      flushSavedImages(http, 4, 33, [{ VARIANT_IMAGE_ID: 1, IMAGE_PATH: 'variants/first.png' }, { VARIANT_IMAGE_ID: 2, IMAGE_PATH: 'variants/second.png' }]);
+      flushSavedImages(http, 4, 34, []);
+      fixture.detectChanges();
+
+      expect(thumbnails()).toEqual([SIGNED('variants/aa11.png'), SIGNED('variants/first.png'), 'placeholder']);
+
+      // A reload of the same rows asks no more.
+      reload([s3Row(33, null)]);
+      http.expectNone((req) => req.url.endsWith(IMAGES_GET));
+      expect(thumbnails()).toEqual([SIGNED('variants/first.png')]);
+    });
+
+    it('keeps the saved VARIANT_IMAGE when a variant is edited, and uploads nothing', () => {
       reload([s3Row(31, 'variants/aa11.png')]);
       component.openEdit(component.variants()[0]);
       flushVariantLookups(http);
+      flushSavedImages(http, 4, 31);
       component.save();
 
       const request = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
       expect(request.request.body).toMatchObject({ VARIANT_ID: 31, VARIANT_IMAGE: 'variants/aa11.png' });
       expect(s3Images.uploadImage).not.toHaveBeenCalled();
       request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+      http.expectNone((req) => req.url.endsWith('/product_variant/images/insert'));
       fixture.detectChanges();
       http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
     });
 
-    it('does not save the variant when its image cannot be uploaded', () => {
-      s3Images.uploadImage.mockReturnValue(throwError(() => new Error('Bucket unavailable')));
+    // CHANGED (new): a variant without any image can be edited (it used to be refused).
+    it('updates a variant that has no VARIANT_IMAGE with VARIANT_IMAGE null', () => {
+      reload([s3Row(33, null)]);
+      flushImageReads(http);
       component.openEdit(component.variants()[0]);
       flushVariantLookups(http);
-      component.selectedImage.set(new File(['image'], 'new.png', { type: 'image/png' }));
+      flushSavedImages(http, 4, 33);
       component.save();
 
-      http.expectNone((req) => req.url.endsWith('/product_variant/update'));
-      expect(page().imageError()).toBe('The variant image could not be uploaded. Bucket unavailable.');
-      expect(toast.showError).toHaveBeenCalledWith('The variant image could not be uploaded. Bucket unavailable.');
-      expect(component.dialog()).toBe('edit');
-      expect(component.isSubmitting()).toBe(false);
+      const request = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
+      expect(request.request.body).toMatchObject({ VARIANT_ID: 33, VARIANT_IMAGE: null });
+      request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+      expect(toast.showError).not.toHaveBeenCalled();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
     });
 
-    it('accepts only PNG, JPG and WEBP images and previews the selected one', () => {
-      Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() });
+    // CHANGED (new)
+    it('lists the variant\'s uploaded images in Edit, each with Replace and Delete', () => {
+      openEditWithImages();
+
+      expect(root().querySelector('.saved-images__heading')?.textContent).toContain('2 uploaded');
+      expect(savedSources()).toEqual([
+        'https://bucket.s3.amazonaws.com/product_variants/4/21/front.jpg',
+        SIGNED('variants/back.png'),
+      ]);
+      const actions = Array.from(root().querySelectorAll('.saved-images .image-grid__action'), (action) => action.textContent?.trim());
+      expect(actions).toEqual(['Replace', 'Delete', 'Replace', 'Delete']);
+      // The variant's photo beside the fields is its own saved image.
+      expect(root().querySelector('.edit-photo img')?.getAttribute('src')).toBe('/uploads/black_leather.png');
+    });
+
+    // CHANGED (new)
+    it('shows an empty list, and a failed list with Try again', () => {
+      component.openEdit(component.variants()[0]);
+      flushVariantLookups(http);
+      fixture.detectChanges();
+      expect(root().querySelector('.saved-images')?.textContent).toContain('Loading variant images…');
+      http.expectOne((req) => req.url.endsWith(IMAGES_GET))
+        .flush({ status: 'FAILURE', message: 'Images are unavailable' });
+      fixture.detectChanges();
+      const alert = root().querySelector('.saved-images [role="alert"]') as HTMLElement;
+      expect(alert.textContent).toContain('Images are unavailable');
+
+      (alert.querySelector('app-button button') as HTMLButtonElement).click();
+      flushSavedImages(http, 4, 21, []);
+      fixture.detectChanges();
+      expect(root().querySelector('.saved-images')?.textContent).toContain('No images uploaded for this variant yet.');
+    });
+
+    // CHANGED (new)
+    it('replaces one image (multipart PUT with its VARIANT_IMAGE_ID), then reloads the list', () => {
+      openEditWithImages();
+      const input = document.createElement('input');
+      Object.defineProperty(input, 'files', { value: [png('new-back.png')] });
+      page().replaceSavedImage(page().savedImages().images[1], { target: input } as unknown as Event);
+      fixture.detectChanges();
+
+      expect(root().querySelector('.saved-images .is-busy .image-grid__busy')).not.toBeNull();
+      const request = http.expectOne((req) => req.url.endsWith('/product_variant/images/update'));
+      expect(request.request.method).toBe('PUT');
+      const body = request.request.body as FormData;
+      expect([body.get('PRODUCT_ID'), body.get('VARIANT_ID'), body.get('VARIANT_IMAGE_ID')]).toEqual(['4', '21', '6']);
+      expect((body.get('images') as File).name).toBe('new-back.png');
+      request.flush({ status: 'SUCCESS', message: 'Variant image updated successfully' });
+
+      expect(toast.showSuccess).toHaveBeenCalledWith('Variant image updated successfully');
+      flushSavedImages(http, 4, 21, [savedEntries[0], { VARIANT_IMAGE_ID: 6, IMAGE_PATH: 'variants/new-back.png' }]);
+      fixture.detectChanges();
+      expect(savedSources()[1]).toBe(SIGNED('variants/new-back.png'));
+      expect(component.dialog()).toBe('edit');
+    });
+
+    // CHANGED (new)
+    it('refuses a replacement that is not an image, and reports a failed replacement', () => {
+      openEditWithImages();
+      const choose = (file: File) => {
+        const input = document.createElement('input');
+        Object.defineProperty(input, 'files', { value: [file] });
+        page().replaceSavedImage(page().savedImages().images[0], { target: input } as unknown as Event);
+      };
+
+      choose(new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' }));
+      expect(toast.showError).toHaveBeenCalledWith('spec.pdf: Choose a PNG, JPG, or WEBP image.');
+      http.expectNone((req) => req.url.endsWith('/product_variant/images/update'));
+
+      choose(png('front.png'));
+      http.expectOne((req) => req.url.endsWith('/product_variant/images/update'))
+        .flush({ message: 'Upload failed' }, { status: 500, statusText: 'Server Error' });
+      expect(toast.showError).toHaveBeenLastCalledWith('Upload failed');
+      http.expectNone((req) => req.url.endsWith(IMAGES_GET));
+    });
+
+    // CHANGED (new)
+    it('deletes one image only after confirmation, keeps the Edit dialog open and reloads the list', () => {
+      openEditWithImages();
+      page().askDeleteImage(page().savedImages().images[0]);
+      fixture.detectChanges();
+      const confirm = () => root().querySelector('.image-delete-dialog') as HTMLElement | null;
+      expect(confirm()?.textContent).toContain('Delete Image');
+      expect(confirm()?.textContent).toContain('Only this image is removed.');
+
+      // Cancel sends nothing.
+      (confirm()!.querySelector('.dialog-actions app-button button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(confirm()).toBeNull();
+      http.expectNone((req) => req.url.endsWith('/product_variant/images/delete'));
+
+      page().askDeleteImage(page().savedImages().images[0]);
+      page().confirmDeleteImage();
+      const request = http.expectOne((req) => req.url.endsWith('/product_variant/images/delete'));
+      expect(request.request.method).toBe('DELETE');
+      expect(request.request.body).toEqual({ PRODUCT_ID: 4, VARIANT_ID: 21, VARIANT_IMAGE_ID: 5 });
+      http.expectNone((req) => req.url.endsWith('/product_variant/delete'));
+      request.flush({ status: 'SUCCESS', message: 'Variant image deleted successfully' });
+      fixture.detectChanges();
+
+      expect(toast.showSuccess).toHaveBeenCalledWith('Variant image deleted successfully');
+      expect(confirm()).toBeNull();
+      expect(component.dialog()).toBe('edit');
+      expect(page().savedImages().images.map((image) => image.id)).toEqual([6]);
+      flushSavedImages(http, 4, 21, [savedEntries[1]]);
+    });
+
+    // CHANGED (new)
+    it('keeps the image confirmation open when the delete fails', () => {
+      openEditWithImages();
+      page().askDeleteImage(page().savedImages().images[0]);
+      page().confirmDeleteImage();
+      http.expectOne((req) => req.url.endsWith('/product_variant/images/delete'))
+        .flush({ status: 'FAILURE', message: 'Image is in use' });
+      fixture.detectChanges();
+
+      expect(toast.showError).toHaveBeenCalledWith('Image is in use');
+      expect(root().querySelector('.image-delete-dialog')).not.toBeNull();
+      expect(page().savedImages().images).toHaveLength(2);
+    });
+
+    // CHANGED: several images per pick, each checked, previewed and removable.
+    it('accepts only PNG, JPG and WEBP images, previews each picked one and removes one', () => {
+      let previews = 0;
+      Object.assign(URL, { createObjectURL: vi.fn(() => `blob:preview-${++previews}`), revokeObjectURL: vi.fn() });
       component.openAdd();
       flushVariantLookups(http);
 
-      chooseFile(new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' }));
-      expect(page().imageError()).toBe('Choose a PNG, JPG, or WEBP image.');
-      expect(component.selectedImage()).toBeNull();
+      const back = png('back.png');
+      pickImages(component, new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' }), new File(['png'], 'front.webp', { type: 'image/webp' }), back);
+      expect(page().imageError()).toBe('spec.pdf: Choose a PNG, JPG, or WEBP image.');
+      expect(component.pickedImages().map((image) => image.file.name)).toEqual(['front.webp', 'back.png']);
 
-      chooseFile(new File(['png'], 'front.webp', { type: 'image/webp' }));
-      expect(page().imageError()).toBe('');
-      expect(component.selectedImage()?.name).toBe('front.webp');
-      expect(page().imagePreview()).toBe('blob:preview');
+      pickImages(component, back);
+      expect(page().imageError()).toBe('back.png: This file is already selected.');
       fixture.detectChanges();
-      expect((fixture.nativeElement.querySelector('.upload-preview') as HTMLImageElement).getAttribute('src')).toBe('blob:preview');
+      const previewsShown = () => Array.from(
+        root().querySelectorAll('.image-grid--picked img') as NodeListOf<HTMLImageElement>,
+        (image) => image.getAttribute('src'),
+      );
+      expect(previewsShown()).toEqual(['blob:preview-1', 'blob:preview-2']);
+
+      page().removePickedImage(component.pickedImages()[0].id);
+      fixture.detectChanges();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview-1');
+      expect(previewsShown()).toEqual(['blob:preview-2']);
+    });
+
+    // CHANGED (new)
+    it('allows at most 10 images per pick', () => {
+      component.openAdd();
+      flushVariantLookups(http);
+      pickImages(component, ...Array.from({ length: 11 }, (_, index) => png(`image-${index + 1}.png`)));
+
+      expect(component.pickedImages()).toHaveLength(10);
+      expect(page().imageError()).toBe('image-11.png: You can add up to 10 images at a time.');
+    });
+
+    // CHANGED (new)
+    it('uploads the images picked in Edit to the variant after its update', () => {
+      openEditWithImages([]);
+      pickImages(component, png('side.png'), png('top.png'));
+      component.save();
+
+      http.expectOne((req) => req.url.endsWith('/product_variant/update'))
+        .flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+      const upload = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
+      const body = upload.request.body as FormData;
+      expect([body.get('PRODUCT_ID'), body.get('VARIANT_ID')]).toEqual(['4', '21']);
+      expect((body.getAll('images') as File[]).map((file) => file.name)).toEqual(['side.png', 'top.png']);
+      upload.flush({ status: 'SUCCESS', message: 'Images uploaded' });
+
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product variant updated successfully. 2 images uploaded.');
+      expect(component.dialog()).toBeNull();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    // CHANGED (new)
+    it('keeps Edit open with the picked images when their upload fails after the update', () => {
+      openEditWithImages([]);
+      pickImages(component, png('side.png'));
+      component.save();
+
+      http.expectOne((req) => req.url.endsWith('/product_variant/update'))
+        .flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+      http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'))
+        .flush({ message: 'Too many files' }, { status: 400, statusText: 'Bad Request' });
+
+      expect(toast.showError).toHaveBeenCalledWith(
+        'Product variant updated successfully. The new images could not be uploaded. Too many files. Try again.',
+      );
+      expect(component.dialog()).toBe('edit');
+      expect(component.isSubmitting()).toBe(false);
+      expect(component.pickedImages()).toHaveLength(1);
+      flushSavedImages(http, 4, 21, []);
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
     });
   });
 
@@ -551,12 +813,13 @@ describe('ProductVariants edit action', () => {
       stock: '80',
       status: 'INACTIVE',
     }));
-    component.selectedImage.set(new File(['image'], 'variant-new.png', { type: 'image/png' }));
     component.save();
     expect(component.isSubmitting()).toBe(true);
     component.save();
     const request = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
     expect(request.request.method).toBe('PUT');
+    // CHANGED: the API spec's update body: UPDATED_BY (not CREATED_BY), and VARIANT_IMAGE is the variant's saved image
+    // (images are no longer sent here). Values no lookup option matches are still sent as text.
     expect(request.request.body).toEqual({
       VARIANT_ID: 21,
       PRODUCT_ID: 4,
@@ -568,12 +831,11 @@ describe('ProductVariants edit action', () => {
       WEIGHT: 0.4,
       PRICE: 3200,
       STOCK_QUANTITY: 80,
-      // CHANGED: the S3 key of the uploaded image (was the local file name).
-      VARIANT_IMAGE: UPLOADED_VARIANT_KEY,
+      VARIANT_IMAGE: 'black_leather.png',
       SELLER_ID: 1,
       SELLER_NAME: 'Arun Kumar',
       STATUS: 'INACTIVE',
-      CREATED_BY: 60,
+      UPDATED_BY: 60,
     });
     request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
     expect(component.dialog()).toBeNull();
@@ -583,6 +845,8 @@ describe('ProductVariants edit action', () => {
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
   });
 
+  // CHANGED: the IDs go in SIZE / COLOR / MATERIAL, as the API spec's update body has them (was SIZE_ID / COLOR_ID /
+  // MATERIAL_ID).
   it('sends dropdown IDs instead of size, color, and material strings when IDs are available', () => {
     component.openEdit(component.variants()[0]);
     flushVariantLookups(http);
@@ -604,15 +868,47 @@ describe('ProductVariants edit action', () => {
     expect(request.request.body).toMatchObject({
       VARIANT_ID: 21,
       PRODUCT_ID: 4,
-      SIZE_ID: 2,
-      COLOR_ID: 1,
-      MATERIAL_ID: 3,
+      SIZE: 2,
+      COLOR: 1,
+      MATERIAL: 3,
       SELLER_ID: 1,
-      CREATED_BY: 60,
+      UPDATED_BY: 60,
     });
-    expect(request.request.body).not.toHaveProperty('SIZE');
-    expect(request.request.body).not.toHaveProperty('COLOR');
-    expect(request.request.body).not.toHaveProperty('MATERIAL');
+    for (const field of ['SIZE_ID', 'COLOR_ID', 'COLOUR_ID', 'MATERIAL_ID', 'CREATED_BY']) {
+      expect(request.request.body).not.toHaveProperty(field);
+    }
+    request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+    fixture.detectChanges();
+    http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+  });
+
+  // CHANGED (new): product_variant/get sends SIZE / COLOR / MATERIAL as IDs.
+  it('shows a variant\'s SIZE / COLOR / MATERIAL IDs as their names in Edit and sends the IDs back', () => {
+    component.setPage(2);
+    fixture.detectChanges();
+    http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({
+      status: 'SUCCESS',
+      data: [{
+        VARIANT_ID: 12, VARIANT_NAME: 'Lenovo Laptop', SKU: 'SKU00012', SIZE: 2, SIZE_NAME: 'Medium', COLOR: 1,
+        COLOUR_NAME: 'Black', MATERIAL: 3, MATERIAL_NAME: 'Leather', PRICE: '65000.00', STOCK_QUANTITY: 10,
+        VARIANT_IMAGE: null, PRODUCT_ID: 4, SELLER_ID: 3, SELLER_NAME: 'Lenovo Seller', STATUS: 'ACTIVE',
+      }],
+      pagination: { totalRecords: 22 },
+    });
+    flushImageReads(http);
+    component.openEdit(component.variants()[0]);
+    flushVariantLookups(http);
+    flushSavedImages(http, 4, 12);
+    fixture.detectChanges();
+
+    for (const [selector, name] of [['#variant-size', 'Medium'], ['#variant-color', 'Black'], ['#variant-material', 'Leather']]) {
+      const select = fixture.nativeElement.querySelector(selector) as HTMLSelectElement;
+      expect(select.selectedOptions[0]?.textContent?.trim()).toBe(name);
+      expect(Array.from(select.options, (option) => option.textContent?.trim())).not.toContain(selector === '#variant-size' ? '2' : selector === '#variant-color' ? '1' : '3');
+    }
+    component.save();
+    const request = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
+    expect(request.request.body).toMatchObject({ VARIANT_ID: 12, SIZE: 2, COLOR: 1, MATERIAL: 3, VARIANT_IMAGE: null });
     request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
     fixture.detectChanges();
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
@@ -742,17 +1038,20 @@ describe('ProductVariants edit action', () => {
     http.expectNone((req) => req.url.endsWith('/product_variant/get'));
   });
 
-  it('posts the selected product and variant values, then refreshes and closes', () => {
+  // CHANGED: the API spec's insert body (SIZE list, COLOR, MATERIAL, VARIANT_IMAGE null), then the images are uploaded
+  // to the created VARIANT_ID, found among the product's variants (the insert answer names none).
+  it('posts the selected product and variant values, uploads the images to the new variant, then refreshes and closes', () => {
     component.openAdd();
     flushVariantLookups(http);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('#variant-sku')).toBeNull();
-    const sizeSelect = fixture.nativeElement.querySelector('#variant-size') as HTMLSelectElement;
-    expect(Array.from(sizeSelect.options).some((option) => option.value === '2' && option.textContent === 'Medium')).toBe(true);
-    sizeSelect.value = '2';
-    sizeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(component.form().sizeId).toBe(2);
-    expect(typeof component.form().sizeId).toBe('number');
+    expect(fixture.nativeElement.querySelector('#variant-size')).toBeNull();
+    const sizeChip = Array.from(fixture.nativeElement.querySelectorAll('.size-chip') as NodeListOf<HTMLButtonElement>)
+      .find((chip) => chip.textContent?.trim() === 'Medium') as HTMLButtonElement;
+    sizeChip.click();
+    fixture.detectChanges();
+    expect(component.form().sizeIds).toEqual([2]);
+    expect(sizeChip.getAttribute('aria-pressed')).toBe('true');
     const colorSelect = fixture.nativeElement.querySelector('#variant-color') as HTMLSelectElement;
     expect(Array.from(colorSelect.options).some((option) => option.value === '1' && option.textContent === 'Black')).toBe(true);
     colorSelect.value = '1';
@@ -765,41 +1064,43 @@ describe('ProductVariants edit action', () => {
     materialSelect.dispatchEvent(new Event('change', { bubbles: true }));
     expect(component.form().materialId).toBe(3);
     expect(typeof component.form().materialId).toBe('number');
-    component.form.set({
+    component.form.update((form) => ({
+      ...form,
       productId: '4',
       name: ' Black Leather Medium ',
-      sku: '',
-      barcode: '',
-      size: '',
-      sizeId: component.form().sizeId,
       color: 'Black',
-      colorId: component.form().colorId,
       material: 'Leather',
-      materialId: component.form().materialId,
       weight: '1.2',
       price: '2499',
       stock: '50',
-      status: 'ACTIVE',
-    });
-    component.selectedImage.set(new File(['image'], 'black_leather.png', { type: 'image/png' }));
+    }));
 
+    // Without an image the variant is not saved.
+    component.save();
+    expect(component.isSubmitting()).toBe(false);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Please complete all required fields and select at least one variant image.');
+    http.expectNone((req) => req.url.endsWith('/product_variant/insert'));
+
+    pickImages(component, png('black_leather.png'));
     component.save();
     expect(component.isSubmitting()).toBe(true);
 
+    // The product's variants before the insert: an older variant of the same name and size must not get the images.
+    flushProductVariants(http, 4, [{ VARIANT_ID: 30, VARIANT_NAME: 'Black Leather Medium', PRODUCT_ID: 4, SIZE: 2 }]);
     const request = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
     expect(request.request.method).toBe('POST');
     expect(request.request.body).not.toHaveProperty('SKU');
     expect(request.request.body).toEqual({
       VARIANT_NAME: 'Black Leather Medium',
       BARCODE: null,
-      SIZE_ID: 2,
-      COLOUR_ID: 1,
-      MATERIAL_ID: 3,
+      SIZE: [2],
+      COLOR: 1,
+      MATERIAL: 3,
       WEIGHT: 1.2,
       PRICE: 2499,
       STOCK_QUANTITY: 50,
-      // CHANGED: the S3 key of the uploaded image (was the local file name).
-      VARIANT_IMAGE: UPLOADED_VARIANT_KEY,
+      VARIANT_IMAGE: null,
       PRODUCT_ID: 4,
       SELLER_ID: 1,
       SELLER_NAME: 'Arun Kumar',
@@ -814,13 +1115,141 @@ describe('ProductVariants edit action', () => {
       data: { SUCCES: 'SUCCES' },
     });
 
+    flushProductVariants(http, 4, [
+      { VARIANT_ID: 30, VARIANT_NAME: 'Black Leather Medium', PRODUCT_ID: 4, SIZE: 2 },
+      { VARIANT_ID: 40, VARIANT_NAME: 'Black Leather Medium', PRODUCT_ID: 4, SIZE: 2 },
+    ]);
+    const upload = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
+    expect(upload.request.method).toBe('POST');
+    const body = upload.request.body as FormData;
+    expect([body.get('PRODUCT_ID'), body.get('VARIANT_ID')]).toEqual(['4', '40']);
+    expect((body.getAll('images') as File[]).map((file) => file.name)).toEqual(['black_leather.png']);
+    expect(component.isSubmitting()).toBe(true);
+    upload.flush({ status: 'SUCCESS', message: 'Variant images uploaded successfully' });
+
     expect(component.isSubmitting()).toBe(false);
     expect(component.dialog()).toBeNull();
-    expect(toast.showSuccess).toHaveBeenCalledWith('Product variant inserted successfully');
+    expect(toast.showSuccess).toHaveBeenCalledWith('Product variant inserted successfully. 1 image uploaded.');
     fixture.detectChanges();
     const refresh = http.expectOne((req) => req.url.endsWith('/product_variant/get'));
     expect(refresh.request.params.get('OFFSET')).toBe('0');
     refresh.flush({ status: 'SUCCESS', data: [] });
+  });
+
+  // CHANGED (new): several sizes make one variant record each; every record gets the picked images.
+  describe('Add Variant with several sizes', () => {
+    function flushSizes(): void {
+      http.expectOne((req) => req.url.endsWith('/colours/get')).flush({ status: 'SUCCESS', data: [] });
+      http.expectOne((req) => req.url.endsWith('/sizes/get')).flush({
+        status: 'SUCCESS',
+        data: [{ SIZE_ID: 1, SIZE_NAME: 'XS' }, { SIZE_ID: 2, SIZE_NAME: 'S' }, { SIZE_ID: 3, SIZE_NAME: 'M' }, { SIZE_ID: 4, SIZE_NAME: 'L' }],
+      });
+      http.expectOne((req) => req.url.endsWith('/materials/get')).flush({ status: 'SUCCESS', data: [] });
+      fixture.detectChanges();
+    }
+    function chip(name: string): HTMLButtonElement {
+      return Array.from(fixture.nativeElement.querySelectorAll('.size-chip') as NodeListOf<HTMLButtonElement>)
+        .find((button) => button.textContent?.trim() === name) as HTMLButtonElement;
+    }
+    function fillAndSave(sizes: string[], files: File[]): void {
+      component.openAdd();
+      flushSizes();
+      for (const size of sizes) chip(size).click();
+      fixture.detectChanges();
+      component.form.update((form) => ({ ...form, productId: '4', name: 'Lenovo Laptop', price: '65000', stock: '10', weight: '1.50' }));
+      pickImages(component, ...files);
+      component.save();
+      flushProductVariants(http, 4, [{ VARIANT_ID: 11, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 1 }]);
+    }
+    const uploads = () => http.match((req) => req.url.endsWith('/product_variant/images/insert'));
+
+    it('sends every size in SIZE and uploads the images to each created VARIANT_ID, one after another', () => {
+      fillAndSave(['M', 'XS', 'S'], [png('front.png'), png('back.png')]);
+      expect(fixture.nativeElement.textContent).toContain('One variant is created for each of the 3 sizes');
+
+      const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
+      // In the size list's order, whatever order they were clicked in.
+      expect(insert.request.body).toMatchObject({ VARIANT_NAME: 'Lenovo Laptop', SIZE: [1, 2, 3], VARIANT_IMAGE: null, WEIGHT: 1.5 });
+      insert.flush({ status: 'SUCCESS', message: 'Product variant inserted successfully', data: { SUCCES: 'SUCCES' } });
+
+      flushProductVariants(http, 4, [
+        { VARIANT_ID: 11, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 1 },
+        { VARIANT_ID: 15, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 1 },
+        { VARIANT_ID: 16, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 2 },
+        { VARIANT_ID: 17, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 3 },
+      ]);
+      const sent: string[] = [];
+      for (let index = 0; index < 3; index++) {
+        const open = uploads();
+        expect(open).toHaveLength(1);
+        const body = open[0].request.body as FormData;
+        sent.push(String(body.get('VARIANT_ID')));
+        expect((body.getAll('images') as File[]).map((file) => file.name)).toEqual(['front.png', 'back.png']);
+        fixture.detectChanges();
+        if (index === 0) expect(fixture.nativeElement.textContent).toContain('Uploading images (1 of 3)…');
+        open[0].flush({ status: 'SUCCESS' });
+      }
+
+      expect(sent).toEqual(['15', '16', '17']);
+      expect(toast.showSuccess).toHaveBeenCalledWith(
+        'Product variant inserted successfully. 2 images uploaded to each of its 3 sizes.',
+      );
+      expect(component.dialog()).toBeNull();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    it('uses the VARIANT_IDs the insert answer reports, without reading the variants again', () => {
+      fillAndSave(['XS', 'S'], [png('front.png')]);
+      http.expectOne((req) => req.url.endsWith('/product_variant/insert')).flush({
+        status: 'SUCCESS', message: 'Product variant inserted successfully',
+        data: [{ VARIANT_ID: 21, SIZE: 1 }, { VARIANT_ID: 22, SIZE: 2 }],
+      });
+
+      http.expectNone((req) => req.url.endsWith('/product_variant/get'));
+      for (const id of ['21', '22']) {
+        const open = uploads();
+        expect((open[0].request.body as FormData).get('VARIANT_ID')).toBe(id);
+        open[0].flush({ status: 'SUCCESS' });
+      }
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    it('closes after the insert even when some uploads fail, and says which part is missing', () => {
+      fillAndSave(['XS', 'S'], [png('front.png')]);
+      http.expectOne((req) => req.url.endsWith('/product_variant/insert'))
+        .flush({ status: 'SUCCESS', message: 'Product variant inserted successfully' });
+      flushProductVariants(http, 4, [
+        { VARIANT_ID: 15, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 1 },
+        { VARIANT_ID: 16, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 2 },
+      ]);
+      uploads()[0].flush({ message: 'S3 unavailable' }, { status: 502, statusText: 'Bad Gateway' });
+      uploads()[0].flush({ status: 'SUCCESS' });
+
+      expect(toast.showError).toHaveBeenCalledWith(
+        'Product variant inserted successfully. Its images could not be uploaded for 1 of its 2 sizes. S3 unavailable. Add them from the variant\'s Edit.',
+      );
+      // Never kept open: saving again would add the variant twice.
+      expect(component.dialog()).toBeNull();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    it('uploads nothing when the created variant cannot be found, and says so', () => {
+      fillAndSave(['XS'], [png('front.png')]);
+      http.expectOne((req) => req.url.endsWith('/product_variant/insert'))
+        .flush({ status: 'SUCCESS', message: 'Product variant inserted successfully' });
+      flushProductVariants(http, 4, [{ VARIANT_ID: 11, VARIANT_NAME: 'Lenovo Laptop', PRODUCT_ID: 4, SIZE: 1 }]);
+
+      expect(uploads()).toHaveLength(0);
+      expect(toast.showError).toHaveBeenCalledWith(
+        'Product variant inserted successfully. Its images could not be uploaded. The new variant record could not be found. Add them from the variant\'s Edit.',
+      );
+      expect(component.dialog()).toBeNull();
+      fixture.detectChanges();
+      http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+    });
   });
 
   it('omits size, color, and material when none are selected for Add Variant', () => {
@@ -833,6 +1262,7 @@ describe('ProductVariants edit action', () => {
       barcode: '',
       size: '—',
       sizeId: null,
+      sizeIds: [],
       color: '-',
       colorId: null,
       material: '_',
@@ -842,9 +1272,10 @@ describe('ProductVariants edit action', () => {
       stock: '34',
       status: 'ACTIVE',
     });
-    component.selectedImage.set(new File(['image'], 'variant.png', { type: 'image/png' }));
+    pickImages(component, png('variant.png'));
 
     component.save();
+    flushProductVariants(http, 4, []);
     const request = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
     for (const field of ['SIZE_ID', 'COLOUR_ID', 'MATERIAL_ID', 'SIZE', 'COLOR', 'MATERIAL']) {
       expect(request.request.body).not.toHaveProperty(field);
@@ -854,6 +1285,11 @@ describe('ProductVariants edit action', () => {
       message: 'Product variant inserted successfully',
       data: { SUCCES: 'SUCCES' },
     });
+    // A size-less insert makes one record without a size.
+    flushProductVariants(http, 4, [{ VARIANT_ID: 41, VARIANT_NAME: 'Black Leather', PRODUCT_ID: 4, SIZE: null }]);
+    const upload = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
+    expect((upload.request.body as FormData).get('VARIANT_ID')).toBe('41');
+    upload.flush({ status: 'SUCCESS' });
     fixture.detectChanges();
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
   });
@@ -867,7 +1303,8 @@ describe('ProductVariants edit action', () => {
       sku: 'SKU-LEATHER-M',
       barcode: '',
       size: '',
-      sizeId: 2,
+      sizeId: null,
+      sizeIds: [2],
       color: 'Black',
       colorId: 1,
       material: 'Leather',
@@ -877,9 +1314,10 @@ describe('ProductVariants edit action', () => {
       stock: '50',
       status: 'ACTIVE',
     });
-    component.selectedImage.set(new File(['image'], 'black_leather.png', { type: 'image/png' }));
+    pickImages(component, png('black_leather.png'));
     component.save();
 
+    flushProductVariants(http, 4, []);
     http.expectOne((req) => req.url.endsWith('/product_variant/insert')).flush({
       status: 'FAILURE',
       message: 'Product variant already exists.',
@@ -888,9 +1326,12 @@ describe('ProductVariants edit action', () => {
     expect(toast.showError).toHaveBeenCalledWith('Product variant already exists.');
     expect(component.dialog()).toBe('add');
     expect(component.isSubmitting()).toBe(false);
+    expect(component.pickedImages()).toHaveLength(1);
     http.expectNone((req) => req.url.endsWith('/product_variant/get'));
+    http.expectNone((req) => req.url.endsWith('/product_variant/images/insert'));
   });
 
+  // CHANGED: a failed read of the product's variants does not stop the insert.
   it('uses the configured seller identity without an authenticated session', () => {
     component.openAdd();
     flushVariantLookups(http);
@@ -900,7 +1341,8 @@ describe('ProductVariants edit action', () => {
       sku: 'SKU-LEATHER-M',
       barcode: '',
       size: '',
-      sizeId: 2,
+      sizeId: null,
+      sizeIds: [2],
       color: 'Black',
       colorId: 1,
       material: 'Leather',
@@ -910,10 +1352,12 @@ describe('ProductVariants edit action', () => {
       stock: '50',
       status: 'ACTIVE',
     });
-    component.selectedImage.set(new File(['image'], 'black_leather.png', { type: 'image/png' }));
+    pickImages(component, png('black_leather.png'));
 
     component.save();
 
+    http.expectOne((req) => req.url.endsWith('/product_variant/get') && req.params.get('PRODUCT_ID') === '4')
+      .flush('', { status: 503, statusText: 'Unavailable' });
     const request = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
     expect(request.request.body).toMatchObject({
       PRODUCT_ID: 4,
@@ -926,6 +1370,8 @@ describe('ProductVariants edit action', () => {
       message: 'Product variant inserted successfully',
       data: { SUCCES: 'SUCCES' },
     });
+    flushProductVariants(http, 4, [{ VARIANT_ID: 42, VARIANT_NAME: 'Black Leather Medium', PRODUCT_ID: 4, SIZE: 2 }]);
+    http.expectOne((req) => req.url.endsWith('/product_variant/images/insert')).flush({ status: 'SUCCESS' });
     expect(toast.showError).not.toHaveBeenCalled();
     fixture.detectChanges();
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
@@ -976,7 +1422,11 @@ describe('ProductVariants listing by role', () => {
     };
   }
 
-  afterEach(() => http.verify());
+  // CHANGED: rows without a VARIANT_IMAGE ask product_variant/images/get for their first image (answered here).
+  afterEach(() => {
+    flushImageReads(http);
+    http.verify();
+  });
 
   it('keeps the Admin request unchanged: LIMIT=5 with no product, variant or seller filter', async () => {
     await render('ADMIN');
@@ -1031,7 +1481,6 @@ describe('ProductVariants listing by role', () => {
       productOptions(): { label: string; value: string }[];
       productPlaceholder(): string;
       form: WritableSignal<VariantForm>;
-      selectedImage: WritableSignal<File | null>;
     }
     const page = (): DropdownHarness => fixture.componentInstance as unknown as DropdownHarness;
     // CHANGED: the Seller's dropdown request also sends STATUS=ACTIVE.
@@ -1080,12 +1529,17 @@ describe('ProductVariants listing by role', () => {
       fixture.detectChanges();
 
       page().form.update((form) => ({ ...form, productId: '17', name: 'Silver - 8GB', price: '45000', stock: '5' }));
-      page().selectedImage.set(new File(['image'], 'silver.png', { type: 'image/png' }));
+      pickImages(page(), png('silver.png'));
       page().save();
 
+      flushProductVariants(http, 17, []);
       const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
       expect(insert.request.body).toMatchObject({ PRODUCT_ID: 17, SELLER_ID: 24, VARIANT_NAME: 'Silver - 8GB' });
       insert.flush({ status: 'SUCCESS', message: 'Product variant inserted successfully' });
+      flushProductVariants(http, 17, [variantRow(50, 24)].map((row) => ({ ...row, PRODUCT_ID: 17, VARIANT_NAME: 'Silver - 8GB' })));
+      const upload = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
+      expect([(upload.request.body as FormData).get('PRODUCT_ID'), (upload.request.body as FormData).get('VARIANT_ID')]).toEqual(['17', '50']);
+      upload.flush({ status: 'SUCCESS' });
       fixture.detectChanges();
       http.expectOne('/api/product_variant/get?PRODUCT_ID=-1&VARIANT_ID=-1&SELLER_ID=24&LIMIT=10&OFFSET=0')
         .flush({ status: 'SUCCESS', data: [] });

@@ -1,7 +1,8 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Observable, ReplaySubject, catchError, map, shareReplay, tap, throwError } from 'rxjs';
-import { PaginatedResponse, Product, ProductVariantOption } from '@shared/models';
+import { PaginatedResponse, Product, ProductGalleryImage, ProductVariantOption } from '@shared/models';
+import { productImageUrl } from '@shared/utils/product-image-url';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
@@ -72,9 +73,105 @@ export interface ProductInsertPayload {
   CREATED_BY: number;
 }
 
-export interface ProductUpdatePayload extends ProductInsertPayload {
+// CHANGED: PRODUCT_IMAGE may be null (an Admin's update sends the stored PRODUCT_IMAGE as is, and a product can have none).
+export interface ProductUpdatePayload extends Omit<ProductInsertPayload, 'PRODUCT_IMAGE'> {
   PRODUCT_ID: number;
+  PRODUCT_IMAGE: string | null;
 }
+
+/**
+ * The text fields of Admin Add Product's multipart products/insert. There are no PRODUCT_IMAGE / PRODUCT_VIDEO paths
+ * (the image and video files themselves are sent: the backend uploads them to S3, records them and sets both) and no
+ * SELLER_ID (an Admin's product has none).
+ */
+// CHANGED (new)
+export type ProductFormFields = Omit<ProductInsertPayload, 'PRODUCT_IMAGE' | 'PRODUCT_VIDEO' | 'SELLER_ID' | 'CREATED_BY'>;
+
+/** The text fields of the multipart products/insert, in the order they are appended (CREATED_BY follows them). */
+// CHANGED (new)
+const PRODUCT_FORM_FIELDS: readonly (keyof ProductFormFields)[] = [
+  'PRODUCT_NAME', 'CATEGORY_ID', 'SUB_CATEGORY_ID', 'BRAND_ID', 'PRODUCT_DESCRIPTION', 'HSN_CODE', 'TAX_RATE',
+  'SELLING_PRICE', 'PRICE', 'DISCOUNT', 'STOCK_QUANTITY', 'MINIMUM_ORDER_QUANTITY', 'MAXIMUM_ORDER_QUANTITY',
+  'WEIGHT', 'LENGTH', 'WIDTH', 'HEIGHT',
+];
+/**
+ * Multipart keys of the product's files, as in the working Postman request: every image is appended under the same
+ * `images` key and every video under the same `videos` key.
+ */
+// CHANGED (new)
+const PRODUCT_IMAGES_FIELD = 'images';
+const PRODUCT_VIDEOS_FIELD = 'videos';
+
+/** A stored product image or video: its path (IMAGE_PATH / VIDEO_PATH) and the URL it is shown with. */
+// CHANGED (new)
+export interface ProductMediaFile {
+  path: string;
+  url: string;
+}
+
+/**
+ * One of a product's own stored images as Admin Edit Product lists it (products/get IMAGES, plus a PRODUCT_IMAGE that
+ * no IMAGES entry holds), shown like any product image (see ProductImageDisplayService).
+ */
+// CHANGED (new)
+export interface ProductImageRecord extends ProductGalleryImage {
+  /**
+   * PRODUCT_IMAGE_ID, which products/images/update and /delete need. Null for a PRODUCT_IMAGE saved before the
+   * IMAGES records existed: it is shown, but cannot be replaced or deleted on its own.
+   */
+  id: number | null;
+  /** IMAGE_PATH (or the PRODUCT_IMAGE path); '' when the API sent none. */
+  path: string;
+}
+
+/** One of a product's own stored videos as Admin Edit Product lists it (products/get VIDEOS, plus PRODUCT_VIDEO). */
+// CHANGED (new)
+export interface ProductVideoRecord {
+  /** PRODUCT_VIDEO_ID, which products/videos/update and /delete need; null for a PRODUCT_VIDEO without a record. */
+  id: number | null;
+  /** VIDEO_PATH (or the PRODUCT_VIDEO path); '' when the API sent none. */
+  path: string;
+  /** The URL it plays from (VIDEO_URL, or a legacy "uploads/..." path), or null when there is none. */
+  url: string | null;
+}
+
+/** What a product's image or video write sends and is about: the media kind and its multipart file key. */
+// CHANGED (new)
+export type ProductMediaKind = 'image' | 'video';
+
+/**
+ * The answer to a multipart products/insert: the success toast's text, the new product's ID and SKU, and the image
+ * and video records the API stored, each with its URL.
+ */
+// CHANGED (new)
+export interface ProductInsertResult {
+  message: string;
+  productId?: number;
+  sku?: string;
+  images: ProductMediaFile[];
+  videos: ProductMediaFile[];
+}
+
+/**
+ * products/delete's body: the product's own PRODUCT_ID, CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID, as its products/get
+ * row carries them. deleteProduct takes them as optional and sends nothing unless every one is a positive ID.
+ */
+// CHANGED (new)
+export interface ProductDeletePayload {
+  PRODUCT_ID: number;
+  CATEGORY_ID: number;
+  SUB_CATEGORY_ID: number;
+  BRAND_ID: number;
+}
+
+/** What each products/delete ID is called in the message when a product does not have it. */
+// CHANGED (new)
+const PRODUCT_DELETE_ID_NAMES: Readonly<Record<keyof ProductDeletePayload, string>> = {
+  PRODUCT_ID: 'product',
+  CATEGORY_ID: 'category',
+  SUB_CATEGORY_ID: 'subcategory',
+  BRAND_ID: 'brand',
+};
 
 export interface ProductDetails {
   PRODUCT_ID: number;
@@ -99,6 +196,21 @@ export interface ProductDetails {
   WIDTH: string;
   HEIGHT: string;
   HAS_VARIANTS?: boolean;
+  /**
+   * The product's stored images and videos (products/get IMAGES / VIDEOS, each with its URL), present only when the
+   * API sends at least one. Products added with several images and videos have them here.
+   */
+  // CHANGED (new)
+  IMAGES?: ProductMediaFile[];
+  VIDEOS?: ProductMediaFile[];
+  /**
+   * Admin Edit Product's lists: every stored image and video with its PRODUCT_IMAGE_ID / PRODUCT_VIDEO_ID (an entry
+   * without a URL is kept, so it can still be replaced or deleted), and a PRODUCT_IMAGE / PRODUCT_VIDEO that no record
+   * holds first, without an ID. Only the product's own media: a variant's images are never here.
+   */
+  // CHANGED (new)
+  IMAGE_RECORDS?: ProductImageRecord[];
+  VIDEO_RECORDS?: ProductVideoRecord[];
 }
 
 interface ProductLookupDefinition {
@@ -247,9 +359,15 @@ export function mapProduct(value: unknown): Product | null {
     typeof brandId === 'string' || typeof brandId === 'number'
       ? `brand-${brandId}`
       : undefined;
+  // CHANGED: without an IMAGE_URL, the URLs of the product's IMAGES (a product added with several images); its
+  // PRODUCT_IMAGE, when it is an S3 key, is still shown first (imageKey below).
+  const galleryUrls = productMediaFiles(value['IMAGES'] ?? value['images'], 'IMAGE_PATH', 'IMAGE_URL')
+    .map((image) => image.url);
   const images = typeof value['IMAGE_URL'] === 'string' && value['IMAGE_URL'].trim()
     ? [value['IMAGE_URL'].trim()]
-    : undefined;
+    : galleryUrls.length ? galleryUrls : undefined;
+  // CHANGED (new): the product's own IMAGES for the Product View's gallery (never a variant's image).
+  const galleryImages = productGalleryImages(value['IMAGES'] ?? value['images']);
   // CHANGED (new): optional display names; absent from the response today, so nothing changes until the API sends them.
   const categoryName = productFieldText(value['CATEGORY_NAME']).trim();
   const subCategoryName = productFieldText(value['SUB_CATEGORY_NAME']).trim();
@@ -257,6 +375,10 @@ export function mapProduct(value: unknown): Product | null {
   // CHANGED (new): an S3 image key from PRODUCT_IMAGE; legacy "uploads/..." paths are not included.
   const productImage = productFieldText(value['PRODUCT_IMAGE']).trim();
   const imageKey = isS3ImageKey(productImage) ? productImage : '';
+  // CHANGED (new): the numeric IDs (Admin All Products deletes a product by them).
+  const categoryIdNumber = positiveIdValue(categoryId);
+  const subCategoryIdNumber = positiveIdValue(value['SUB_CATEGORY_ID']);
+  const brandIdNumber = positiveIdValue(brandId);
   return {
     id: String(rawId),
     name,
@@ -297,11 +419,138 @@ export function mapProduct(value: unknown): Product | null {
     ...(imageKey ? { imageKey } : {}),
     // CHANGED (new)
     ...(productImage && !imageKey ? { imagePath: productImage } : {}),
+    // CHANGED (new)
+    ...(galleryImages.length ? { galleryImages } : {}),
+    // CHANGED (new)
+    ...(categoryIdNumber !== undefined ? { categoryId: categoryIdNumber } : {}),
+    ...(subCategoryIdNumber !== undefined ? { subCategoryId: subCategoryIdNumber } : {}),
+    ...(brandIdNumber !== undefined ? { brandId: brandIdNumber } : {}),
   };
+}
+
+/** A positive whole-number ID (a number or numeric text), else undefined. */
+// CHANGED (new)
+function positiveIdValue(value: unknown): number | undefined {
+  const id = numericValue(value);
+  return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
 function productFieldText(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+}
+
+/**
+ * The entries of an images / videos list (products/get IMAGES / VIDEOS, or a multipart insert's answer) that can be
+ * shown: `{ IMAGE_PATH, IMAGE_URL }` (or VIDEO_…) with an http(s) URL, or a bare URL. Anything else is skipped: a
+ * stored path alone has no URL to show it with.
+ */
+// CHANGED (new)
+function productMediaFiles(value: unknown, pathField: string, urlField: string): ProductMediaFile[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry): ProductMediaFile[] => {
+    const url = (isRecord(entry) ? productFieldText(entry[urlField]) : productFieldText(entry)).trim();
+    if (!/^https?:\/\//i.test(url)) return [];
+    return [{ path: isRecord(entry) ? productFieldText(entry[pathField]).trim() : '', url }];
+  });
+}
+
+/**
+ * A products/get record's IMAGES (`[{ PRODUCT_IMAGE_ID, IMAGE_PATH, IMAGE_URL }]`, the product's own images; a
+ * variant's image is never one of them), each as its image is shown, in the API's order:
+ * - an IMAGE_PATH that is an S3 key ("<folder>/<file name>") by its signed URL, like PRODUCT_IMAGE;
+ * - otherwise by its http(s) IMAGE_URL (the backend's own keys, "products/<id>/images/<file>", have one folder too
+ *   many to be signed);
+ * - otherwise a legacy "uploads/..." IMAGE_PATH through the /uploads route.
+ * An entry with none of these has nothing to show and is skipped, as is a repeated one.
+ */
+// CHANGED (new)
+function productGalleryImages(value: unknown): ProductGalleryImage[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.flatMap((entry): ProductGalleryImage[] => {
+    const path = isRecord(entry) ? productFieldText(entry['IMAGE_PATH']).trim() : '';
+    const url = (isRecord(entry) ? productFieldText(entry['IMAGE_URL']) : productFieldText(entry)).trim();
+    const image: ProductGalleryImage | null = isS3ImageKey(path)
+      ? { imageKey: path }
+      : /^https?:\/\//i.test(url)
+        ? { imageUrl: url, ...(path ? { imagePath: path } : {}) }
+        : /^\/?uploads\//i.test(path) ? { imagePath: path } : null;
+    const id = image && (image.imageKey ?? image.imageUrl ?? image.imagePath ?? '');
+    if (!image || !id || seen.has(id)) return [];
+    seen.add(id);
+    return [image];
+  });
+}
+
+/** The first of `fields` the record has a non-empty text or number in, trimmed ('' when none). */
+// CHANGED (new)
+function firstFieldText(record: Record<string, unknown>, fields: readonly string[]): string {
+  for (const field of fields) {
+    const text = productFieldText(record[field]).trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+/** How a stored image path / URL is shown: an S3 key signed, else its http(s) URL, else a legacy "uploads/" path. */
+// CHANGED (new): the rule productGalleryImages applies to each IMAGES entry.
+function productImageSource(path: string, url: string): ProductGalleryImage {
+  if (isS3ImageKey(path)) return { imageKey: path };
+  if (/^https?:\/\//i.test(url)) return { imageUrl: url, ...(path ? { imagePath: path } : {}) };
+  return /^\/?uploads\//i.test(path) ? { imagePath: path } : {};
+}
+
+/**
+ * Admin Edit Product's image list (see ProductImageRecord): the IMAGES entries in the API's order, each with its
+ * PRODUCT_IMAGE_ID (IMAGE_ID / ID accepted), and first the product's PRODUCT_IMAGE when no entry holds that path (an
+ * image saved before the IMAGES records existed, e.g. products 1–9 on dev). An entry with an ID but nothing to show is
+ * kept (it can still be replaced or deleted); a repeated ID or image is skipped.
+ */
+// CHANGED (new)
+function productImageRecords(value: unknown, productImage: string): ProductImageRecord[] {
+  const seen = new Set<string>();
+  const records = (Array.isArray(value) ? value : []).flatMap((entry): ProductImageRecord[] => {
+    if (!isRecord(entry)) return [];
+    const id = positiveIdValue(entry['PRODUCT_IMAGE_ID'] ?? entry['IMAGE_ID'] ?? entry['ID']) ?? null;
+    const path = firstFieldText(entry, ['IMAGE_PATH', 'PRODUCT_IMAGE']);
+    const source = productImageSource(path, firstFieldText(entry, ['IMAGE_URL', 'URL']));
+    const key = id !== null ? `id:${id}` : source.imageKey ?? source.imageUrl ?? source.imagePath ?? '';
+    if (!key || seen.has(key)) return [];
+    seen.add(key);
+    return [{ id, path, ...source }];
+  });
+  const main = productImage.trim();
+  if (!main || records.some((record) => record.path === main)) return records;
+  const source = productImageSource(main, /^https?:\/\//i.test(main) ? main : '');
+  return source.imageKey || source.imageUrl || source.imagePath ? [{ id: null, path: main, ...source }, ...records] : records;
+}
+
+/** A stored video's URL: its http(s) URL, else a legacy "uploads/..." path through the /uploads route, else null. */
+// CHANGED (new)
+function productVideoUrl(path: string, url: string): string | null {
+  if (/^https?:\/\//i.test(url)) return url;
+  if (/^https?:\/\//i.test(path)) return path;
+  return /^\/?uploads\//i.test(path) ? productImageUrl(path) ?? null : null;
+}
+
+/** Admin Edit Product's video list, built like productImageRecords from VIDEOS (PRODUCT_VIDEO_ID) and PRODUCT_VIDEO. */
+// CHANGED (new): the VIDEOS entry fields are assumed like IMAGES' (no dev product had a video on 2026-12-09).
+function productVideoRecords(value: unknown, productVideo: string): ProductVideoRecord[] {
+  const seen = new Set<string>();
+  const records = (Array.isArray(value) ? value : []).flatMap((entry): ProductVideoRecord[] => {
+    if (!isRecord(entry)) return [];
+    const id = positiveIdValue(entry['PRODUCT_VIDEO_ID'] ?? entry['VIDEO_ID'] ?? entry['ID']) ?? null;
+    const path = firstFieldText(entry, ['VIDEO_PATH', 'PRODUCT_VIDEO']);
+    const url = productVideoUrl(path, firstFieldText(entry, ['VIDEO_URL', 'URL']));
+    const key = id !== null ? `id:${id}` : url ?? '';
+    if (!key || seen.has(key)) return [];
+    seen.add(key);
+    return [{ id, path, url }];
+  });
+  const main = productVideo.trim();
+  if (!main || records.some((record) => record.path === main)) return records;
+  const url = productVideoUrl(main, '');
+  return url ? [{ id: null, path: main, url }, ...records] : records;
 }
 
 function mapProductDetailsResponse(response: unknown, requestedId: number): ProductDetails | null {
@@ -333,6 +582,9 @@ function mapProductDetailsResponse(response: unknown, requestedId: number): Prod
   const rawHasVariants = record['HAS_VARIANTS'] ?? record['HAS_VARIANT'];
   const hasVariants = rawHasVariants === true || rawHasVariants === 1 ||
     (typeof rawHasVariants === 'string' && ['TRUE', '1', 'YES'].includes(rawHasVariants.trim().toUpperCase()));
+  // CHANGED (new)
+  const images = productMediaFiles(record['IMAGES'] ?? record['images'], 'IMAGE_PATH', 'IMAGE_URL');
+  const videos = productMediaFiles(record['VIDEOS'] ?? record['videos'], 'VIDEO_PATH', 'VIDEO_URL');
   return {
     PRODUCT_ID: productId,
     PRODUCT_NAME: productFieldText(record['PRODUCT_NAME']),
@@ -356,6 +608,12 @@ function mapProductDetailsResponse(response: unknown, requestedId: number): Prod
     WIDTH: productFieldText(record['WIDTH']),
     HEIGHT: productFieldText(record['HEIGHT']),
     ...(rawHasVariants !== undefined && rawHasVariants !== null ? { HAS_VARIANTS: hasVariants } : {}),
+    // CHANGED (new)
+    ...(images.length ? { IMAGES: images } : {}),
+    ...(videos.length ? { VIDEOS: videos } : {}),
+    // CHANGED (new)
+    IMAGE_RECORDS: productImageRecords(record['IMAGES'] ?? record['images'], productFieldText(record['PRODUCT_IMAGE'])),
+    VIDEO_RECORDS: productVideoRecords(record['VIDEOS'] ?? record['videos'], productFieldText(record['PRODUCT_VIDEO'])),
   };
 }
 
@@ -479,7 +737,9 @@ function productInsertMessage(response: unknown): string {
   }
 
   const status = response['status'] ?? response['STATUS'];
-  const normalizedStatus = typeof status === 'string' || typeof status === 'number'
+  // CHANGED (new): a boolean (or 1 / 0) status, as in `{ status: true, message: "Product inserted successfully" }`.
+  const statusFlag = status === true || status === 1 ? true : status === false || status === 0 ? false : undefined;
+  const normalizedStatus = statusFlag === undefined && (typeof status === 'string' || typeof status === 'number')
     ? String(status).trim().toUpperCase()
     : undefined;
   const messageValue = response['message'] ?? response['MESSAGE'] ?? response['error'] ?? response['ERROR'];
@@ -496,9 +756,10 @@ function productInsertMessage(response: unknown): string {
   const successFlag = response['success'] ?? response['SUCCESS'];
   const hasSuccessFlag = successFlag === true || successFlag === 1 ||
     (typeof successFlag === 'string' && ['TRUE', '1', 'SUCCESS'].includes(successFlag.trim().toUpperCase()));
-  const hasSuccessfulStatus = normalizedStatus !== undefined &&
-    ['SUCCESS', 'OK', '200', '201'].includes(normalizedStatus);
+  const hasSuccessfulStatus = statusFlag === true || (normalizedStatus !== undefined &&
+    ['SUCCESS', 'OK', '200', '201'].includes(normalizedStatus));
   if (
+    statusFlag === false ||
     (normalizedStatus !== undefined && !['SUCCESS', 'OK', '200', '201'].includes(normalizedStatus)) ||
     (successFlag !== undefined && !hasSuccessFlag) ||
     response['error'] === true || response['ERROR'] === true || validationMessages.length > 0 ||
@@ -511,6 +772,36 @@ function productInsertMessage(response: unknown): string {
     return productAddedMessage(message);
   }
   throw new Error(message || 'The product API returned an unrecognized response.');
+}
+
+/**
+ * A multipart products/insert's answer, `{ status: true, message, data: { PRODUCT_ID, PRODUCT_CODE_SKU, images:
+ * [{ IMAGE_PATH, IMAGE_URL }], videos: [{ VIDEO_PATH, VIDEO_URL }] } }` (IMAGES / VIDEOS accepted too): the message
+ * follows productInsertMessage's rules (a failed status, `errors` or a failure sentence is an error). A success without
+ * `data` still succeeds, with no image or video records to show.
+ */
+// CHANGED (new)
+function productInsertResult(response: unknown): ProductInsertResult {
+  let body = response;
+  if (typeof response === 'string' && response.trim().startsWith('{')) {
+    try {
+      body = JSON.parse(response);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  const message = productInsertMessage(body);
+  const data = isRecord(body) ? body['data'] ?? body['DATA'] : undefined;
+  if (!isRecord(data)) return { message, images: [], videos: [] };
+  const productId = positiveIdValue(data['PRODUCT_ID']);
+  const sku = productFieldText(data['PRODUCT_CODE_SKU']).trim();
+  return {
+    message,
+    ...(productId !== undefined ? { productId } : {}),
+    ...(sku ? { sku } : {}),
+    images: productMediaFiles(data['images'] ?? data['IMAGES'], 'IMAGE_PATH', 'IMAGE_URL'),
+    videos: productMediaFiles(data['videos'] ?? data['VIDEOS'], 'VIDEO_PATH', 'VIDEO_URL'),
+  };
 }
 
 function productUpdateMessage(response: unknown): string {
@@ -570,6 +861,142 @@ function productUpdateMessage(response: unknown): string {
     return message ?? 'Product updated successfully.';
   }
   throw new Error(message || 'The product API returned an unrecognized response.');
+}
+
+// CHANGED (new): the success toast's text when products/delete sends no sentence of its own.
+const PRODUCT_DELETED_MESSAGE = 'Product deleted successfully.';
+
+/** A products/delete sentence that reports a failure (the insert's failure words, "not found", "cannot"…). */
+// CHANGED (new)
+function isProductDeleteFailureMessage(message: string): boolean {
+  return isProductInsertFailureMessage(message) || /\b(?:not (?:found|deleted)|cannot|can't)\b/i.test(message);
+}
+
+/** A status or success flag that reports success: true, 1, 200, 201, or "SUCCESS" / "OK" / "TRUE"… as text. */
+// CHANGED (new)
+function isSuccessValue(value: unknown): boolean {
+  return value === true ||
+    ((typeof value === 'number' || typeof value === 'string') &&
+      ['SUCCESS', 'OK', '200', '201', 'TRUE', '1'].includes(String(value).trim().toUpperCase()));
+}
+
+/**
+ * products/delete's answer as the success toast's text: the API's message, or PRODUCT_DELETED_MESSAGE when it sends an
+ * empty body, no message or only a bare status ("SUCCESS", "OK", "200"). A failed `status` / `success`, `error: true`,
+ * validation `errors` or a failure sentence is an error carrying the API's own message. JSON or plain text, like the
+ * insert and update answers.
+ */
+// CHANGED (new)
+function productDeleteMessage(response: unknown): string {
+  if (response === null || response === undefined || response === true || response === 1) return PRODUCT_DELETED_MESSAGE;
+  if (typeof response === 'string') {
+    const body = response.trim();
+    if (!body) return PRODUCT_DELETED_MESSAGE;
+    if (body.startsWith('{') || body.startsWith('"')) {
+      let parsed: unknown = body;
+      try {
+        parsed = JSON.parse(body);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        // Not JSON: read as text below.
+      }
+      if (parsed !== body) return productDeleteMessage(parsed);
+    }
+    if (isProductDeleteFailureMessage(body)) throw new Error(body);
+    if (/^(?:SUCCESS|OK|200|201|TRUE)\.?$/i.test(body)) return PRODUCT_DELETED_MESSAGE;
+    if (/\b(?:deleted|removed)\b/i.test(body)) return body;
+    throw new Error(body);
+  }
+  if (!isRecord(response)) throw new Error('The product API returned an invalid response.');
+
+  const status = response['status'] ?? response['STATUS'];
+  const success = response['success'] ?? response['SUCCESS'];
+  const messageValue = response['message'] ?? response['MESSAGE'] ?? response['error'] ?? response['ERROR'];
+  const message = typeof messageValue === 'string' && messageValue.trim() ? messageValue.trim() : undefined;
+  const errors = response['errors'] ?? response['ERRORS'];
+  const validationMessages = (Array.isArray(errors) ? errors : isRecord(errors) ? Object.values(errors).flat() : [])
+    .filter((entry): entry is string => typeof entry === 'string' && !!entry.trim());
+  if (
+    (status !== undefined && !isSuccessValue(status)) ||
+    (success !== undefined && !isSuccessValue(success)) ||
+    response['error'] === true || response['ERROR'] === true || validationMessages.length > 0 ||
+    (message !== undefined && isProductDeleteFailureMessage(message))
+  ) {
+    throw new Error(validationMessages.join(' ') || message || 'The product could not be deleted.');
+  }
+  if (status === undefined && success === undefined && !(message && /\b(?:deleted|removed)\b/i.test(message))) {
+    throw new Error(message || 'The product API returned an unrecognized response.');
+  }
+  return message && !/^(?:SUCCESS|OK|200|201)\.?$/i.test(message) ? message : PRODUCT_DELETED_MESSAGE;
+}
+
+/** What a product image / video write is called in its messages. */
+// CHANGED (new)
+interface ProductMediaTexts {
+  /** Shown when the API sends no sentence of its own, e.g. "The product image was replaced successfully." */
+  succeeded: string;
+  /** Used when it fails without one, e.g. "The product image could not be replaced." */
+  failed: string;
+}
+
+// CHANGED (new)
+function productMediaTexts(kind: ProductMediaKind, action: 'replaced' | 'deleted'): ProductMediaTexts {
+  return {
+    succeeded: `The product ${kind} was ${action} successfully.`,
+    failed: `The product ${kind} could not be ${action}.`,
+  };
+}
+
+/**
+ * The answer of products/images|videos/update and /delete as the success toast's text: the API's sentence, or
+ * `texts.succeeded` when it sends none or only a bare status. A failed `status` / `success`, `error: true`, validation
+ * `errors` or a failure sentence is an error with the API's message. JSON or plain text, like products/delete.
+ */
+// CHANGED (new): the answers of these routes were never seen (no dev writes); the usual envelope is assumed.
+function productMediaMessage(response: unknown, texts: ProductMediaTexts): string {
+  if (response === null || response === undefined || response === true || response === 1) return texts.succeeded;
+  if (typeof response === 'string') {
+    const body = response.trim();
+    if (!body) return texts.succeeded;
+    if (body.startsWith('{') || body.startsWith('"')) {
+      let parsed: unknown = body;
+      try {
+        parsed = JSON.parse(body);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        // Not JSON: read as text below.
+      }
+      if (parsed !== body) return productMediaMessage(parsed, texts);
+    }
+    if (/^\s*</.test(body) || isProductDeleteFailureMessage(body)) throw new Error(/^\s*</.test(body) ? texts.failed : body);
+    return /^(?:SUCCESS|OK|200|201|TRUE)\.?$/i.test(body) ? texts.succeeded : body;
+  }
+  if (!isRecord(response)) throw new Error(texts.failed);
+
+  const status = response['status'] ?? response['STATUS'];
+  const success = response['success'] ?? response['SUCCESS'];
+  const messageValue = response['message'] ?? response['MESSAGE'] ?? response['error'] ?? response['ERROR'];
+  const message = typeof messageValue === 'string' && messageValue.trim() ? messageValue.trim() : undefined;
+  const errors = response['errors'] ?? response['ERRORS'];
+  const validationMessages = (Array.isArray(errors) ? errors : isRecord(errors) ? Object.values(errors).flat() : [])
+    .filter((entry): entry is string => typeof entry === 'string' && !!entry.trim());
+  if (
+    (status !== undefined && !isSuccessValue(status)) ||
+    (success !== undefined && !isSuccessValue(success)) ||
+    response['error'] === true || response['ERROR'] === true || validationMessages.length > 0 ||
+    (message !== undefined && isProductDeleteFailureMessage(message))
+  ) {
+    throw new Error(validationMessages.join(' ') || message || texts.failed);
+  }
+  if (status === undefined && success === undefined && !message) throw new Error(texts.failed);
+  return message && !/^(?:SUCCESS|OK|200|201)\.?$/i.test(message) ? message : texts.succeeded;
+}
+
+/** The reason a product media write cannot be sent (an ID, by its name, that is not a positive whole number), or null. */
+// CHANGED (new)
+function invalidMediaIds(ids: Readonly<Record<string, number>>): string | null {
+  const invalid = Object.entries(ids).find(([, value]) => !Number.isSafeInteger(value) || value <= 0);
+  return invalid ? `${invalid[0]} must be a positive whole number.` : null;
 }
 
 function findNumber(
@@ -898,6 +1325,40 @@ export class ProductCatalogService {
       .pipe(map(productInsertMessage));
   }
 
+  /**
+   * Admin Add Product: POST products/insert as multipart/form-data, like the working Postman request. The browser sets
+   * the Content-Type with its own boundary (none is set here). The body holds every product field as text (an empty
+   * optional field, i.e. a blank dimension, is left out), CREATED_BY (the logged-in user's USER_ID), then each image
+   * file under the same `images` key and each video file under the same `videos` key. The backend uploads the files to
+   * S3, records them and sets PRODUCT_IMAGE / PRODUCT_VIDEO, so nothing is uploaded to S3 before. There is no
+   * SELLER_ID: this is the Admin's request (a Seller's product is created by insertProduct). Resolves to the API's
+   * answer with the stored image and video records; the cached product pages are dropped, so listings ask again.
+   */
+  // CHANGED (new)
+  insertProductWithMedia(
+    fields: ProductFormFields,
+    images: readonly File[],
+    videos: readonly File[] = [],
+  ): Observable<ProductInsertResult> {
+    const createdBy = this.auth.userId();
+    if (createdBy === undefined) {
+      return throwError(() => new Error('A valid authenticated user ID is required to create a product.'));
+    }
+    if (!images.length) return throwError(() => new RangeError('At least one product image is required.'));
+    const body = new FormData();
+    for (const name of PRODUCT_FORM_FIELDS) {
+      const value = fields[name];
+      if (value !== null && value !== undefined) body.append(name, String(value));
+    }
+    body.append('CREATED_BY', String(createdBy));
+    for (const image of images) body.append(PRODUCT_IMAGES_FIELD, image, image.name);
+    for (const video of videos) body.append(PRODUCT_VIDEOS_FIELD, video, video.name);
+    return this.api.post<unknown>(API_ENDPOINTS.products.insert, body).pipe(
+      map(productInsertResult),
+      tap(() => this.invalidatePageCache()),
+    );
+  }
+
   updateProduct(payload: Omit<ProductUpdatePayload, 'CREATED_BY'>): Observable<string> {
     if (!Number.isSafeInteger(payload.PRODUCT_ID) || payload.PRODUCT_ID <= 0) {
       return throwError(() => new RangeError('Product ID must be a positive safe integer.'));
@@ -912,6 +1373,80 @@ export class ProductCatalogService {
         map(productUpdateMessage),
         tap(() => this.invalidatePageCache()),
       );
+  }
+
+  /**
+   * Admin All Products' Delete: DELETE products/delete `{ PRODUCT_ID, CATEGORY_ID, SUB_CATEGORY_ID, BRAND_ID }`, the
+   * product's own IDs. No ID is guessed: when one is missing or not a positive whole number, nothing is sent and the
+   * error names it. Resolves to the success toast's text; the cached product pages are dropped, so the listing (and a
+   * search's product reads) ask the API again.
+   */
+  // CHANGED (new)
+  deleteProduct(ids: Partial<ProductDeletePayload>): Observable<string> {
+    const names = Object.keys(PRODUCT_DELETE_ID_NAMES) as (keyof ProductDeletePayload)[];
+    const missing = names.find((name) => positiveIdValue(ids[name]) === undefined);
+    if (missing) {
+      return throwError(() => new RangeError(
+        `This product has no valid ${PRODUCT_DELETE_ID_NAMES[missing]} ID, so it cannot be deleted.`,
+      ));
+    }
+    const payload: ProductDeletePayload = {
+      PRODUCT_ID: ids.PRODUCT_ID!,
+      CATEGORY_ID: ids.CATEGORY_ID!,
+      SUB_CATEGORY_ID: ids.SUB_CATEGORY_ID!,
+      BRAND_ID: ids.BRAND_ID!,
+    };
+    // CHANGED: DELETE with the JSON body (was POST), as the 2026-12-09 spec says.
+    return this.api
+      .deleteText(API_ENDPOINTS.products.delete, payload)
+      .pipe(
+        map(productDeleteMessage),
+        tap(() => this.invalidatePageCache()),
+      );
+  }
+
+  // CHANGED: insertProductMedia (POST products/images|videos/insert) was removed: dev has no such route (404 "Cannot
+  // POST", 2026-12-09). Media is added only when a product is created (insertProductWithMedia, products/insert).
+
+  /**
+   * Replaces one stored image or video of a product with `file`: PUT products/images/update (PRODUCT_ID,
+   * PRODUCT_IMAGE_ID, the file under `images`) or products/videos/update (PRODUCT_ID, PRODUCT_VIDEO_ID, the file under
+   * `videos`), as multipart/form-data. Nothing is sent without a valid ID.
+   */
+  // CHANGED (new)
+  replaceProductMedia(kind: ProductMediaKind, productId: number, mediaId: number, file: File): Observable<string> {
+    const invalid = invalidMediaIds({ 'Product ID': productId, [`The ${kind}'s ID`]: mediaId });
+    if (invalid) return throwError(() => new RangeError(invalid));
+    const body = new FormData();
+    body.append('PRODUCT_ID', String(productId));
+    body.append(kind === 'image' ? 'PRODUCT_IMAGE_ID' : 'PRODUCT_VIDEO_ID', String(mediaId));
+    body.append(kind === 'image' ? PRODUCT_IMAGES_FIELD : PRODUCT_VIDEOS_FIELD, file, file.name);
+    return this.api.put<unknown>(this.mediaEndpoints(kind).update, body).pipe(
+      map((response) => productMediaMessage(response, productMediaTexts(kind, 'replaced'))),
+      tap(() => this.invalidatePageCache()),
+    );
+  }
+
+  /**
+   * Deletes one stored image or video of a product, never the product or its other media: DELETE products/images/delete
+   * `{ PRODUCT_ID, PRODUCT_IMAGE_ID }` or products/videos/delete `{ PRODUCT_ID, PRODUCT_VIDEO_ID }` (JSON body).
+   */
+  // CHANGED (new)
+  deleteProductMedia(kind: ProductMediaKind, productId: number, mediaId: number): Observable<string> {
+    const invalid = invalidMediaIds({ 'Product ID': productId, [`The ${kind}'s ID`]: mediaId });
+    if (invalid) return throwError(() => new RangeError(invalid));
+    const body = kind === 'image'
+      ? { PRODUCT_ID: productId, PRODUCT_IMAGE_ID: mediaId }
+      : { PRODUCT_ID: productId, PRODUCT_VIDEO_ID: mediaId };
+    return this.api.deleteText(this.mediaEndpoints(kind).delete, body).pipe(
+      map((response) => productMediaMessage(response, productMediaTexts(kind, 'deleted'))),
+      tap(() => this.invalidatePageCache()),
+    );
+  }
+
+  // CHANGED (new)
+  private mediaEndpoints(kind: ProductMediaKind) {
+    return kind === 'image' ? API_ENDPOINTS.products.images : API_ENDPOINTS.products.videos;
   }
 
   loadProductById(productId: string | number): Observable<ProductDetails | null> {

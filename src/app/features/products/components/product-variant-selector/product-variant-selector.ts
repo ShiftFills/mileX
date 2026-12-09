@@ -171,6 +171,19 @@ export function variantStockStatus(stock: number): { label: string; tone: BadgeT
   return { label: 'In stock', tone: 'success' };
 }
 
+/**
+ * The main product as a card before the variant cards: its own image, name, price and stock (in stock, and the units
+ * left when the product sends them).
+ */
+// CHANGED (new)
+export interface MainProductOption {
+  name: string;
+  image: string;
+  price: number;
+  inStock: boolean;
+  stockLeft?: number;
+}
+
 const CSS_WIDE_KEYWORDS = new Set(['inherit', 'initial', 'unset', 'revert', 'currentcolor']);
 
 /** A CSS colour for a colour swatch: a hex COLOR, else the colour name (or its last word, "Navy Blue" -> blue). */
@@ -287,6 +300,15 @@ export class ProductVariantSelector {
   /** Emits the SIZE_ID chosen from sizeOptions. */
   // CHANGED (new)
   readonly sizeIdChange = output<number>();
+  /**
+   * The main product, shown as the first card (selected while no variant is, selectedId null); null: no such card.
+   * Shown only with the variant cards.
+   */
+  // CHANGED (new)
+  readonly mainProduct = input<MainProductOption | null>(null);
+  /** The main product card was clicked. */
+  // CHANGED (new)
+  readonly mainSelected = output<void>();
 
   protected readonly selected = computed(
     () => this.variants().find((variant) => variant.id === this.selectedId()) ?? null,
@@ -345,6 +367,25 @@ export class ProductVariantSelector {
       stock: variantStockStatus(variant.stock),
     })),
   );
+  /** The main product card, with its stock note; null without a main product. */
+  // CHANGED (new)
+  protected readonly mainCard = computed(() => {
+    const main = this.mainProduct();
+    if (!main) return null;
+    const left = main.stockLeft;
+    const stock = !main.inStock
+      ? variantStockStatus(0)
+      : left !== undefined && left > 0
+        ? variantStockStatus(left)
+        : { label: 'In stock', tone: 'success' as BadgeTone };
+    return { ...main, stock, selected: this.selectedId() === null };
+  });
+  /** The name after "Variant:": the chosen variant's, else the main product's while its card is selected. */
+  // CHANGED (new)
+  protected readonly chosenName = computed(() => {
+    const main = this.mainCard();
+    return this.chosen()?.name || (main?.selected ? main.name : '');
+  });
 
   /** Variants whose image failed to load; their cards show the fallback image. */
   private readonly brokenImages = signal<ReadonlySet<string>>(new Set());

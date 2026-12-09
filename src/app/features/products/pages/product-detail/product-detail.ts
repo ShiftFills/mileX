@@ -1,6 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { CurrencyPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
@@ -8,10 +8,10 @@ import { CHECKOUT_CART_ID_PARAM } from '@core/constants/checkout';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
-import { ProductImageDisplayService } from '@core/services/product-image-display.service';
+import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { StorageService } from '@core/services/storage.service';
 import { ToastService } from '@core/services/toast.service';
-import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
+import { ProductVariant, ProductVariantService, VariantImage } from '@features/admin/services/product-variant.service';
 import { Size, SizeManagementService } from '@features/admin/services/size-management.service';
 import { CartImageChoice, cartImageChoice, withCartImage } from '@features/cart/services/cart-image-choice.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
@@ -24,11 +24,12 @@ import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { CartInsertPayload, CartItem, Product } from '@shared/models';
-import { EMPTY, catchError, distinctUntilChanged, finalize, forkJoin, map, of, switchMap, tap } from 'rxjs';
+import { EMPTY, Subject, catchError, distinctUntilChanged, finalize, forkJoin, map, mergeMap, of, switchMap, tap } from 'rxjs';
 import { ProductGallery } from '../../components/product-gallery/product-gallery';
 import { ProductInfoNames, ProductInfoTabs } from '../../components/product-info-tabs/product-info-tabs';
 import { ProductVariantDetails } from '../../components/product-variant-details/product-variant-details';
 import {
+  MainProductOption,
   ProductVariantSelector,
   SizeOption,
   VariantChoice,
@@ -93,6 +94,31 @@ interface SizeList {
 // CHANGED (new)
 function isAuthError(error: unknown): boolean {
   return error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403);
+}
+
+/** One variant's product_variant/images/get answer: its images once read ([] when it had none or failed). */
+// CHANGED (new)
+interface VariantGallery {
+  status: 'loading' | 'done';
+  images: readonly VariantImage[];
+}
+
+/** Keys a variant's images by product and variant, so another product's answer is never shown. */
+// CHANGED (new)
+function variantGalleryKey(productId: string, variantId: string): string {
+  return `${productId}:${variantId}`;
+}
+
+/** True when the source has an image (S3 key, path or URL) to show. */
+// CHANGED (new)
+function hasImage(source: ProductImageSource): boolean {
+  return !!(source.imageKey || source.imagePath || source.imageUrl);
+}
+
+/** What an image is stored as (S3 key, else path, else URL): the same file twice has the same reference. */
+// CHANGED (new)
+function imageRef(source: ProductImageSource): string {
+  return source.imageKey ?? source.imagePath ?? source.imageUrl ?? '';
 }
 
 /** DISCOUNT, TAX and TOTAL_AMOUNT sent to shopping_cart/insert. */
@@ -360,9 +386,11 @@ export class ProductDetail {
   });
   /**
    * The variant the customer selected; null for the main product. The page opens on the main product (its image,
-   * price, stock and details); a variant is selected only by the customer: its card, a colour / size / material, or
-   * its gallery thumbnail (pickImage). The main image's thumbnail goes back to the main product.
+   * price, stock and details); a variant is selected only by the customer: its card, or a colour / size / material.
+   * The main product card goes back to the main product.
    */
+  // CHANGED: gallery thumbnails no longer select (pickImage); the main product card does what the main image's
+  // thumbnail did.
   // CHANGED: no variant is selected by default any more (it was the first in stock), so the main product's price and
   // details show, and Add to Cart / Buy Now send PRODUCT_VARIANT_ID null until the customer selects a variant.
   protected readonly selectedVariant = computed(
@@ -536,33 +564,94 @@ export class ProductDetail {
   // CHANGED: the product's own image, then every variant's image, from the start (thumbnails), in a fixed order;
   // the image shown is galleryImage. Equal lists count as unchanged, so an unrelated S3 URL arriving (e.g. a related
   // product's) does not move the gallery off the image the customer is looking at.
+  // CHANGED: all the product's own images first (PRODUCT_IMAGE, then its other products/get IMAGES:
+  // productImageUrls), then every variant's image. Nothing is shown while the product's own image loads, so the big
+  // image never opens on another one.
+  // CHANGED: only the selection's own images (shownSources): the main product's (PRODUCT_IMAGE and its IMAGES) or the
+  // selected variant's (VARIANT_IMAGE and its product_variant/images/get images), never both and never another
+  // variant's. The user reported the main product's gallery listing every variant's image (iPhone 17 showed variant
+  // 8's logo and variant 2's purple phone). A selection without an image shows the placeholder. Nothing is shown while
+  // the selection's first image loads, so the big image never opens on another one.
   protected readonly images = computed(
     () => {
-      if (!this.product()) return [];
-      const urls = this.variantImageUrls();
-      const all = [this.productImage(), ...this.variants().map((variant) => urls.get(variant.id))];
-      return [...new Set(all.filter((image): image is string => !!image))];
+      const sources = this.shownSources();
+      const first = sources.find(hasImage);
+      if (first && this.productImages.loading(first)) return [];
+      const urls = sources.map((source) => this.productImages.src(source));
+      return [...new Set(urls.filter((image): image is string => !!image))];
     },
     { equal: (a, b) => a.length === b.length && a.every((image, index) => image === b[index]) },
   );
+  // CHANGED: productImageUrls is gone: images reads the selection's sources (shownSources).
   /**
-   * The image the gallery shows: the selected variant's, else '' (the first image: the product's own, or a variant's
-   * when the product has none, which does not select that variant). A selected variant without an image shows the
-   * product's.
+   * Where each of the product's own gallery images comes from: the product itself (PRODUCT_IMAGE), then its
+   * products/get IMAGES that are not PRODUCT_IMAGE again (the backend records the first uploaded file as both).
+   */
+  // CHANGED (new)
+  private readonly gallerySources = computed<ProductImageSource[]>(() => {
+    const item = this.product();
+    if (!item) return [];
+    const ownPath = item.imageKey ?? item.imagePath;
+    const others = (item.galleryImages ?? []).filter((image) => !ownPath || (image.imageKey ?? image.imagePath) !== ownPath);
+    return [item, ...others];
+  });
+  /**
+   * Each selected variant's product_variant/images/get answer, by variantGalleryKey. Read once per variant the customer
+   * selects (and again when the product is opened again); a failed read counts as no images.
+   */
+  // CHANGED (new): a variant's own images, kept apart from the product's (gallerySources).
+  private readonly variantGalleries = signal<ReadonlyMap<string, VariantGallery>>(new Map());
+  private readonly variantGalleryRequests = new Subject<{ key: string; productId: number; variantId: number }>();
+  /**
+   * Where each of the selected variant's gallery images comes from: its own VARIANT_IMAGE, then its
+   * product_variant/images/get images that are not VARIANT_IMAGE again. Empty for the main product.
+   */
+  // CHANGED (new)
+  private readonly variantGallerySources = computed<ProductImageSource[]>(() => {
+    const variant = this.selectedVariant();
+    if (!variant) return [];
+    const own = variantImageSource(variant);
+    const ownRef = imageRef(own);
+    const others = (this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.images ?? []).filter(
+      (image) => !ownRef || imageRef(image) !== ownRef,
+    );
+    return [own, ...others];
+  });
+  /** The images of what is selected: the selected variant's own, else the main product's own. */
+  // CHANGED (new)
+  private readonly shownSources = computed(() =>
+    this.selectedVariant() ? this.variantGallerySources() : this.gallerySources(),
+  );
+  /**
+   * The image the gallery shows: the one the customer moved to (pickImage), else '' (the first of images). Back to
+   * the first whenever the selection changes (another variant, or the main product) and for another product.
    */
   // CHANGED (new)
   // CHANGED: the selected variant (galleryVariant is gone).
-  protected readonly galleryImage = computed(() => {
-    const variant = this.selectedVariant();
-    return (variant && this.variantImageUrls().get(variant.id)) || '';
+  // CHANGED: else the product image the customer picked (pickedImage).
+  // CHANGED: was the selected variant's image, else pickedImage: the gallery now lists only the selection's images,
+  // so the image the customer moved to is enough, and a thumbnail no longer changes the selection.
+  protected readonly galleryImage = linkedSignal<string | null, string>({
+    source: this.selectedVariantId,
+    computation: () => '',
   });
-  /** True while the product's or the shown variant's S3 URL is loading. */
+  /** True while one of the selection's images, or the selected variant's image list, is loading. */
   // CHANGED (new)
   // CHANGED: the selected variant's (galleryVariant is gone).
+  // CHANGED: any of the product's own gallery images (gallerySources).
+  // CHANGED: the selection's (shownSources), and the selected variant's product_variant/images/get.
   protected readonly imagesLoading = computed(() => {
-    const item = this.product();
     const variant = this.selectedVariant();
-    return !!item && (this.productImages.loading(item) || (!!variant && this.productImages.loading(variantImageSource(variant))));
+    return this.shownSources().some((source) => this.productImages.loading(source)) ||
+      (!!variant && this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.status !== 'done');
+  });
+  /** The main product's card, first among the variant cards: its own image, name, price and stock. */
+  // CHANGED (new): the user chose a main product card, so the main product can be selected again from the cards.
+  protected readonly mainOption = computed<MainProductOption | null>(() => {
+    const item = this.product();
+    return item
+      ? { name: item.name, image: this.variantFallbackImage(), price: item.price, inStock: item.inStock, stockLeft: item.stockLeft }
+      : null;
   });
   protected readonly colorName = computed(() => this.selectedColor() ?? this.product()?.colors?.[0]?.name ?? '');
   // CHANGED: limited by the selected variant's stock when there is one.
@@ -600,6 +689,27 @@ export class ProductDetail {
       const related = this.related();
       untracked(() => this.productImages.show(related));
     });
+    // CHANGED (new): the selected variant's own images (product_variant/images/get), read once per variant.
+    effect(() => {
+      const variant = this.selectedVariant();
+      const productId = this.id();
+      if (variant) untracked(() => this.loadVariantGallery(productId, variant.id));
+    });
+    this.variantGalleryRequests
+      .pipe(
+        mergeMap(({ key, productId, variantId }) =>
+          this.variantService.loadVariantImages(productId, variantId).pipe(
+            // A variant whose images cannot be read shows its VARIANT_IMAGE alone (or the placeholder).
+            catchError(() => of<VariantImage[]>([])),
+            tap((images) => {
+              this.productImages.show(images);
+              this.variantGalleries.update((galleries) => new Map(galleries).set(key, { status: 'done', images }));
+            }),
+          ),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe();
     // CHANGED (new): a Buy Now started before signing in carries on once this product and its options are loaded.
     // CHANGED: an Add to Cart too.
     // CHANGED: and once its category is known (it decides whether a size is needed).
@@ -632,7 +742,8 @@ export class ProductDetail {
             tap((item) => {
               this.loadedProduct.set(item);
               // CHANGED (new): the product image's signed S3 URL (cached app-wide while valid).
-              if (item) this.productImages.show([item]);
+              // CHANGED: and its other gallery images' (products/get IMAGES).
+              if (item) this.productImages.show([item, ...(item.galleryImages ?? [])]);
               this.productStatus.set('success');
             }),
             // CHANGED: a fixed message (it showed the backend's text).
@@ -652,6 +763,7 @@ export class ProductDetail {
       .pipe(
         switchMap(({ id }) => {
           this.loadedVariants.set([]);
+          this.variantGalleries.set(new Map()); // CHANGED (new): read again for this visit
           this.selectedVariantId.set(null);
           // CHANGED (new): a product with sizes waits for the customer's size (the default variant only sets the colour).
           this.sizeChosen.set(false);
@@ -763,6 +875,7 @@ export class ProductDetail {
    * send PRODUCT_VARIANT_ID null. A size chosen from the size list is cleared, as for another variant.
    */
   // CHANGED (new): the main image's thumbnail (pickImage).
+  // CHANGED: the main product card (the thumbnails no longer select); the gallery goes back to the product's images.
   protected selectMainProduct(): void {
     if (this.selectedVariantId() === null) return;
     this.selectedVariantId.set(null);
@@ -774,23 +887,26 @@ export class ProductDetail {
   }
 
   /**
-   * The customer moved the gallery to an image (a thumbnail or an arrow): the main image selects the main product, a
-   * variant's image selects that variant, as its card does. When several variants share the image (one colour in
-   * several sizes), the selected one is kept if it is one of them, else the first in stock is selected as a colour:
-   * the customer chooses its size next.
+   * Reads a variant's own images (product_variant/images/get) unless they are read or being read for this visit.
+   */
+  // CHANGED (new)
+  private loadVariantGallery(productId: string, variantId: string): void {
+    const key = variantGalleryKey(productId, variantId);
+    if (this.variantGalleries().has(key)) return;
+    this.variantGalleries.update((galleries) => new Map(galleries).set(key, { status: 'loading', images: [] }));
+    this.variantGalleryRequests.next({ key, productId: Number(productId), variantId: Number(variantId) });
+  }
+
+  /**
+   * The customer moved the gallery to an image (a thumbnail or an arrow). The gallery lists only the selection's own
+   * images, so this only changes the image shown; the main product card and the variant cards change the selection.
    */
   // CHANGED (new): the user asked that a variant's thumbnail selects it, so the image, price, details and cart agree.
+  // CHANGED: any of the product's own images (it has several now) selects the main product and stays shown.
+  // CHANGED: no longer selects anything: the thumbnails are the selection's own images (the main product's, or the
+  // selected variant's), so the large image and the thumbnails always belong to the same selection.
   protected pickImage(url: string): void {
-    if (url === this.productImage()) {
-      this.selectMainProduct();
-      return;
-    }
-    const urls = this.variantImageUrls();
-    const matching = this.variants().filter((variant) => urls.get(variant.id) === url);
-    if (!matching.length || matching.some((variant) => variant.id === this.selectedVariantId())) return;
-    const variant = matching.find((option) => option.stock > 0) ?? matching[0];
-    const sizeChosen = !variantHasSize(variant) || (matching.length === 1 && variant.stock > 0);
-    this.selectVariant({ id: variant.id, sizeChosen });
+    this.galleryImage.set(url);
   }
 
   /**
@@ -1032,11 +1148,12 @@ export class ProductDetail {
 
   /** A gallery image failed to display: its S3 URL gets one fresh URL (it may have expired), then it is dropped. */
   // CHANGED (new)
+  // CHANGED: any of the product's own images (gallerySources), or any variant's (each is a thumbnail).
+  // CHANGED: the selection's images (shownSources), or the main product's.
   protected galleryImageFailed(src: string): void {
-    const item = this.product();
-    const variant = this.selectedVariant();
-    if (item && src === this.productImage()) this.productImages.failed(item, src);
-    else if (variant && src === this.variantImageUrls().get(variant.id)) this.productImages.failed(variantImageSource(variant), src);
+    const source = [...this.shownSources(), ...this.gallerySources()]
+      .find((option) => this.productImages.src(option) === src);
+    if (source) this.productImages.failed(source, src);
   }
 
   protected updatePincode(event: Event): void {
@@ -1399,6 +1516,7 @@ export class ProductDetail {
   }
 
   private resetSelection(): void {
+    this.galleryImage.set(''); // CHANGED (new)
     this.quantity.set(1);
     this.addedToCart.set(false);
     this.selectedColor.set(null);

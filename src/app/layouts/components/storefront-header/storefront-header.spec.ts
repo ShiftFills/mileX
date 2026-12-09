@@ -1,4 +1,5 @@
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, RouterOutlet, provideRouter } from '@angular/router';
@@ -8,6 +9,7 @@ import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { SearchModuleResults, SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
+import { LogoManagementService } from '@features/admin/services/logo-management.service';
 import { Product } from '@shared/models';
 import { StorefrontHeader } from './storefront-header';
 
@@ -32,6 +34,11 @@ const categoryServiceStub = {
     ]),
     getErrorMessage: () => 'Categories are unavailable.',
   },
+};
+// CHANGED (new): the brand logo (tested with the real service in "StorefrontHeader brand logo").
+const logoServiceStub = {
+  provide: LogoManagementService,
+  useValue: { activeLogo: () => null, loadActiveLogo: () => undefined },
 };
 
 @Component({ template: '' })
@@ -61,7 +68,7 @@ describe('StorefrontHeader account menu', () => {
         { path: 'checkout/address', children: [] },
         { path: 'auth/login', component: TestHomePage },
         { path: 'auth/register', component: TestHomePage },
-      ]), cartServiceStub, categoryServiceStub],
+      ]), cartServiceStub, categoryServiceStub, logoServiceStub],
     }).compileComponents();
     auth = TestBed.inject(AuthService);
     fixture = TestBed.createComponent(StorefrontHeader);
@@ -171,7 +178,7 @@ describe('StorefrontHeader auth navigation integration', () => {
     localStorage.clear();
     await TestBed.configureTestingModule({
       imports: [TestStorefrontShell],
-      providers: [provideRouter(appRoutes), cartServiceStub, categoryServiceStub],
+      providers: [provideRouter(appRoutes), cartServiceStub, categoryServiceStub, logoServiceStub],
     }).compileComponents();
 
     fixture = TestBed.createComponent(TestStorefrontShell);
@@ -240,6 +247,7 @@ describe('StorefrontHeader search suggestions', () => {
         provideRouter([{ path: 'products', children: [] }, { path: 'products/:id', children: [] }]),
         cartServiceStub,
         categoryServiceStub,
+        logoServiceStub,
         { provide: SearchService, useValue: { search } },
       ],
     }).compileComponents();
@@ -456,7 +464,7 @@ describe('StorefrontHeader Browse All Products menu', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [StorefrontHeader],
-      providers: [provideRouter([{ path: 'products', children: [] }]), cartServiceStub, categoryServiceStub],
+      providers: [provideRouter([{ path: 'products', children: [] }]), cartServiceStub, categoryServiceStub, logoServiceStub],
     }).compileComponents();
     fixture = TestBed.createComponent(StorefrontHeader);
     root = fixture.nativeElement as HTMLElement;
@@ -512,7 +520,7 @@ describe('StorefrontHeader mobile category popup', () => {
       providers: [provideRouter([
         { path: '', pathMatch: 'full', component: TestHomePage },
         { path: 'products', children: [] },
-      ]), cartServiceStub, categoryServiceStub],
+      ]), cartServiceStub, categoryServiceStub, logoServiceStub],
     }).compileComponents();
     fixture = TestBed.createComponent(StorefrontHeader);
     root = fixture.nativeElement as HTMLElement;
@@ -633,5 +641,170 @@ describe('StorefrontHeader mobile category popup', () => {
     const popup = root.querySelector('#category-popup') as HTMLElement;
     expect(popup.style.left).toBe('32px');
     expect(popup.style.top).toBe('232px');
+  });
+});
+
+// CHANGED (new): the active logo from Logo Management, with the default logo as the fallback.
+describe('StorefrontHeader brand logo', () => {
+  const DEFAULT_LOGO = 'images/Link%20-%20Brand%20Logo.svg';
+  const LOGO_URL = 'https://cdn.example.com/organization-logo/brand.png';
+  // CHANGED (new): Home's exact request, and LOGO_URL as shown: with the logo's last change (UPDATED_AT) as v.
+  // CHANGED: id=-1, of which Home shows the newest active logo (the user's choice; it was id=1).
+  const HOME_URL = '/api/logo/get?id=-1&status=1';
+  const SHOWN_URL = `${LOGO_URL}?v=${Date.parse('2026-12-09T05:16:57.000Z')}`;
+  let http: HttpTestingController;
+
+  function activeLogo(overrides: Record<string, unknown> = {}) {
+    return {
+      ORG_LOGO_ID: 3,
+      LOGO: 'organization-logo/brand.png',
+      LOGO_URL,
+      STATUS: 1,
+      CREATED_AT: '2026-12-09T05:02:38.000Z',
+      UPDATED_AT: '2026-12-09T05:16:57.000Z',
+      ...overrides,
+    };
+  }
+
+  async function createHeader(): Promise<{ fixture: ComponentFixture<StorefrontHeader>; brand: () => HTMLAnchorElement }> {
+    const fixture = TestBed.createComponent(StorefrontHeader);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    return { fixture, brand: () => root.querySelector('.store-header__brand') as HTMLAnchorElement };
+  }
+
+  const logoSrc = (brand: HTMLAnchorElement): string | null => brand.querySelector('img')?.getAttribute('src') ?? null;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    await TestBed.configureTestingModule({
+      imports: [StorefrontHeader],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        cartServiceStub,
+        categoryServiceStub,
+        { provide: SearchService, useValue: { search: () => of({ modules: [] }) } },
+      ],
+    }).compileComponents();
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    localStorage.clear();
+  });
+
+  // CHANGED: logo/get?id=-1&status=1, its newest active logo; LOGO_URL carries its version (UPDATED_AT) against the cache.
+  it('shows the newest active logo from logo/get?id=-1&status=1, loaded once for every header', async () => {
+    const { fixture, brand } = await createHeader();
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
+
+    http.expectOne(HOME_URL).flush({
+      success: true,
+      data: [
+        activeLogo({ ORG_LOGO_ID: 4, LOGO_URL: 'https://cdn.example.com/organization-logo/older.png', CREATED_AT: '2026-12-09T05:10:00.000Z', UPDATED_AT: null }),
+        activeLogo(),
+      ],
+    });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(SHOWN_URL);
+    expect(brand().querySelector('img')?.getAttribute('alt')).toBe('MileX');
+    expect(brand().classList.contains('has-custom-logo')).toBe(true);
+
+    // Another page's header: the shared answer, no new request.
+    const second = await createHeader();
+    http.expectNone(HOME_URL);
+    expect(logoSrc(second.brand())).toBe(SHOWN_URL);
+  });
+
+  // CHANGED (new): Logo Management reads Home's logo again after a change; a logo replaced at the same LOGO_URL gets a
+  // new address (its new UPDATED_AT), so the browser cannot show the old image from its cache.
+  it('shows a replaced logo at once, even at the same LOGO_URL, and keeps a signed URL as sent', async () => {
+    const { fixture, brand } = await createHeader();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo()] });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(SHOWN_URL);
+
+    TestBed.inject(LogoManagementService).refreshActiveLogo();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo({ UPDATED_AT: '2026-12-09T11:30:00.000Z' })] });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(`${LOGO_URL}?v=${Date.parse('2026-12-09T11:30:00.000Z')}`);
+
+    const signed = 'https://bucket.s3.ap-south-1.amazonaws.com/organization-logo/brand.png?X-Amz-Credential=abc&X-Amz-Signature=def';
+    TestBed.inject(LogoManagementService).refreshActiveLogo();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo({ LOGO_URL: signed })] });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(signed);
+  });
+
+  // CHANGED (new): an invalid LOGO_URL is never put in the image (no broken image icon).
+  it('shows the stored S3 key for an invalid LOGO_URL, and the default logo when there is nothing to show', async () => {
+    const { fixture, brand } = await createHeader();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo({ LOGO_URL: 'not a url' })] });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
+    http.expectOne((request) => request.url.endsWith('/s3/images/organization-logo/brand.png')).flush({
+      success: true,
+      imageKey: 'organization-logo/brand.png',
+      imageUrl: 'https://signed.example.com/brand.png',
+      expiresIn: 3600,
+    });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe('https://signed.example.com/brand.png');
+
+    TestBed.inject(LogoManagementService).refreshActiveLogo();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo({ LOGO_URL: 'undefined', LOGO: null })] });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
+    expect(brand().classList.contains('has-custom-logo')).toBe(false);
+  });
+
+  it('keeps the default logo when no logo is active', async () => {
+    const { fixture, brand } = await createHeader();
+    http.expectOne(HOME_URL).flush({ success: true, count: 0, data: [] });
+    await fixture.whenStable();
+
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
+    expect(brand().classList.contains('has-custom-logo')).toBe(false);
+  });
+
+  it("keeps the default logo for a guest when logo/get answers 401", async () => {
+    const { fixture, brand } = await createHeader();
+    http.expectOne(HOME_URL).flush(
+      { status: 'FAILED', message: 'Access token is required' },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    await fixture.whenStable();
+
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
+  });
+
+  it('shows the stored S3 key when LOGO_URL cannot be displayed, then the default logo', async () => {
+    const { fixture, brand } = await createHeader();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo()] });
+    await fixture.whenStable();
+
+    brand().querySelector('img')!.dispatchEvent(new Event('error'));
+    await fixture.whenStable();
+    http.expectOne((request) => request.url.endsWith('/s3/images/organization-logo/brand.png')).flush({
+      success: true,
+      imageKey: 'organization-logo/brand.png',
+      imageUrl: 'https://signed.example.com/brand.png',
+      expiresIn: 3600,
+    });
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe('https://signed.example.com/brand.png');
+
+    // The signed URL fails too: one fresh signed URL is asked for; none comes, so the default logo.
+    brand().querySelector('img')!.dispatchEvent(new Event('error'));
+    await fixture.whenStable();
+    http.match((request) => request.url.includes('/s3/images/')).forEach((request) => request.flush({
+      success: false,
+      message: 'Image not found',
+    }));
+    await fixture.whenStable();
+    expect(logoSrc(brand())).toBe(DEFAULT_LOGO);
   });
 });

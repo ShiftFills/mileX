@@ -127,10 +127,16 @@
         <div class="product-row-actions" appClickOutside (clickedOutside)="closeActionMenu(product.id)">
           <!-- CHANGED: opens the Variants dialog for this row's PRODUCT_ID (was a link to the Variants page). -->
           <app-button variant="outline" size="compact" [ariaLabel]="'View variants of ' + product.name" (clicked)="openVariants(product)">Variant</app-button>
-          <button class="more-actions" type="button" aria-haspopup="menu" [attr.aria-expanded]="openActionMenuId() === product.id" [attr.aria-label]="'More actions for ' + product.name" (click)="toggleActionMenu(product.id)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="8" cy="13" r="1" /></svg></button>
+          <button class="more-actions" type="button" aria-haspopup="menu" [attr.aria-expanded]="openActionMenuId() === product.id" [attr.aria-label]="'More actions for ' + product.name" (click)="toggleActionMenu(product.id, $event)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="8" cy="13" r="1" /></svg></button>
           @if (openActionMenuId() === product.id) {
-            <div class="product-action-menu" role="menu">
+            <!-- CHANGED: placed on screen next to its ⋮ button (it holds Delete too; the table's scroll box clipped it). -->
+            @let menuPosition = actionMenuPosition();
+            <div class="product-action-menu" role="menu" [class.is-placed]="!!menuPosition" [class.opens-above]="!!menuPosition?.above" [style.top.px]="menuPosition?.top" [style.right.px]="menuPosition?.right">
               <button type="button" role="menuitem" (click)="editProduct(product)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>Edit</button>
+              <!-- CHANGED (new): Admin only; asks first, then products/delete with this row's own IDs. -->
+              @if (canDeleteProducts()) {
+                <button type="button" role="menuitem" class="product-action-menu__delete" (click)="openDelete(product)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.75h15M9.75 6.75V4.5h4.5v2.25M6.75 6.75l.9 12h8.7l.9-12M10.2 10.5v5.25M13.8 10.5v5.25"/></svg>Delete</button>
+              }
             </div>
           }
         </div>
@@ -208,6 +214,42 @@
           </footer>
         </form>
       }
+    </section>
+  </app-dialog>
+}
+
+<!-- CHANGED (new): Delete confirmation (same layout as Delete Variant). Cancel, × and the backdrop send nothing. -->
+@if (deleteTarget(); as product) {
+  <app-dialog (closed)="closeDelete()">
+    <section #deleteDialog class="product-delete-dialog" tabindex="-1" role="alertdialog" aria-modal="true" aria-labelledby="product-delete-title" aria-describedby="product-delete-text" (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="product-edit-heading">
+        <div>
+          <h2 id="product-delete-title">Delete Product</h2>
+          <p id="product-delete-text">Are you sure you want to delete “{{ product.name }}”?</p>
+        </div>
+        <button type="button" class="product-edit-close" aria-label="Close" [disabled]="deleting()" (click)="closeDelete()">×</button>
+      </header>
+      <p class="product-delete-warning">This action cannot be undone. The product will be permanently removed from the catalog.</p>
+      <div class="product-delete-summary">
+        @if (productImage(product); as src) {
+          <img class="product-thumbnail" [src]="src" [alt]="product.name" (error)="productImageFailed(product, src)" />
+        } @else {
+          <span class="product-thumbnail product-thumbnail--empty" role="img" [attr.aria-label]="'No image for ' + product.name">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3" /><circle cx="9" cy="9" r="1.5" /><path d="m4.5 18 5-5 3 3 2-2 5 5" /></svg>
+          </span>
+        }
+        <div>
+          <strong>{{ product.name }}</strong>
+          <span>SKU: {{ product.sku }} &nbsp;|&nbsp; {{ product.price }}</span>
+        </div>
+      </div>
+      @if (deleteError()) {
+        <p class="product-edit-error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="product-edit-actions">
+        <app-button variant="outline" size="small" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="deleting()" (clicked)="confirmDelete()">{{ deleting() ? 'Deleting…' : 'Delete' }}</app-button>
+      </footer>
     </section>
   </app-dialog>
 }

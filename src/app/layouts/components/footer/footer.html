@@ -1,8 +1,13 @@
 <footer class="store-footer">
   <div class="store-footer__main">
     <div class="store-footer__brand-column">
-      <a class="store-footer__brand" routerLink="/" aria-label="MileX home">
-        <img src="images/Link%20-%20Brand%20Logo.svg" alt="MileX" loading="lazy" />
+      <!-- CHANGED: the same logo as the store header (the active logo from Logo Management, else the default logo). -->
+      <a class="store-footer__brand" routerLink="/" aria-label="MileX home" [class.has-custom-logo]="!!brandLogo.src()">
+        @if (brandLogo.src(); as logoSrc) {
+          <img [src]="logoSrc" alt="MileX" loading="lazy" (error)="brandLogo.failed(logoSrc)" />
+        } @else {
+          <img src="images/Link%20-%20Brand%20Logo.svg" alt="MileX" loading="lazy" />
+        }
       </a>
       <p>Shop everything you love, easily.</p>
       <div class="store-footer__socials" aria-label="Social media">

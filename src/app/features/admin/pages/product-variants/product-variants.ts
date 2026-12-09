@@ -4,11 +4,13 @@ import {
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { EMPTY, Observable, catchError, distinctUntilChanged, expand, finalize, map, of, switchMap, tap, throwError, toArray } from 'rxjs';
+import {
+  EMPTY, Observable, Subject, catchError, concatMap, distinctUntilChanged, expand, finalize, from, map, mergeMap, of,
+  switchMap, tap, toArray,
+} from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
-import { ProductImageDisplayService } from '@core/services/product-image-display.service';
-import { S3FileUpload, S3ImageService, VARIANT_IMAGE_FOLDER } from '@core/services/s3-image.service';
+import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { variantImageSource } from '@features/products/components/product-variant-selector/product-variant-selector';
@@ -24,6 +26,7 @@ import { PaginatedResponse, Product } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
 import { applySearchFromUrl, loadEach, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
+  ProductVariantInsertResult,
   ProductVariantLookup,
   ProductVariantLookupOption,
   ProductVariant,
@@ -31,6 +34,7 @@ import {
   ProductVariantPage,
   ProductVariantService,
   ProductVariantUpdatePayload,
+  VariantImage,
 } from '../../services/product-variant.service';
 
 const PAGE_SIZE = 5;
@@ -38,8 +42,10 @@ const PAGE_SIZE = 5;
 const SELLER_PAGE_SIZE = 10;
 const PRODUCT_PAGE_SIZE = 100;
 const MAX_VARIANT_IMAGE_SIZE = 5 * 1024 * 1024;
-// CHANGED (new): the image types the S3 upload API accepts.
+// CHANGED (new): the image types the variant image upload accepts.
 const VARIANT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+// CHANGED (new): images picked for one save (the Add Product limit).
+const MAX_VARIANT_IMAGES = 10;
 const VARIANT_SELLER_ID = 1;
 const VARIANT_SELLER_NAME = 'Arun Kumar';
 const VARIANT_UPDATE_SELLER_ID = 1;
@@ -50,9 +56,44 @@ type VariantLookupState = {
   error: string | null;
 };
 
+/** An image picked for upload: its file and preview (an object URL; null when the browser cannot make one). */
+// CHANGED (new)
+interface PickedVariantImage {
+  id: number;
+  file: File;
+  preview: string | null;
+}
+
+/** The Edit dialog's images of the variant (product_variant/images/get). */
+// CHANGED (new)
+type SavedImagesState = {
+  status: 'idle' | 'loading' | 'success' | 'error';
+  images: VariantImage[];
+  error: string | null;
+};
+
+/** How the picked images reached the variant records: `expected` records, `uploaded` of them got them. */
+// CHANGED (new)
+interface ImageUploadOutcome {
+  expected: number;
+  uploaded: number;
+  errors: string[];
+}
+
 const EMPTY_LOOKUP_STATE: VariantLookupState = { status: 'idle', options: [], error: null };
+const EMPTY_SAVED_IMAGES: SavedImagesState = { status: 'idle', images: [], error: null };
 const VARIANT_LOOKUP_NAMES: readonly ProductVariantLookup[] = ['colours', 'sizes', 'materials'];
 const EMPTY_VARIANT_DIMENSION_VALUES = new Set(['—', '-', '_']);
+
+function emptyForm() {
+  return {
+    productId: '', name: '', sku: '', barcode: '', size: '', sizeId: null as number | null,
+    // CHANGED (new): Add Variant's sizes (sizes/get SIZE_IDs); one variant record is created per size.
+    sizeIds: [] as number[],
+    color: '', colorId: null as number | null, material: '', materialId: null as number | null,
+    weight: '', price: '', stock: '', status: 'ACTIVE',
+  };
+}
 
 function optionalVariantDimension(value: string): string {
   const normalized = value.trim();
@@ -62,6 +103,36 @@ function optionalVariantDimension(value: string): string {
 function hasVariantDimensionSelection(value: string, id: number | null): boolean {
   const rawValue = value.trim();
   return rawValue ? optionalVariantDimension(rawValue) !== '' : id !== null;
+}
+
+/** The reason a file cannot be a variant image (PNG, JPG or WEBP, not empty, at most 5 MB), or null. */
+// CHANGED (new): the single-image checks, now per picked file.
+function variantImageFileError(file: File): string | null {
+  if (!VARIANT_IMAGE_TYPES.includes(file.type)) return 'Choose a PNG, JPG, or WEBP image.';
+  if (file.size === 0) return 'The selected image is empty. Choose another file.';
+  if (file.size > MAX_VARIANT_IMAGE_SIZE) return 'The image must be 5 MB or smaller.';
+  return null;
+}
+
+/** The variant's PRODUCT_ID and VARIANT_ID as positive whole numbers, or null when either is missing. */
+// CHANGED (new)
+function variantKeys(variant: ProductVariant): { productId: number; variantId: number } | null {
+  const variantId = Number(variant.id);
+  const productId = variant.productId;
+  return Number.isSafeInteger(variantId) && variantId > 0 &&
+    productId !== null && Number.isSafeInteger(productId) && productId > 0
+    ? { productId, variantId }
+    : null;
+}
+
+/** The text as a sentence (a full stop added when it has no closing mark). */
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return !trimmed || /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function countLabel(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 @Component({
@@ -83,9 +154,8 @@ export class ProductVariants {
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthService);
   private readonly destroyRef = inject(DestroyRef);
-  // CHANGED (new): variant images are uploaded to S3 ("variants/<unique file name>") and shown from their key.
-  private readonly s3Images = inject(S3ImageService);
-  private readonly imageUpload = new S3FileUpload(this.s3Images, VARIANT_IMAGE_FOLDER);
+  // CHANGED: shows the variants' images (signed S3 URLs, legacy /uploads paths, or the image API's URLs). Images are
+  // no longer uploaded to S3 by this page: they go to product_variant/images/* with the variant's IDs.
   protected readonly variantImages = inject(ProductImageDisplayService);
   // CHANGED (new): a Seller lists only their own variants; Admins (and any other role) keep the full listing.
   private readonly isSeller = computed(
@@ -135,7 +205,7 @@ export class ProductVariants {
   protected readonly search = screenSearch(this.query, (term) =>
     this.searchService.search(term).pipe(
       switchMap((results) => this.searchVariants(moduleRecords(results, 'VARIANTS'))),
-      tap((variants) => this.variantImages.show(variants.map(variantImageSource))),
+      tap((variants) => this.showVariantImages(variants)),
     ),
   );
   protected readonly searchError = computed(() => {
@@ -154,13 +224,39 @@ export class ProductVariants {
   protected readonly selected = signal<ProductVariant | null>(null);
   protected readonly menu = signal<string | null>(null);
   protected readonly menuPosition = signal<{ top: number; right: number } | null>(null);
-  protected readonly form = signal({ productId: '', name: '', sku: '', barcode: '', size: '', sizeId: null as number | null, color: '', colorId: null as number | null, material: '', materialId: null as number | null, weight: '', price: '', stock: '', status: 'ACTIVE' });
+  protected readonly form = signal(emptyForm());
   protected readonly error = signal(false);
   protected readonly imageError = signal('');
-  protected readonly selectedImage = signal<File | null>(null);
-  // CHANGED (new): object URL of the selected image (shown before it is uploaded), and the upload in progress.
-  protected readonly imagePreview = signal<string | null>(null);
-  protected readonly uploadingImage = signal(false);
+  // ---- CHANGED (new): several images per variant (product_variant/images/*) ----
+  /** Images picked in the Add / Edit dialog, uploaded on save once the variant's VARIANT_ID is known. */
+  protected readonly pickedImages = signal<PickedVariantImage[]>([]);
+  private nextPickedImageId = 1;
+  protected readonly maxImages = MAX_VARIANT_IMAGES;
+  protected readonly imageTypes = VARIANT_IMAGE_TYPES.join(',');
+  protected readonly uploadingImages = signal(false);
+  /** Variant records whose images are uploaded so far, of all (Add with several sizes uploads to each). */
+  private readonly uploadProgress = signal<{ done: number; total: number } | null>(null);
+  /** The Edit dialog's uploaded images of the selected variant. */
+  protected readonly savedImages = signal<SavedImagesState>(EMPTY_SAVED_IMAGES);
+  private readonly savedImagesFor = new Subject<ProductVariant | null>();
+  /** VARIANT_IMAGE_ID of the image being replaced or deleted (one at a time). */
+  protected readonly busyImageId = signal<number | null>(null);
+  /** The uploaded image whose Delete waits for confirmation. */
+  protected readonly imageToDelete = signal<VariantImage | null>(null);
+  /**
+   * The table thumbnail of a listed variant without a VARIANT_IMAGE: its first image from product_variant/images/get
+   * ('loading' while asked, null when it has none). New variants keep their images there, not in VARIANT_IMAGE.
+   */
+  private readonly listImages = signal<ReadonlyMap<string, VariantImage | null | 'loading'>>(new Map());
+  private readonly listImageRequests = new Subject<ProductVariant>();
+  protected readonly submitLabel = computed(() => {
+    if (!this.isSubmitting()) return this.dialog() === 'add' ? 'Save Variant' : 'Update Variant';
+    if (!this.uploadingImages()) return 'Saving…';
+    const progress = this.uploadProgress();
+    return progress && progress.total > 1
+      ? `Uploading images (${Math.min(progress.done + 1, progress.total)} of ${progress.total})…`
+      : 'Uploading images…';
+  });
   protected readonly isSubmitting = signal(false);
   protected readonly variantLookups = signal<Record<ProductVariantLookup, VariantLookupState>>({
     colours: { ...EMPTY_LOOKUP_STATE },
@@ -189,8 +285,9 @@ export class ProductVariants {
           return this.loadVariantPage(page).pipe(
             tap((result) => {
               this.variants.set(result.items);
-              // CHANGED (new): one URL request per distinct S3 image key on the page.
-              this.variantImages.show(result.items.map(variantImageSource));
+              // CHANGED: one URL request per distinct S3 image key on the page, and the first image of each
+              // variant that has no VARIANT_IMAGE.
+              this.showVariantImages(result.items);
               this.totalVariants.set(result.total ?? null);
               this.hasNextPage.set(result.hasNext);
               this.loadStatus.set('success');
@@ -205,24 +302,117 @@ export class ProductVariants {
         takeUntilDestroyed(),
       )
       .subscribe();
-    // CHANGED (new): releases the preview's object URL when the page closes.
-    this.destroyRef.onDestroy(() => this.setSelectedImage(null));
+    // CHANGED (new): the first image of listed variants without a VARIANT_IMAGE (several at a time).
+    this.listImageRequests
+      .pipe(
+        mergeMap((variant) => {
+          const keys = variantKeys(variant);
+          if (!keys) {
+            this.setListImage(variant.id, null);
+            return EMPTY;
+          }
+          return this.variantService.loadVariantImages(keys.productId, keys.variantId).pipe(
+            map((images) => images[0] ?? null),
+            catchError(() => of(null)),
+            tap((image) => this.setListImage(variant.id, image)),
+          );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe();
+    // CHANGED (new): the Edit dialog's images of the selected variant (the latest request only).
+    this.savedImagesFor
+      .pipe(
+        switchMap((variant) => {
+          if (!variant) return EMPTY;
+          const keys = variantKeys(variant);
+          if (!keys) {
+            this.savedImages.set({
+              status: 'error', images: [], error: 'The selected variant does not include a valid product ID.',
+            });
+            return EMPTY;
+          }
+          // A refresh keeps the images on screen until the new list arrives.
+          this.savedImages.update((state) => ({ status: 'loading', images: state.images, error: null }));
+          return this.variantService.loadVariantImages(keys.productId, keys.variantId).pipe(
+            tap((images) => {
+              this.savedImages.set({ status: 'success', images, error: null });
+              this.variantImages.show(images);
+              this.setListImage(variant.id, images[0] ?? null);
+            }),
+            catchError((error: unknown) => {
+              this.savedImages.set({ status: 'error', images: [], error: this.variantService.getErrorMessage(error) });
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe();
+    // CHANGED: releases the previews' object URLs when the page closes.
+    this.destroyRef.onDestroy(() => this.clearPickedImages());
   }
 
-  /** The variant's own image (signed S3 URL or legacy /uploads URL), or null for the placeholder. */
+  /**
+   * Shows these variants' images: their VARIANT_IMAGE (signed S3 URL or legacy /uploads URL), else, for a variant
+   * without one, its first image from product_variant/images/get (asked once per variant).
+   */
   // CHANGED (new)
+  private showVariantImages(variants: readonly ProductVariant[]): void {
+    this.variantImages.show(variants.map(variantImageSource));
+    const known = this.listImages();
+    const missing = variants.filter((variant) => !variant.imagePath.trim() && !known.has(variant.id));
+    if (!missing.length) return;
+    this.listImages.update((images) => {
+      const next = new Map(images);
+      for (const variant of missing) next.set(variant.id, 'loading');
+      return next;
+    });
+    for (const variant of missing) this.listImageRequests.next(variant);
+  }
+
+  // CHANGED (new)
+  private setListImage(variantId: string, image: VariantImage | null): void {
+    this.listImages.update((images) => new Map(images).set(variantId, image));
+    if (image) this.variantImages.show([image]);
+  }
+
+  /** Drops a variant's known first image, so the next listing asks for it again (its images changed). */
+  // CHANGED (new)
+  private forgetListImage(variantId: string): void {
+    this.listImages.update((images) => {
+      const next = new Map(images);
+      next.delete(variantId);
+      return next;
+    });
+  }
+
+  /** The image a variant shows in the table and dialogs: its VARIANT_IMAGE, else its first uploaded image. */
+  // CHANGED (new)
+  private listImageSource(variant: ProductVariant): ProductImageSource {
+    const own = variantImageSource(variant);
+    if (own.imageKey || own.imageUrl) return own;
+    const first = this.listImages().get(variant.id);
+    return first && first !== 'loading' ? first : {};
+  }
+
+  /** The variant's image (signed S3 URL, legacy /uploads URL or the image API's URL), or null for the placeholder. */
+  // CHANGED: falls back to the variant's first uploaded image.
   protected variantImage(variant: ProductVariant): string | null {
-    return this.variantImages.src(variantImageSource(variant));
+    return this.variantImages.src(this.listImageSource(variant));
   }
 
-  // CHANGED (new)
+  // CHANGED: also while the first uploaded image is asked for.
   protected variantImageLoading(variant: ProductVariant): boolean {
-    return this.variantImages.loading(variantImageSource(variant));
+    const own = variantImageSource(variant);
+    if (own.imageKey || own.imageUrl) return this.variantImages.loading(own);
+    const first = this.listImages().get(variant.id);
+    return first === 'loading' || (!!first && this.variantImages.loading(first));
   }
 
   // CHANGED (new): one fresh URL for an S3 image that fails to display, then the placeholder.
   protected variantImageFailed(variant: ProductVariant, src: string): void {
-    this.variantImages.failed(variantImageSource(variant), src);
+    this.variantImages.failed(this.listImageSource(variant), src);
   }
 
   /**
@@ -443,8 +633,10 @@ export class ProductVariants {
     this.loadVariantLookups();
   }
 
+  // CHANGED: a value that is an option's ID is that option, not an extra one. product_variant/get sends SIZE / COLOR /
+  // MATERIAL as IDs (e.g. SIZE 2 for "S"), which the Edit dropdowns used to show as a raw "2".
   protected hasLookupValue(lookup: ProductVariantLookup, value: string): boolean {
-    return !!value && !this.variantLookups()[lookup].options.some((option) => option.name === value);
+    return !!value && !this.variantLookups()[lookup].options.some((option) => option.name === value || option.id === value);
   }
 
   private lookupId(lookup: ProductVariantLookup, value: string): number | null {
@@ -455,33 +647,50 @@ export class ProductVariants {
     return Number.isSafeInteger(id) && id > 0 ? id : null;
   }
 
+  // CHANGED: Edit only (Add Variant picks several sizes, see toggleSize).
   protected sizeDropdownValue(): string {
-    if (this.dialog() === 'add') {
-      const sizeId = this.form().sizeId;
-      return sizeId === null ? '' : String(sizeId);
-    }
     const size = this.form().size;
     return this.variantLookups().sizes.options.find((option) => option.name === size)?.id ?? size;
   }
 
+  // CHANGED: Edit only (Add Variant picks several sizes, see toggleSize).
   protected setSizeField(event: Event): void {
     const target = event.target;
     if (!(target instanceof HTMLSelectElement)) return;
     const value = target.value;
-    if (this.dialog() === 'add') {
-      const sizeId = Number(value);
-      this.form.update((form) => ({
-        ...form,
-        sizeId: value && Number.isSafeInteger(sizeId) && sizeId > 0 ? sizeId : null,
-      }));
-      return;
-    }
     const size = this.variantLookups().sizes.options.find((option) => option.id === value)?.name ?? value;
     this.form.update((form) => ({
       ...form,
       size,
       sizeId: this.lookupId('sizes', value),
     }));
+  }
+
+  /** True when Add Variant has this size (a sizes/get SIZE_ID) selected. */
+  // CHANGED (new)
+  protected sizeSelected(optionId: string): boolean {
+    return this.form().sizeIds.includes(Number(optionId));
+  }
+
+  /** Adds or removes a size of Add Variant: the insert sends them all in SIZE, one variant record per size. */
+  // CHANGED (new)
+  protected toggleSize(optionId: string): void {
+    const sizeId = Number(optionId);
+    if (!Number.isSafeInteger(sizeId) || sizeId <= 0 || this.isSubmitting()) return;
+    this.form.update((form) => ({
+      ...form,
+      sizeIds: form.sizeIds.includes(sizeId)
+        ? form.sizeIds.filter((id) => id !== sizeId)
+        : [...form.sizeIds, sizeId],
+    }));
+  }
+
+  /** The selected sizes in the size list's order (each once). */
+  // CHANGED (new)
+  private orderedSizeIds(sizeIds: readonly number[]): number[] {
+    const valid = [...new Set(sizeIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    const listed = this.variantLookups().sizes.options.map((option) => Number(option.id));
+    return [...listed.filter((id) => valid.includes(id)), ...valid.filter((id) => !listed.includes(id))];
   }
 
   protected colorDropdownValue(): string {
@@ -546,24 +755,23 @@ export class ProductVariants {
 
   protected openAdd(): void {
     this.selected.set(null);
-    this.form.set({ productId: '', name: '', sku: '', barcode: '', size: '', sizeId: null, color: '', colorId: null, material: '', materialId: null, weight: '', price: '', stock: '', status: 'ACTIVE' });
-    this.error.set(false);
-    this.imageError.set('');
-    this.setSelectedImage(null);
+    this.form.set(emptyForm());
+    this.resetImageState();
     this.dialog.set('add');
     if (this.productsStatus() !== 'success') this.loadProducts();
     this.loadVariantLookups();
   }
+  // CHANGED: also loads the variant's uploaded images (product_variant/images/get).
   protected openEdit(row: ProductVariant): void {
     this.selected.set(row);
-    this.form.set({ productId: '', name: row.name, sku: row.sku, barcode: row.barcode, size: row.size, sizeId: null, color: row.color, colorId: null, material: row.material, materialId: null, weight: row.weight, price: String(row.price), stock: String(row.stock), status: row.status });
-    this.error.set(false);
-    this.imageError.set('');
-    this.setSelectedImage(null);
+    this.form.set({ ...emptyForm(), name: row.name, sku: row.sku, barcode: row.barcode, size: row.size, color: row.color, material: row.material, weight: row.weight, price: String(row.price), stock: String(row.stock), status: row.status });
+    this.resetImageState();
+    this.savedImages.set({ status: 'loading', images: [], error: null });
     this.dialog.set('edit');
     this.menu.set(null);
     this.menuPosition.set(null);
     this.loadVariantLookups();
+    this.savedImagesFor.next(row);
   }
   protected openDelete(row: ProductVariant): void {
     this.selected.set(row);
@@ -571,13 +779,23 @@ export class ProductVariants {
     this.menu.set(null);
     this.menuPosition.set(null);
   }
+  // CHANGED: not while an image is replaced or deleted; clears the picked images and the Edit dialog's images.
   protected close(): void {
-    if (this.isSubmitting()) return;
+    if (this.isSubmitting() || this.busyImageId() !== null) return;
     this.dialog.set(null);
+    this.resetImageState();
+  }
+
+  // CHANGED (new)
+  private resetImageState(): void {
     this.error.set(false);
     this.imageError.set('');
-    this.setSelectedImage(null);
+    this.clearPickedImages();
+    this.savedImagesFor.next(null);
+    this.savedImages.set(EMPTY_SAVED_IMAGES);
+    this.imageToDelete.set(null);
   }
+
   protected setField(key: keyof ReturnType<typeof this.form>, event: Event): void {
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement) this.form.update((v) => ({ ...v, [key]: target.value }));
@@ -586,83 +804,166 @@ export class ProductVariants {
   protected setProductId(productId: string): void {
     this.form.update((v) => ({ ...v, productId }));
   }
-  // CHANGED: only the types the S3 API accepts (PNG, JPG, WEBP; was any image/*), no empty file, and a preview.
-  // The image's unique S3 file name is fixed here and used by its upload.
-  protected onImageChange(event: Event): void {
-    const target = event.target;
-    const file = target instanceof HTMLInputElement ? target.files?.[0] ?? null : null;
-    this.imageError.set('');
-    if (file && !VARIANT_IMAGE_TYPES.includes(file.type)) {
-      this.setSelectedImage(null);
-      this.imageError.set('Choose a PNG, JPG, or WEBP image.');
-      return;
+
+  /**
+   * Adds the picked files (one pick may hold several) to the images to upload, each with its preview. A file that is
+   * not a PNG, JPG or WEBP image, is empty, is over 5 MB, is already picked or is past the limit is left out, and
+   * its name and reason are shown.
+   */
+  // CHANGED: several images (it used to keep one).
+  protected onImagesChange(event: Event): void {
+    const input = event.target instanceof HTMLInputElement ? event.target : null;
+    const files = Array.from(input?.files ?? []);
+    if (input) input.value = '';
+    if (!files.length || this.isSubmitting()) return;
+    const picked = [...this.pickedImages()];
+    const errors: string[] = [];
+    for (const file of files) {
+      const reason = variantImageFileError(file) ??
+        (picked.some(({ file: other }) =>
+          other.name === file.name && other.size === file.size && other.lastModified === file.lastModified)
+          ? 'This file is already selected.'
+          : picked.length >= MAX_VARIANT_IMAGES ? `You can add up to ${MAX_VARIANT_IMAGES} images at a time.` : null);
+      if (reason) {
+        errors.push(`${file.name}: ${reason}`);
+        continue;
+      }
+      const preview = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+      picked.push({ id: this.nextPickedImageId++, file, preview });
     }
-    if (file && file.size === 0) {
-      this.setSelectedImage(null);
-      this.imageError.set('The selected image is empty. Choose another file.');
-      return;
-    }
-    if (file && file.size > MAX_VARIANT_IMAGE_SIZE) {
-      this.setSelectedImage(null);
-      this.imageError.set('The image must be 5 MB or smaller.');
-      return;
-    }
-    if (file) this.imageUpload.fileName(file);
-    this.setSelectedImage(file);
+    this.pickedImages.set(picked);
+    this.imageError.set(errors.join(' '));
   }
 
-  /** The browser could not show the selected file, so it is not a usable image. */
+  /** Removes one picked image before it is uploaded. */
   // CHANGED (new)
-  protected previewFailed(): void {
-    this.setSelectedImage(null);
-    this.imageError.set('This file could not be read as an image. Choose another file.');
+  protected removePickedImage(id: number): void {
+    if (this.isSubmitting()) return;
+    const image = this.pickedImages().find((entry) => entry.id === id);
+    if (!image) return;
+    if (image.preview) URL.revokeObjectURL(image.preview);
+    this.pickedImages.update((images) => images.filter((entry) => entry.id !== id));
+    this.imageError.set('');
   }
 
-  // CHANGED (new): keeps the preview object URL in step with the selected file.
-  private setSelectedImage(file: File | null): void {
-    const previous = this.imagePreview();
-    if (previous) URL.revokeObjectURL(previous);
-    this.imagePreview.set(file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null);
-    this.selectedImage.set(file);
+  /** The browser could not show a picked file, so it is not a usable image: it is removed, with the reason. */
+  // CHANGED: per picked image (was the single image).
+  protected pickedImagePreviewFailed(id: number): void {
+    const image = this.pickedImages().find((entry) => entry.id === id);
+    if (!image || this.isSubmitting()) return;
+    this.removePickedImage(id);
+    this.imageError.set(`${image.file.name}: This file could not be read as an image. Choose another file.`);
+  }
+
+  // CHANGED (new)
+  private clearPickedImages(): void {
+    for (const image of this.pickedImages()) if (image.preview) URL.revokeObjectURL(image.preview);
+    this.pickedImages.set([]);
   }
 
   /**
-   * The variant image's S3 key: uploads the new image ("variants/<its unique file name>"), or reuses the key of an
-   * earlier upload of the same file (e.g. when the upload worked but saving the variant failed).
+   * Uploads the picked images to each of these variant records (product_variant/images/insert, one request per
+   * VARIANT_ID, one after another), so every record owns its own copy. `expected` is the number of records the save
+   * meant to reach; a record whose ID was not found counts as not uploaded. Never fails: errors are collected.
    */
   // CHANGED (new)
-  private uploadVariantImage(file: File): Observable<string> {
-    if (this.imageUpload.uploadedKey(file)) return this.imageUpload.upload(file);
-    this.uploadingImage.set(true);
-    return this.imageUpload.upload(file).pipe(
-      catchError((error: unknown) => {
-        const message = this.s3Images.uploadErrorMessage(error, 'The variant image');
-        this.imageError.set(message);
-        return throwError(() => new Error(message));
+  private uploadPickedImages(
+    productId: number,
+    variantIds: readonly number[],
+    files: readonly File[],
+    expected: number,
+  ): Observable<ImageUploadOutcome> {
+    if (!variantIds.length) return of({ expected, uploaded: 0, errors: [] });
+    this.uploadingImages.set(true);
+    this.uploadProgress.set({ done: 0, total: variantIds.length });
+    return from(variantIds).pipe(
+      concatMap((variantId) =>
+        this.variantService.insertVariantImages(productId, variantId, files).pipe(
+          map(() => null as string | null),
+          catchError((error: unknown) => of(this.variantService.getErrorMessage(error))),
+          tap(() => this.uploadProgress.update((progress) => progress && { ...progress, done: progress.done + 1 })),
+        ),
+      ),
+      toArray(),
+      map((results) => ({
+        expected,
+        uploaded: results.filter((result) => result === null).length,
+        errors: results.filter((result): result is string => result !== null),
+      })),
+      finalize(() => {
+        this.uploadingImages.set(false);
+        this.uploadProgress.set(null);
       }),
-      finalize(() => this.uploadingImage.set(false)),
     );
   }
+
+  /** The product's VARIANT_IDs before an insert (null when they cannot be read; the insert still goes ahead). */
+  // CHANGED (new)
+  private existingVariantIds(productId: number): Observable<ReadonlySet<string> | null> {
+    return this.variantService.loadProductVariants(productId).pipe(
+      map((variants): ReadonlySet<string> | null => new Set(variants.map((variant) => variant.id))),
+      catchError(() => of(null)),
+    );
+  }
+
+  /**
+   * The VARIANT_IDs an insert created: the ones its answer reports when there is one per expected record, else the
+   * ones read back from the product's variants (findCreatedVariantIds). Never fails ([] when none can be found).
+   */
+  // CHANGED (new)
+  private createdVariantIds(
+    result: ProductVariantInsertResult,
+    productId: number,
+    before: ReadonlySet<string> | null,
+    variantName: string,
+    sizeIds: readonly number[],
+  ): Observable<number[]> {
+    if (result.variantIds.length === (sizeIds.length || 1)) return of(result.variantIds);
+    return this.variantService
+      .findCreatedVariantIds(productId, before, variantName, sizeIds)
+      .pipe(catchError(() => of([] as number[])));
+  }
+
+  /** One toast for an added variant: its images reached every record, or which part did not. */
+  // CHANGED (new)
+  private reportAddOutcome(message: string, upload: ImageUploadOutcome, imageCount: number): void {
+    const images = countLabel(imageCount, 'image');
+    if (upload.uploaded === upload.expected) {
+      this.toast.showSuccess(
+        upload.expected > 1
+          ? `${sentence(message)} ${images} uploaded to each of its ${upload.expected} sizes.`
+          : `${sentence(message)} ${images} uploaded.`,
+      );
+      return;
+    }
+    const missing = upload.expected - upload.uploaded;
+    const scope = upload.expected > 1 ? ` for ${missing} of its ${upload.expected} sizes` : '';
+    const reason = upload.errors[0] ?? 'The new variant record could not be found.';
+    this.toast.showError(
+      `${sentence(message)} Its images could not be uploaded${scope}. ${sentence(reason)} Add them from the variant's Edit.`,
+    );
+  }
+
   protected save(): void {
     if (this.isSubmitting()) return;
     const v = this.form();
+    const files = this.pickedImages().map((image) => image.file);
     if (this.dialog() === 'add') {
       const productId = Number(v.productId);
       const weight = v.weight.trim() ? Number(v.weight) : null;
       const price = Number(v.price);
       const stock = Number(v.stock);
-      const imageFile = this.selectedImage();
       const selectedProduct = this.products().find((product) => product.id === v.productId);
+      const sizeIds = this.orderedSizeIds(v.sizeIds);
       if (
         !Number.isSafeInteger(productId) || productId <= 0 ||
         !v.name.trim() ||
         (v.colorId !== null && (!Number.isSafeInteger(v.colorId) || v.colorId <= 0)) ||
-        (v.sizeId !== null && (!Number.isSafeInteger(v.sizeId) || v.sizeId <= 0)) ||
         (v.materialId !== null && (!Number.isSafeInteger(v.materialId) || v.materialId <= 0)) ||
         !Number.isFinite(price) || price < 0 ||
         !Number.isSafeInteger(stock) || stock < 0 ||
         (weight !== null && (!Number.isFinite(weight) || weight < 0)) ||
-        !imageFile
+        !files.length
       ) {
         this.error.set(true);
         return;
@@ -672,38 +973,48 @@ export class ProductVariants {
         return;
       }
 
-      // CHANGED: VARIANT_IMAGE is the S3 key of the uploaded image (set below); it used to be the local file name
-      // of a file that was never uploaded.
+      // CHANGED: the API spec's body: SIZE (every selected SIZE_ID; one variant record per size), COLOR and MATERIAL
+      // IDs, VARIANT_IMAGE null. The images are uploaded after the insert, to each created VARIANT_ID.
       const payload: Omit<ProductVariantInsertPayload, 'CREATED_BY'> = {
         VARIANT_NAME: v.name.trim(),
         BARCODE: v.barcode.trim() || null,
-        ...(v.sizeId !== null && hasVariantDimensionSelection(v.size, v.sizeId) ? { SIZE_ID: v.sizeId } : {}),
-        ...(v.colorId !== null && hasVariantDimensionSelection(v.color, v.colorId) ? { COLOUR_ID: v.colorId } : {}),
-        ...(v.materialId !== null && hasVariantDimensionSelection(v.material, v.materialId) ? { MATERIAL_ID: v.materialId } : {}),
+        ...(sizeIds.length ? { SIZE: sizeIds } : {}),
+        ...(v.colorId !== null && hasVariantDimensionSelection(v.color, v.colorId) ? { COLOR: v.colorId } : {}),
+        ...(v.materialId !== null && hasVariantDimensionSelection(v.material, v.materialId) ? { MATERIAL: v.materialId } : {}),
         WEIGHT: weight,
         PRICE: price,
         STOCK_QUANTITY: stock,
-        VARIANT_IMAGE: '',
+        VARIANT_IMAGE: null,
         PRODUCT_ID: productId,
         SELLER_ID: VARIANT_SELLER_ID,
         SELLER_NAME: VARIANT_SELLER_NAME,
       };
+      const expected = sizeIds.length || 1;
 
       this.error.set(false);
+      this.imageError.set('');
       this.isSubmitting.set(true);
       this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-        // CHANGED: the image is uploaded first; the variant is created only with its S3 key.
+        // CHANGED: the product's variants are read first, so the records this insert creates can be told apart.
         switchMap((sellerId) =>
-          this.uploadVariantImage(imageFile).pipe(
-            switchMap((imageKey) =>
-              this.variantService.insertVariant({ ...payload, VARIANT_IMAGE: imageKey, SELLER_ID: sellerId }),
+          this.existingVariantIds(productId).pipe(
+            switchMap((before) =>
+              this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId }).pipe(
+                // From here the variant exists: nothing below may fail the save (a retry would add it twice).
+                switchMap((result) =>
+                  this.createdVariantIds(result, productId, before, payload.VARIANT_NAME, sizeIds).pipe(
+                    switchMap((variantIds) => this.uploadPickedImages(productId, variantIds, files, expected)),
+                    map((upload) => ({ message: result.message, upload })),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
-        tap((message) => {
-          this.toast.showSuccess(message);
+        tap(({ message, upload }) => {
+          this.reportAddOutcome(message, upload, files.length);
           this.dialog.set(null);
-          this.setSelectedImage(null);
+          this.clearPickedImages();
           if (this.page() === 1) this.retryLoad();
           else this.page.set(1);
           // CHANGED (new)
@@ -726,22 +1037,19 @@ export class ProductVariants {
     const weight = v.weight.trim() ? Number(v.weight) : null;
     const price = Number(v.price);
     const stock = Number(v.stock);
-    const imageFile = this.selectedImage();
-    // CHANGED: a new image is uploaded to S3 (its key is sent); otherwise the saved VARIANT_IMAGE is kept as is.
-    // (A new image used to be sent as its local file name.)
-    const imageName = imageFile ? this.imageUpload.fileName(imageFile) : selected?.imagePath ?? '';
     const size = optionalVariantDimension(v.size);
     const color = optionalVariantDimension(v.color);
     const material = optionalVariantDimension(v.material);
     const sizeId = size ? v.sizeId ?? this.lookupId('sizes', size) : null;
     const colorId = color ? v.colorId ?? this.lookupId('colours', color) : null;
     const materialId = material ? v.materialId ?? this.lookupId('materials', material) : null;
+    // CHANGED: no longer needs a VARIANT_IMAGE (new variants have their images in product_variant/images/*).
     if (
       !selected ||
       !Number.isSafeInteger(variantId) || variantId <= 0 ||
       productId === null || productId === undefined || !Number.isSafeInteger(productId) || productId <= 0 ||
       !sellerName ||
-      !v.name.trim() || !v.status.trim() || !imageName.trim() ||
+      !v.name.trim() || !v.status.trim() ||
       !Number.isFinite(price) || price < 0 ||
       !Number.isSafeInteger(stock) || stock < 0 ||
       (weight !== null && (!Number.isFinite(weight) || weight < 0))
@@ -751,48 +1059,58 @@ export class ProductVariants {
         this.toast.showError('The selected variant does not include a valid product ID.');
       } else if (selected && !sellerName) {
         this.toast.showError('The selected variant does not include a seller name.');
-      } else if (selected && !imageName.trim()) {
-        this.toast.showError('The selected variant does not include an image.');
       }
       return;
     }
-    const payload: Omit<ProductVariantUpdatePayload, 'CREATED_BY'> = {
+    // CHANGED: the API spec's body: SIZE / COLOR / MATERIAL carry the lookup ID (the text when no option matches, as
+    // before), VARIANT_IMAGE keeps the saved single image (null when none), UPDATED_BY is added by the service.
+    // New images are not sent here: they go to product_variant/images/insert after the update.
+    const payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'> = {
       VARIANT_ID: variantId,
       PRODUCT_ID: productId,
       VARIANT_NAME: v.name.trim(),
       BARCODE: v.barcode.trim() || null,
-      ...(size ? sizeId !== null ? { SIZE_ID: sizeId } : { SIZE: size } : {}),
-      ...(color ? colorId !== null ? { COLOR_ID: colorId } : { COLOR: color } : {}),
-      ...(materialId !== null
-        ? { MATERIAL_ID: materialId }
-        : material ? { MATERIAL: material } : {}),
+      ...(size ? { SIZE: sizeId ?? size } : {}),
+      ...(color ? { COLOR: colorId ?? color } : {}),
+      ...(material ? { MATERIAL: materialId ?? material } : {}),
       WEIGHT: weight,
       PRICE: price,
       STOCK_QUANTITY: stock,
-      VARIANT_IMAGE: imageName,
+      VARIANT_IMAGE: selected.imagePath.trim() || null,
       SELLER_ID: VARIANT_UPDATE_SELLER_ID,
       SELLER_NAME: sellerName,
       STATUS: v.status.trim(),
     };
 
     this.error.set(false);
+    this.imageError.set('');
     this.isSubmitting.set(true);
     this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-      switchMap((sellerId) =>
-        (imageFile ? this.uploadVariantImage(imageFile) : of(payload.VARIANT_IMAGE)).pipe(
-          switchMap((imageKey) =>
-            this.variantService.updateVariant({ ...payload, VARIANT_IMAGE: imageKey, SELLER_ID: sellerId }),
-          ),
-        ),
+      switchMap((sellerId) => this.variantService.updateVariant({ ...payload, SELLER_ID: sellerId })),
+      // CHANGED (new): then the picked images, to this variant.
+      switchMap((message) =>
+        files.length
+          ? this.uploadPickedImages(productId, [variantId], files, 1).pipe(map((upload) => ({ message, upload })))
+          : of({ message, upload: null }),
       ),
-      tap((message) => {
-        this.toast.showSuccess(message);
-        this.dialog.set(null);
-        this.setSelectedImage(null);
+      tap(({ message, upload }) => {
+        if (upload) this.forgetListImage(selected.id);
         if (this.page() === 1) this.retryLoad();
         else this.page.set(1);
         // CHANGED (new)
         this.refreshSearch();
+        if (upload && upload.uploaded < upload.expected) {
+          // The details are saved; the dialog stays open with the picked images, so Update Variant tries again.
+          this.toast.showError(
+            `${sentence(message)} The new images could not be uploaded. ${sentence(upload.errors[0] ?? '')} Try again.`,
+          );
+          this.imageError.set('The new images were not uploaded. Update Variant tries again.');
+          this.savedImagesFor.next(selected);
+          return;
+        }
+        this.toast.showSuccess(files.length ? `${sentence(message)} ${countLabel(files.length, 'image')} uploaded.` : message);
+        this.dialog.set(null);
+        this.resetImageState();
       }),
       catchError((error: unknown) => {
         this.toast.showError(this.variantService.getErrorMessage(error));
@@ -802,6 +1120,82 @@ export class ProductVariants {
       takeUntilDestroyed(this.destroyRef),
     ).subscribe();
   }
+
+  // ---- CHANGED (new): the Edit dialog's uploaded images: retry, replace, delete ----
+
+  protected retrySavedImages(): void {
+    const variant = this.selected();
+    if (variant) this.savedImagesFor.next(variant);
+  }
+
+  /** True while the variant is saved or another image is replaced or deleted. */
+  protected imageActionsLocked(): boolean {
+    return this.isSubmitting() || this.busyImageId() !== null;
+  }
+
+  /** Replaces one uploaded image with the picked file (product_variant/images/update), then reloads the images. */
+  protected replaceSavedImage(image: VariantImage, event: Event): void {
+    const input = event.target instanceof HTMLInputElement ? event.target : null;
+    const file = input?.files?.[0] ?? null;
+    if (input) input.value = '';
+    const variant = this.selected();
+    const keys = variant ? variantKeys(variant) : null;
+    if (!file || image.id === null || !variant || !keys || this.imageActionsLocked()) return;
+    const reason = variantImageFileError(file);
+    if (reason) {
+      this.toast.showError(`${file.name}: ${reason}`);
+      return;
+    }
+    this.busyImageId.set(image.id);
+    this.variantService.updateVariantImage(keys.productId, keys.variantId, image.id, file).pipe(
+      tap((message) => {
+        this.toast.showSuccess(message);
+        this.savedImagesFor.next(variant);
+      }),
+      catchError((error: unknown) => {
+        this.toast.showError(this.variantService.getErrorMessage(error));
+        return EMPTY;
+      }),
+      finalize(() => this.busyImageId.set(null)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
+  }
+
+  /** Asks to confirm deleting one uploaded image (not the variant). */
+  protected askDeleteImage(image: VariantImage): void {
+    if (image.id === null || this.imageActionsLocked()) return;
+    this.imageToDelete.set(image);
+  }
+
+  protected cancelDeleteImage(): void {
+    if (this.busyImageId() !== null) return;
+    this.imageToDelete.set(null);
+  }
+
+  /** Deletes the confirmed image (product_variant/images/delete), then reloads the images. */
+  protected confirmDeleteImage(): void {
+    const image = this.imageToDelete();
+    const variant = this.selected();
+    const keys = variant ? variantKeys(variant) : null;
+    if (!image || image.id === null || !variant || !keys || this.imageActionsLocked()) return;
+    const imageId = image.id;
+    this.busyImageId.set(imageId);
+    this.variantService.deleteVariantImage(keys.productId, keys.variantId, imageId).pipe(
+      tap((message) => {
+        this.toast.showSuccess(message);
+        this.imageToDelete.set(null);
+        this.savedImages.update((state) => ({ ...state, images: state.images.filter((entry) => entry.id !== imageId) }));
+        this.savedImagesFor.next(variant);
+      }),
+      catchError((error: unknown) => {
+        this.toast.showError(this.variantService.getErrorMessage(error));
+        return EMPTY;
+      }),
+      finalize(() => this.busyImageId.set(null)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
+  }
+
   protected confirmDelete(): void {
     if (this.isSubmitting()) return;
     const selected = this.selected();

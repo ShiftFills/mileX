@@ -26,8 +26,9 @@ export class ProductGallery {
   // CHANGED (new)
   readonly imageError = output<string>();
   /**
-   * The customer moved to an image (a thumbnail or an arrow): its URL, so the page can select what it shows (the
-   * Product View selects the main product or that variant). Not emitted when activeImage moves the gallery.
+   * The customer moved to an image (a thumbnail or an arrow): its URL, so the page keeps it shown (the Product View
+   * lists only the selection's own images, so this changes no selection). Not emitted when activeImage moves the
+   * gallery.
    */
   // CHANGED (new)
   readonly imagePick = output<string>();

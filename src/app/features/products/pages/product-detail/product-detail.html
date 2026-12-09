@@ -9,6 +9,10 @@
          variant's image, else the product's own). -->
     <!-- CHANGED: moving to an image (thumbnail or arrow) selects it: the main image the main product, a variant's
          image that variant, so the image, price, details and cart always agree. -->
+    <!-- CHANGED: all the product's own images first (PRODUCT_IMAGE, then products/get IMAGES), then the variants'; any
+         product image selects the main product. -->
+    <!-- CHANGED: only the selection's own images: the main product's, or the selected variant's (VARIANT_IMAGE and
+         product_variant/images/get). A thumbnail or an arrow only moves the gallery; the cards change the selection. -->
     <app-product-gallery [images]="images()" [activeImage]="galleryImage()" [name]="item.name"
       [wishlisted]="wishlist.has(item, wishlistVariantId())" [wishlistDisabled]="wishlistBlocked()"
       [loading]="imagesLoading()" (imageError)="galleryImageFailed($event)" (wishlistToggle)="toggleWishlist()"
@@ -46,7 +50,9 @@
       <!-- CHANGED: whether the size was chosen, and "Please select a size." under the sizes. -->
       <!-- CHANGED: clothing always shows Size (with "No sizes available" when it has none); other products never do. -->
       <!-- CHANGED: a colour saved without sizes offers the active sizes of Size Management (sizeOptions). -->
+      <!-- CHANGED: the main product's card first (mainOption), which selects the main product again. -->
       <app-product-variant-selector [variants]="variants()" [selectedId]="selectedVariantId()"
+        [mainProduct]="mainOption()" (mainSelected)="selectMainProduct()"
         [sizeChosen]="!sizeNeeded()" [sizeError]="sizeMissing() ? selectionError() : ''"
         [sizeRequired]="clothing() === true" [sizeOptions]="sizeOptions()" [chosenSizeId]="chosenSizeId()"
         [sizeNote]="sizeNote()" (sizeIdChange)="selectListedSize($event)"

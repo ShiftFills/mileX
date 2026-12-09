@@ -74,12 +74,14 @@ describe('AdminLayout toolbar', () => {
     // CHANGED: Banners (Banner Management) follows Business Types.
     // CHANGED: Tax Rates (Tax Rate Management) follows Sizes.
     // CHANGED: Help & Support (the customers' support requests) follows Seller Verification.
+    // CHANGED: Logo Management (its own screen, not a Master) follows Banners.
     expect(topLevel).toEqual([
       'Dashboard', 'Products', 'Categories', 'Subcategories', 'Brands', 'Colours', 'Materials', 'Sizes',
-      'Tax Rates', 'Business Types', 'Banners', 'Order Management', 'Return Request', 'Seller Verification',
-      'Help & Support',
+      'Tax Rates', 'Business Types', 'Banners', 'Logo Management', 'Order Management', 'Return Request',
+      'Seller Verification', 'Help & Support',
     ]);
     expect(root.querySelector('a[href="/admin/support"]')).toBeTruthy();
+    expect(root.querySelector('a[href="/admin/logos"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/tax-rates"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/business-types"]')).toBeTruthy();
     expect(root.querySelector('a[href="/admin/banners"]')).toBeTruthy();

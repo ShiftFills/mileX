@@ -1,15 +1,24 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import {
+  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input,
+  signal, untracked, viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
-import { EMPTY, Subject, catchError, finalize, forkJoin, of, switchMap, tap } from 'rxjs';
+import { EMPTY, Observable, Subject, catchError, finalize, forkJoin, of, switchMap, tap } from 'rxjs';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
+import { Dialog } from '@shared/components/dialog/dialog';
 import { FileUpload } from '@shared/components/file-upload/file-upload';
 import { Input } from '@shared/components/input/input';
 import { Select } from '@shared/components/select/select';
 import { Textarea } from '@shared/components/textarea/textarea';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
-import { ProductCatalogService, ProductDetails, ProductLookupOption, ProductUpdatePayload } from '@core/services/product-catalog.service';
+import {
+  ProductCatalogService, ProductDetails, ProductImageRecord, ProductLookupOption, ProductMediaFile, ProductMediaKind,
+  ProductUpdatePayload, ProductVideoRecord,
+} from '@core/services/product-catalog.service';
+import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
 import { AddProduct, REQUIRED_FIELDS } from '../add-product/add-product';
@@ -44,17 +53,35 @@ interface ProductCodeLookupState {
 
 type ProductDetailsStatus = 'loading' | 'success' | 'notFound' | 'error';
 
+/** A saved image or video the Admin asked to delete: shown in the confirmation until it is deleted or kept. */
+// CHANGED (new)
+interface MediaDeleteTarget {
+  kind: ProductMediaKind;
+  id: number;
+  /** "Image 2" / "Video 1": its place in the list. */
+  label: string;
+  image?: ProductImageRecord;
+  video?: ProductVideoRecord;
+}
+
 /**
  * Edit Product screen. Reuses the Add Product form state, validation and
  * upload rules (inherited from AddProduct) and adds prefilling, an image
  * gallery and video replace/remove behaviour.
+ *
+ * CHANGED: an Admin login edits the product's several images and videos: each saved one is replaced or deleted on its
+ * own (products/images|videos/update and /delete, at once). The details go to products/update (JSON, no files).
+ * New media cannot be added to a saved product: the backend has no route for it (products/images/insert is a 404),
+ * and products/insert would create a second product. A Seller login keeps the single image and video.
  */
 @Component({
   selector: 'app-edit-product',
-  imports: [Button, Card, FileUpload, Input, LoadingSpinner, RouterLink, Select, Textarea],
+  imports: [Button, Card, Dialog, FileUpload, Input, LoadingSpinner, RouterLink, Select, Textarea],
   templateUrl: './edit-product.html',
   styleUrls: ['../add-product/add-product.scss', './edit-product.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // CHANGED (new): the URLs of the Admin's saved images (S3 keys are signed, the others shown as they are).
+  providers: [ProductImageDisplayService],
 })
 export class EditProduct extends AddProduct {
   protected override readonly loadDropdownLookups = true;
@@ -64,8 +91,11 @@ export class EditProduct extends AddProduct {
 
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private readonly editProductCatalog = inject(ProductCatalogService);
   private readonly editToast = inject(ToastService);
+  // CHANGED (new)
+  protected readonly imageDisplay = inject(ProductImageDisplayService);
   private readonly selectedProductIds = new Subject<string>();
   // CHANGED (new): S3 key of the loaded product's image, or null to stop loading a previous one.
   private readonly savedImageKeys = new Subject<string | null>();
@@ -88,9 +118,50 @@ export class EditProduct extends AddProduct {
   protected readonly hasProductImage = computed(
     () => !!this.selectedImage() || (!!this.savedImage() && !this.savedImageRemoved()),
   );
+
+  // ---- Admin: the product's saved images and videos ----
+  /** The product's own saved images (never a variant's), in the API's order; the first is the one shown large. */
+  // CHANGED (new)
+  protected readonly savedImages = signal<ProductImageRecord[]>([]);
+  // CHANGED (new)
+  protected readonly savedVideos = signal<ProductVideoRecord[]>([]);
+  /** PRODUCT_IMAGE / PRODUCT_VIDEO as last read: the Admin's update sends them back unchanged. */
+  // CHANGED (new)
+  private readonly storedMedia = signal<{ image: string | null; video: string | null }>({ image: null, video: null });
+  /** Reading the saved images and videos again after one was replaced or deleted. */
+  // CHANGED (new)
+  protected readonly mediaRefresh = signal<'idle' | 'loading' | 'error'>('idle');
+  private readonly mediaRefreshRequests = new Subject<number | null>();
+  /** "image:3" / "video:5" while that saved file is being replaced or deleted. */
+  // CHANGED (new)
+  protected readonly busyMedia = signal<string | null>(null);
+  // CHANGED (new)
+  protected readonly mediaToDelete = signal<MediaDeleteTarget | null>(null);
+  protected readonly mediaDeleteError = signal('');
+  private readonly mediaDeleteDialog = viewChild<ElementRef<HTMLElement>>('mediaDeleteDialog');
+  /** True while a save, a replace / delete or a refresh runs: the media actions and the update wait. */
+  // CHANGED (new)
+  protected readonly mediaLocked = computed(
+    () => this.isSubmitting() || this.busyMedia() !== null || this.mediaRefresh() === 'loading',
+  );
+  /**
+   * The product's only image is not deleted (Replace changes it): no route adds an image to a saved product, so a
+   * product left without one could not get another here.
+   */
+  // CHANGED (new)
+  protected readonly canDeleteImage = computed(() => this.savedImages().length > 1);
+  /** The Update button's text: what the update waits for. */
+  // CHANGED (new): was in the template (the Seller's labels are unchanged).
+  protected readonly updateLabel = computed(() => {
+    if (!this.isSubmitting()) return 'Update Product';
+    return !this.multipleMedia() && this.saveStage() === 'uploading' ? 'Uploading image…' : 'Updating…';
+  });
+
   /** The image shown: the new pick's preview, otherwise the saved image once its URL is known. */
   // CHANGED: derived from the selected file and the saved image (was a list the screen added to).
+  // CHANGED: an Admin sees the first saved image.
   protected readonly gallery = computed<GalleryImage[]>(() => {
+    if (this.multipleMedia()) return this.adminGallery();
     const file = this.selectedImage();
     const preview = this.imagePreview();
     if (file && preview) return [{ id: NEW_IMAGE_ID, src: preview, alt: file.name, file }];
@@ -99,6 +170,21 @@ export class EditProduct extends AddProduct {
     return [{ id: SAVED_IMAGE_ID, src: saved.src, alt: this.product()?.PRODUCT_NAME ?? '' }];
   });
   protected readonly activeImage = computed(() => this.gallery()[0] ?? null);
+  /** What the large image shows when there is no image to show: its loading or error note, or "No image". */
+  // CHANGED (new): the Seller's conditions moved here from the template, unchanged.
+  protected readonly galleryStatus = computed<'loading' | 'error' | 'empty'>(() => {
+    if (this.multipleMedia()) {
+      const first = this.savedImages()[0];
+      if (!first) return 'empty';
+      return this.imageDisplay.loading(first) ? 'loading' : 'error';
+    }
+    if (!this.hasProductImage()) return 'empty';
+    const status = this.savedImage()?.status;
+    return status === 'loading' ? 'loading' : status === 'error' ? 'error' : 'empty';
+  });
+  /** True while the Seller's new image shown large is being uploaded (it is dimmed). */
+  // CHANGED (new)
+  protected readonly galleryUploading = computed(() => !this.multipleMedia() && this.saveStage() === 'uploading');
   protected readonly videoRemoved = signal(false);
   protected readonly existingVideoUrl = signal<string | null>(null);
   protected readonly hasVideo = computed(() => !!this.productVideo() || (!!this.existingVideoUrl() && !this.videoRemoved()));
@@ -193,6 +279,25 @@ export class EditProduct extends AddProduct {
       )),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe();
+    // CHANGED (new): the Admin's saved images and videos read again (products/get, the product's own IMAGES / VIDEOS:
+    // there is no separate list API). The form's fields are not touched. switchMap keeps only the latest read.
+    this.mediaRefreshRequests.pipe(
+      switchMap((productId) => productId === null ? EMPTY : this.editProductCatalog.loadProductById(productId).pipe(
+        tap((details) => {
+          if (!details) {
+            this.mediaRefresh.set('error');
+            return;
+          }
+          this.setSavedMedia(details);
+          this.mediaRefresh.set('idle');
+        }),
+        catchError(() => {
+          this.mediaRefresh.set('error');
+          return EMPTY;
+        }),
+      )),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
     effect(() => this.applyLookupPrefill());
     effect(() => {
       const productId = this.id();
@@ -229,7 +334,13 @@ export class EditProduct extends AddProduct {
 
   /** An image that cannot be displayed: the new pick is rejected; the saved image is kept but marked unavailable. */
   // CHANGED (new)
+  // CHANGED: an Admin's saved image gets one fresh URL (ProductImageDisplayService).
   protected galleryImageFailed(image: GalleryImage): void {
+    if (this.multipleMedia()) {
+      const first = this.savedImages()[0];
+      if (first) this.imageDisplay.failed(first, image.src);
+      return;
+    }
     if (image.file) {
       this.previewFailed();
       return;
@@ -262,6 +373,129 @@ export class EditProduct extends AddProduct {
   protected override setProductVideo(file: File): void {
     super.setProductVideo(file);
     if (this.productVideo() === file) this.videoRemoved.set(false);
+  }
+
+  // ---- Admin: replace / delete one saved image or video ----
+
+  /** Track key of a saved image or video: its ID, else its path (a PRODUCT_IMAGE / PRODUCT_VIDEO without a record). */
+  // CHANGED (new)
+  protected mediaKey(kind: ProductMediaKind, media: ProductImageRecord | ProductVideoRecord): string {
+    return media.id !== null ? `${kind}:${media.id}` : `${kind}:path:${media.path}`;
+  }
+
+  /** The file name of a stored path ("products/14/videos/ab12.mp4" -> "ab12.mp4"). */
+  // CHANGED (new)
+  protected fileName(path: string): string {
+    return path.split(/[\\/]/).pop() ?? path;
+  }
+
+  /**
+   * Replaces one saved image or video with the file just picked (the same rules as a new file): products/images/update
+   * or products/videos/update with its PRODUCT_IMAGE_ID / PRODUCT_VIDEO_ID, at once. Then the list is read again. The
+   * product's other files, its details and its variants' images are not sent.
+   */
+  // CHANGED (new)
+  protected replaceSavedMedia(kind: ProductMediaKind, media: ProductImageRecord | ProductVideoRecord, event: Event): void {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    const file = input.files?.[0];
+    input.value = '';
+    const product = this.product();
+    if (!file || !product || media.id === null || this.mediaLocked()) return;
+    const reason = kind === 'image' ? this.productImageError(file) : this.productVideoError(file);
+    if (reason) {
+      this.editToast.showError(`${file.name}: ${reason}`);
+      return;
+    }
+    this.runMediaAction(kind, media.id, 'replaced',
+      this.editProductCatalog.replaceProductMedia(kind, product.PRODUCT_ID, media.id, file));
+  }
+
+  /** Opens the confirmation for deleting one saved image or video (nothing is sent yet). */
+  // CHANGED (new)
+  // CHANGED: not the product's only image (see canDeleteImage).
+  protected askDeleteMedia(kind: ProductMediaKind, media: ProductImageRecord | ProductVideoRecord, index: number): void {
+    if (media.id === null || this.mediaLocked() || (kind === 'image' && !this.canDeleteImage())) return;
+    this.mediaDeleteError.set('');
+    this.mediaToDelete.set({
+      kind,
+      id: media.id,
+      label: `${kind === 'image' ? 'Image' : 'Video'} ${index + 1}`,
+      ...(kind === 'image' ? { image: media as ProductImageRecord } : { video: media as ProductVideoRecord }),
+    });
+    afterNextRender(() => this.mediaDeleteDialog()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  // CHANGED (new): Cancel, × and the backdrop send nothing; they wait while the delete runs.
+  protected cancelDeleteMedia(): void {
+    if (this.busyMedia()) return;
+    this.mediaToDelete.set(null);
+    this.mediaDeleteError.set('');
+  }
+
+  /**
+   * Deletes the confirmed image or video only: products/images/delete `{ PRODUCT_ID, PRODUCT_IMAGE_ID }` or
+   * products/videos/delete `{ PRODUCT_ID, PRODUCT_VIDEO_ID }`. It leaves the list at once, then the list is read again.
+   * A failure keeps the confirmation open with the reason.
+   */
+  // CHANGED (new)
+  protected confirmDeleteMedia(): void {
+    const target = this.mediaToDelete();
+    const product = this.product();
+    if (!target || !product || this.busyMedia()) return;
+    this.mediaDeleteError.set('');
+    this.runMediaAction(target.kind, target.id, 'deleted',
+      this.editProductCatalog.deleteProductMedia(target.kind, product.PRODUCT_ID, target.id), () => {
+        this.mediaToDelete.set(null);
+        if (target.kind === 'image') this.savedImages.update((images) => images.filter((image) => image.id !== target.id));
+        else this.savedVideos.update((videos) => videos.filter((video) => video.id !== target.id));
+      });
+  }
+
+  /** Reads the saved images and videos again (also the Retry of a failed read). */
+  // CHANGED (new)
+  protected refreshMedia(): void {
+    const product = this.product();
+    if (!product) return;
+    this.mediaRefresh.set('loading');
+    this.mediaRefreshRequests.next(product.PRODUCT_ID);
+  }
+
+  private runMediaAction(
+    kind: ProductMediaKind,
+    id: number,
+    action: 'replaced' | 'deleted',
+    request: Observable<string>,
+    done?: () => void,
+  ): void {
+    this.busyMedia.set(`${kind}:${id}`);
+    request.pipe(
+      tap((message) => {
+        this.editToast.showSuccess(message);
+        done?.();
+        this.refreshMedia();
+      }),
+      catchError((error: unknown) => {
+        const message = this.mediaErrorMessage(error, `The ${kind} could not be ${action}.`);
+        this.editToast.showError(message);
+        if (this.mediaToDelete()) this.mediaDeleteError.set(message);
+        return EMPTY;
+      }),
+      finalize(() => this.busyMedia.set(null)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
+  }
+
+  /** A failed media request in words: a too large file and an HTML error page (e.g. a missing route) get their own. */
+  // CHANGED (new)
+  private mediaErrorMessage(error: unknown, failed: string): string {
+    if (error instanceof HttpErrorResponse) {
+      if (error.status === 413) {
+        return `${failed} The files are larger than the server accepts. Choose smaller files and try again.`;
+      }
+      if (typeof error.error === 'string' && /^\s*</.test(error.error)) return `${failed} (HTTP ${error.status})`;
+    }
+    return this.editProductCatalog.getErrorMessage(error);
   }
 
   protected override fieldError(name: string): string | null {
@@ -372,6 +606,11 @@ export class EditProduct extends AddProduct {
 
   protected override saveProduct(): void {
     if (this.isSubmitting()) return;
+    // CHANGED (new): an Admin's update is the details only (see updateAdminProduct).
+    if (this.multipleMedia()) {
+      this.updateAdminProduct();
+      return;
+    }
     this.attemptedSave.set(true);
     const fields = [...REQUIRED_FIELDS, 'discount', ...DIMENSION_FIELDS];
     if (fields.some((field) => this.fieldError(field) !== null) || !this.hasProductImage()) return;
@@ -431,6 +670,49 @@ export class EditProduct extends AddProduct {
     ).subscribe();
   }
 
+  /**
+   * The Admin's update: PUT products/update only (JSON, no files): PRODUCT_ID, every form field, the stored
+   * PRODUCT_IMAGE / PRODUCT_VIDEO unchanged, CREATED_BY (the logged-in user, added by the service) and no SELLER_ID.
+   * Never products/insert (that creates a product). Images and videos are changed on their own (Replace / Delete).
+   * Then the listing opens again (it reads the products again).
+   */
+  // CHANGED (new)
+  // CHANGED: the details only. It used to upload new images and videos after it (products/images|videos/insert,
+  // which dev does not have).
+  private updateAdminProduct(): void {
+    if (this.mediaLocked()) return;
+    this.attemptedSave.set(true);
+    const fields = [...REQUIRED_FIELDS, 'discount', ...DIMENSION_FIELDS];
+    if (fields.some((field) => this.fieldError(field) !== null)) return;
+    const product = this.product();
+    if (!product) return;
+    const stored = this.storedMedia();
+    const payload: Omit<ProductUpdatePayload, 'CREATED_BY' | 'SELLER_ID'> = {
+      PRODUCT_ID: product.PRODUCT_ID,
+      ...this.createProductPayload({ videoPath: stored.video }),
+      PRODUCT_IMAGE: stored.image,
+    };
+
+    this.isSubmitting.set(true);
+    this.saveStage.set('saving');
+    this.editProductCatalog.updateProduct(payload).pipe(
+      tap((message) => {
+        this.saved.set(true);
+        this.editToast.showSuccess(message);
+        void this.router.navigateByUrl('/admin/products/all');
+      }),
+      catchError((error: unknown) => {
+        this.editToast.showError(this.editProductCatalog.getErrorMessage(error));
+        return EMPTY;
+      }),
+      finalize(() => {
+        this.isSubmitting.set(false);
+        this.saveStage.set('idle');
+      }),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
+  }
+
   protected override cancel(): void {
     void this.router.navigateByUrl('/admin/products/all');
   }
@@ -446,10 +728,16 @@ export class EditProduct extends AddProduct {
     this.saved.set(false);
     this.imageError.set('');
     this.videoError.set('');
+    // CHANGED (new): the Admin's open confirmation and pending list read belong to the previous product.
+    this.mediaToDelete.set(null);
+    this.mediaDeleteError.set('');
+    this.mediaRefresh.set('idle');
+    this.mediaRefreshRequests.next(null);
     if (!product) {
       this.selectedProductCodes.next(undefined);
       this.values.set({});
       this.setSavedImage(null);
+      this.setSavedMedia(null);
       this.lookupPrefill.set(null);
       return;
     }
@@ -482,21 +770,55 @@ export class EditProduct extends AddProduct {
     this.lookupPrefillStage.set('category');
     this.taxRatePrefilled.set(false);
     this.hasVariants.set(product.HAS_VARIANTS ?? false);
-    this.setSavedImage(product.PRODUCT_IMAGE);
-    this.existingVideoUrl.set(this.mediaUrl(product.PRODUCT_VIDEO));
+    // CHANGED: an Admin sees every saved image and video (with its ID); a Seller the one image and video as before.
+    if (this.multipleMedia()) {
+      this.setSavedImage(null);
+      this.setSavedMedia(product);
+    } else {
+      // CHANGED: a product added with several images and videos is shown from its IMAGES / VIDEOS URLs.
+      this.setSavedImage(product.PRODUCT_IMAGE, product.IMAGES);
+      this.existingVideoUrl.set(this.savedVideoUrl(product.PRODUCT_VIDEO, product.VIDEOS));
+      this.setSavedMedia(null);
+    }
     this.selectedProductCodes.next(product);
     this.product.set(product);
   }
 
-  /** An S3 key is shown once the S3 API returns its URL; any other saved path is shown as before. */
+  /** The Admin's saved images and videos and the stored PRODUCT_IMAGE / PRODUCT_VIDEO, from a products/get read. */
   // CHANGED (new)
-  private setSavedImage(path: string | null): void {
+  private setSavedMedia(product: ProductDetails | null): void {
+    this.savedImages.set(product?.IMAGE_RECORDS ?? []);
+    this.savedVideos.set(product?.VIDEO_RECORDS ?? []);
+    this.storedMedia.set({ image: product?.PRODUCT_IMAGE ?? null, video: product?.PRODUCT_VIDEO ?? null });
+    this.imageDisplay.show(this.savedImages());
+  }
+
+  /**
+   * An S3 key is shown once the S3 API returns its URL. Any other saved path is shown with its IMAGES URL when the
+   * product has one for it, else as before. A product without a PRODUCT_IMAGE but with IMAGES (added with several
+   * images) shows its first image, and that image's path is what the update keeps.
+   */
+  // CHANGED (new)
+  // CHANGED: `images` (products/get IMAGES).
+  private setSavedImage(path: string | null, images: readonly ProductMediaFile[] = []): void {
     const value = path?.trim() ?? '';
     const isS3Key = isS3ImageKey(value);
-    this.savedImage.set(!value ? null : isS3Key
-      ? { path: value, src: null, status: 'loading' }
-      : { path: value, src: this.mediaUrl(value), status: 'ready' });
+    const first = images[0];
+    const stored = images.find((image) => image.path === value);
+    this.savedImage.set(!value
+      ? first ? { path: first.path, src: first.url, status: 'ready' } : null
+      : isS3Key
+        ? { path: value, src: null, status: 'loading' }
+        : { path: value, src: stored?.url ?? this.mediaUrl(value), status: 'ready' });
     this.savedImageKeys.next(isS3Key ? value : null);
+  }
+
+  /** The saved video's URL: its VIDEOS URL when the product has one for it (or has no PRODUCT_VIDEO), else its path. */
+  // CHANGED (new)
+  private savedVideoUrl(path: string | null, videos: readonly ProductMediaFile[] = []): string | null {
+    const value = path?.trim() ?? '';
+    if (!value) return videos[0]?.url ?? null;
+    return videos.find((video) => video.path === value)?.url ?? this.mediaUrl(value);
   }
 
   private mediaUrl(path: string | null): string | null {
@@ -504,5 +826,13 @@ export class EditProduct extends AddProduct {
     if (!value) return null;
     if (/^(?:https?:|blob:|data:)/i.test(value)) return value;
     return `/${value.replace(/^\/+/, '')}`;
+  }
+
+  /** The Admin's first saved image (shown large); nothing while it loads or when it failed. */
+  // CHANGED (new)
+  private adminGallery(): GalleryImage[] {
+    const first = this.savedImages()[0];
+    const src = first ? this.imageDisplay.src(first) : null;
+    return src ? [{ id: SAVED_IMAGE_ID, src, alt: this.product()?.PRODUCT_NAME ?? '' }] : [];
   }
 }

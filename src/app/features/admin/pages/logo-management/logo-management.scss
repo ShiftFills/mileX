@@ -1,0 +1,775 @@
+// CHANGED: redesigned in the Admin look (Banner / Brand Management): tokens, the admin type scale, logo cards with
+// the store header's logo marked, a drag-and-drop upload area, and the current / new logo side by side.
+:host {
+  display: block;
+  min-width: 0;
+}
+
+// A light checkerboard behind logos, so transparent and white logos stay visible.
+@mixin logo-backdrop {
+  background-color: var(--color-surface);
+  background-image:
+    linear-gradient(45deg, var(--color-surface-muted) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--color-surface-muted) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--color-surface-muted) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--color-surface-muted) 75%);
+  background-position: 0 0, 0 0.4rem, 0.4rem -0.4rem, -0.4rem 0;
+  background-size: 0.8rem 0.8rem;
+}
+
+@mixin focus-ring {
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.logo-heading-button svg {
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.2rem;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  vertical-align: -0.08rem;
+}
+
+// ---- Toolbar: the note ----
+
+.logo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  padding-block: var(--space-2);
+}
+
+.logo-note {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 16rem;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.62rem;
+
+  svg {
+    width: 0.8rem;
+    height: 0.8rem;
+    flex: 0 0 auto;
+    stroke: var(--color-primary);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+  }
+}
+
+// ---- Grid and cards ----
+
+.logo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  > li {
+    display: flex;
+    min-width: 0;
+  }
+}
+
+.logo-card {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+
+  &:hover {
+    box-shadow: var(--shadow-md);
+  }
+
+  // The logo the store header shows.
+  &.is-live {
+    border-color: var(--color-success);
+    box-shadow: 0 0 0 1px var(--color-success);
+
+    .logo-card__media {
+      border-bottom-color: rgb(7 129 95 / 25%);
+    }
+  }
+
+  &__media {
+    @include logo-backdrop;
+
+    position: relative;
+    display: grid;
+    aspect-ratio: 16 / 9;
+    place-items: center;
+    padding: var(--space-4);
+    border-bottom: 1px solid var(--color-border-subtle);
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+  }
+
+  &__live {
+    position: absolute;
+    top: var(--space-2);
+    left: var(--space-2);
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.15rem 0.45rem 0.15rem 0.35rem;
+    border-radius: var(--radius-pill);
+    background: var(--color-success);
+    color: #fff;
+    font-size: 0.55rem;
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.01em;
+    box-shadow: var(--shadow-sm);
+
+    svg {
+      width: 0.65rem;
+      height: 0.65rem;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  &__placeholder {
+    color: var(--color-placeholder);
+    font-size: 0.6rem;
+    text-align: center;
+
+    &.is-loading {
+      animation: logo-pulse 1.2s ease-in-out infinite;
+    }
+  }
+
+  &__body {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-3) var(--space-2);
+  }
+
+  &__heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+
+    h2 {
+      margin: 0;
+      color: var(--color-text);
+      font-size: 0.78rem;
+      font-weight: var(--weight-bold);
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__details {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0;
+    font-size: 0.6rem;
+
+    div {
+      display: grid;
+      grid-template-columns: 3.6rem minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+
+    dt {
+      color: var(--color-text-muted);
+      font-weight: var(--weight-medium);
+    }
+
+    dd {
+      min-width: 0;
+      margin: 0;
+      overflow: hidden;
+      color: var(--color-text);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &__by {
+    color: var(--color-text-muted);
+  }
+
+  &__actions {
+    display: flex;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3) var(--space-3);
+  }
+
+  // Loading placeholders.
+  &--skeleton {
+    .logo-card__media {
+      background: var(--color-surface-muted);
+      animation: logo-pulse 1.2s ease-in-out infinite;
+    }
+  }
+}
+
+.logo-skeleton-line {
+  display: block;
+  width: 70%;
+  height: 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-border-subtle);
+  animation: logo-pulse 1.2s ease-in-out infinite;
+
+  &--short {
+    width: 45%;
+  }
+}
+
+.logo-action {
+  @include focus-ring;
+
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.62rem;
+  font-weight: var(--weight-bold);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+
+  svg {
+    width: 0.7rem;
+    height: 0.7rem;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: currentColor;
+    background: var(--color-surface-muted);
+  }
+
+  &--danger {
+    color: var(--color-danger);
+
+    &:hover:not(:disabled) {
+      background: rgb(181 45 70 / 6%);
+    }
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+// ---- Loading, error and empty states ----
+
+.logo-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-3);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  text-align: center;
+
+  &__icon {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--color-surface);
+    color: var(--color-primary);
+    box-shadow: var(--shadow-sm);
+
+    svg {
+      width: 1.35rem;
+      height: 1.35rem;
+      stroke: currentColor;
+      stroke-width: 1.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  h2 {
+    margin: var(--space-1) 0 0;
+    color: var(--color-text);
+    font-size: 0.9rem;
+    font-weight: var(--weight-bold);
+  }
+
+  p {
+    max-width: 26rem;
+    margin: 0 0 var(--space-1);
+    color: var(--color-text-muted);
+    font-size: 0.68rem;
+  }
+
+  &--error {
+    border-color: rgb(181 45 70 / 35%);
+    background: rgb(181 45 70 / 4%);
+
+    .logo-state__icon {
+      color: var(--color-danger);
+    }
+  }
+}
+
+// ---- Dialogs ----
+
+.logo-dialog {
+  display: flex;
+  width: min(100%, 30rem);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+
+  &:focus {
+    outline: none;
+  }
+
+  > * {
+    flex-shrink: 0;
+  }
+
+  &--replace {
+    width: min(100%, 40rem);
+  }
+
+  &--delete {
+    width: min(100%, 28rem);
+  }
+
+  &__heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    padding-bottom: var(--space-3);
+    border-bottom: 1px solid var(--color-border-subtle);
+
+    h2 {
+      margin: 0;
+      color: var(--color-text);
+      font-size: 1.05rem;
+      font-weight: var(--weight-bold);
+    }
+
+    p {
+      margin: 0.15rem 0 0;
+      color: var(--color-text-muted);
+      font-size: 0.66rem;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__close {
+    @include focus-ring;
+
+    display: grid;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex: 0 0 auto;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+
+    svg {
+      width: 0.85rem;
+      height: 0.85rem;
+      stroke: currentColor;
+      stroke-width: 1.4;
+      stroke-linecap: round;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--color-surface-muted);
+      color: var(--color-text);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--color-border-subtle);
+
+    app-button {
+      min-width: 5.5rem;
+    }
+  }
+}
+
+.logo-upload-form {
+  display: flex;
+  flex-direction: column;
+
+  // Upload: the drop area alone. Replace: the current logo and the new one side by side.
+  &__panes {
+    display: grid;
+    gap: var(--space-3);
+
+    .logo-dialog--replace & {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  &__current,
+  &__new {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0;
+  }
+
+  &__caption {
+    color: var(--color-text-muted);
+    font-size: 0.6rem;
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  &__frame {
+    @include logo-backdrop;
+
+    display: grid;
+    min-height: 9rem;
+    flex: 1 1 auto;
+    place-items: center;
+    padding: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+
+    img {
+      width: 100%;
+      max-height: 10rem;
+      object-fit: contain;
+    }
+  }
+
+  &__placeholder {
+    color: var(--color-placeholder);
+    font-size: 0.6rem;
+    text-align: center;
+
+    &.is-loading {
+      animation: logo-pulse 1.2s ease-in-out infinite;
+    }
+  }
+
+  &__hint {
+    margin: var(--space-2) 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.6rem;
+  }
+
+  &__error {
+    margin: var(--space-2) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: rgb(181 45 70 / 8%);
+    color: var(--color-danger);
+    font-size: 0.66rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+// The upload area: click to browse, or drop an image on it; it shows the chosen image.
+.logo-dropzone {
+  position: relative;
+  display: flex;
+  min-height: 9rem;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: var(--space-4) var(--space-3);
+  overflow: hidden;
+  border: 1.5px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+
+  &:hover,
+  &.is-dragging {
+    border-color: var(--color-primary);
+    background: rgb(7 62 123 / 4%);
+  }
+
+  &.is-dragging {
+    border-style: solid;
+  }
+
+  &:focus-within {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+
+  &.has-preview {
+    @include logo-backdrop;
+
+    padding: var(--space-3) var(--space-3) 1.6rem;
+    border-style: solid;
+
+    img {
+      width: 100%;
+      max-height: 10rem;
+      object-fit: contain;
+    }
+  }
+
+  &.is-invalid {
+    border-color: var(--color-danger);
+  }
+
+  &.is-disabled {
+    cursor: not-allowed;
+  }
+
+  &__icon {
+    display: grid;
+    width: 2.2rem;
+    height: 2.2rem;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--color-surface);
+    color: var(--color-primary);
+    box-shadow: var(--shadow-sm);
+
+    svg {
+      width: 1.1rem;
+      height: 1.1rem;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  &__title {
+    color: var(--color-text);
+    font-size: 0.72rem;
+    font-weight: var(--weight-bold);
+  }
+
+  &__browse {
+    font-size: 0.62rem;
+
+    u {
+      color: var(--color-primary);
+      font-weight: var(--weight-bold);
+      text-underline-offset: 2px;
+    }
+  }
+
+  &__change {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    padding: 0.3rem;
+    background: rgb(28 39 56 / 70%);
+    color: #fff;
+    font-size: 0.58rem;
+  }
+
+  &__busy {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    background: rgb(255 255 255 / 82%);
+    color: var(--color-text);
+    font-size: 0.66rem;
+    font-weight: var(--weight-bold);
+  }
+}
+
+// The chosen file: name, size and Remove.
+.logo-file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: 0.64rem;
+
+  svg {
+    width: 0.85rem;
+    height: 0.85rem;
+    flex: 0 0 auto;
+    stroke: var(--color-primary);
+    stroke-width: 1.3;
+    stroke-linejoin: round;
+  }
+
+  &__name {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__size {
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+  }
+
+  &__remove {
+    @include focus-ring;
+
+    flex: 0 0 auto;
+    padding: 0.1rem 0.35rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-danger);
+    font: inherit;
+    font-weight: var(--weight-bold);
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: rgb(181 45 70 / 8%);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+  }
+}
+
+.logo-delete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+
+  &__thumb {
+    @include logo-backdrop;
+
+    display: grid;
+    width: 4.5rem;
+    height: 3rem;
+    flex: 0 0 auto;
+    place-items: center;
+    padding: 0.3rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+  }
+
+  p {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.72rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+@keyframes logo-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-card__placeholder.is-loading,
+  .logo-card--skeleton .logo-card__media,
+  .logo-skeleton-line,
+  .logo-upload-form__placeholder.is-loading {
+    animation: none;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .logo-dialog {
+    padding: var(--space-3);
+
+    &__actions app-button {
+      flex: 1 1 0;
+    }
+  }
+
+  // Replace: the current logo above the new one.
+  .logo-dialog--replace .logo-upload-form__panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .logo-delete {
+    align-items: flex-start;
+  }
+}

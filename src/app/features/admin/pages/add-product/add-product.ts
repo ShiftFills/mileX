@@ -1,15 +1,20 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, WritableSignal, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { EMPTY, Observable, Subscription, catchError, finalize, of, switchMap, tap, throwError } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { AuthService } from '@core/services/auth.service';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
 import { FileUpload } from '@shared/components/file-upload/file-upload';
 import { Input } from '@shared/components/input/input';
 import { Select } from '@shared/components/select/select';
 import { Textarea } from '@shared/components/textarea/textarea';
-import { ProductCatalogService, ProductInsertPayload, ProductLookupOption } from '@core/services/product-catalog.service';
+import {
+  ProductCatalogService, ProductFormFields, ProductInsertPayload, ProductInsertResult, ProductLookupOption,
+  ProductMediaKind,
+} from '@core/services/product-catalog.service';
 import { PRODUCT_IMAGE_FOLDER, S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
@@ -23,6 +28,24 @@ const ADD_PRODUCT_REQUIRED_FIELDS = REQUIRED_FIELDS.filter((field) => field !== 
 // CHANGED (new): product image rules (the types and size limit are unchanged).
 export const PRODUCT_IMAGE_TYPES = 'image/png,image/jpeg,image/webp';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// CHANGED (new): the product video rules (the same types and size limit setProductVideo checks).
+export const PRODUCT_VIDEO_TYPES = 'video/mp4,video/quicktime';
+const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+/** Most images and videos one product takes on the Admin Add Product screen. */
+// CHANGED (new)
+export const MAX_PRODUCT_IMAGES = 10;
+export const MAX_PRODUCT_VIDEOS = 5;
+
+/** An image or video picked on the Admin Add Product screen: the file and the object URL it is previewed with. */
+// CHANGED (new)
+export interface ProductMediaSelection {
+  id: number;
+  file: File;
+  preview: string;
+  sizeLabel: string;
+  /** A video the browser cannot play: its file name is shown instead of a preview. */
+  previewFailed?: boolean;
+}
 
 type ProductLookupName = 'category' | 'brand' | 'taxRate' | 'subcategory';
 type ProductLookupStatus = 'loading' | 'success' | 'error';
@@ -58,6 +81,8 @@ export class AddProduct implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly addProductRouter = inject(Router);
   private readonly dropdownDestroyRef = inject(DestroyRef);
+  // CHANGED (new): tells an Admin login (several images and videos, sent as files) from a Seller login.
+  private readonly addProductAuth = inject(AuthService);
   private subcategoryRequest?: Subscription;
   private brandRequest?: Subscription;
   /**
@@ -87,6 +112,44 @@ export class AddProduct implements OnInit {
   protected readonly productVideo = signal<File | null>(null);
   protected readonly imageError = signal('');
   protected readonly videoError = signal('');
+  /**
+   * An Admin login adds several images and videos, sent as files with the product (multipart products/insert, as in
+   * the working Postman request; the backend uploads them to S3 and records them), with no SELLER_ID. A Seller login
+   * keeps the single image uploaded to S3 first and the JSON insert with its SELLER_ID.
+   */
+  // CHANGED (new)
+  protected readonly multipleMedia = computed(
+    () => this.addProductAuth.user()?.userType?.trim().toUpperCase() !== 'SELLER',
+  );
+  // CHANGED (new): the Admin's picked images and videos, in the order they were added (and are sent).
+  protected readonly mediaImages = signal<ProductMediaSelection[]>([]);
+  protected readonly mediaVideos = signal<ProductMediaSelection[]>([]);
+  /**
+   * The Admin's last added product as products/insert answered: its SKU and the image and video records the backend
+   * stored (with their URLs), shown under the form.
+   */
+  // CHANGED (new)
+  protected readonly insertResult = signal<ProductInsertResult | null>(null);
+  protected readonly videoTypes = PRODUCT_VIDEO_TYPES;
+  protected readonly maxImages = MAX_PRODUCT_IMAGES;
+  protected readonly maxVideos = MAX_PRODUCT_VIDEOS;
+  /** "3 images and 2 videos", for the upload status. */
+  // CHANGED (new)
+  protected readonly mediaSummary = computed(() => {
+    const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
+    const videos = this.mediaVideos().length;
+    return count(this.mediaImages().length, 'image') + (videos ? ` and ${count(videos, 'video')}` : '');
+  });
+  /** The Save button's text: what the save is waiting for. */
+  // CHANGED (new): the Seller's labels are unchanged; the Admin's one request sends the files and saves the product.
+  protected readonly saveLabel = computed(() => {
+    if (!this.isSubmitting()) return 'Save Product';
+    if (this.saveStage() !== 'uploading') return 'Saving…';
+    return this.multipleMedia() ? 'Uploading media…' : 'Uploading image…';
+  });
+  private nextMediaId = 1;
+  /** Kinds whose file picker is adding its files now: their rejections are listed together. */
+  private readonly openPicks = new Set<ProductMediaKind>();
   protected readonly categoryLookup = signal<ProductLookupState>({
     status: 'loading',
     options: [],
@@ -113,8 +176,11 @@ export class AddProduct implements OnInit {
   protected readonly taxRates = ['0%', '5%', '12%', '18%', '28%'];
 
   constructor() {
-    // CHANGED (new): releases the preview's object URL when the screen closes.
-    this.dropdownDestroyRef.onDestroy(() => this.setImagePreview(null));
+    // CHANGED (new): releases the previews' object URLs when the screen closes.
+    this.dropdownDestroyRef.onDestroy(() => {
+      this.setImagePreview(null);
+      this.clearMedia();
+    });
   }
 
   ngOnInit(): void {
@@ -410,8 +476,112 @@ export class AddProduct implements OnInit {
     this.saved.set(false);
   }
 
+  /** Adds an image the Admin picked (one call per file of a multiple pick), after the image rules allow it. */
+  // CHANGED (new)
+  protected addMediaImage(file: File): void {
+    this.addMedia('image', file);
+  }
+
+  /** Adds a video the Admin picked (one call per file of a multiple pick), after the video rules allow it. */
+  // CHANGED (new)
+  protected addMediaVideo(file: File): void {
+    this.addMedia('video', file);
+  }
+
+  // CHANGED (new)
+  protected removeMediaImage(id: number): void {
+    this.removeMedia('image', id);
+  }
+
+  // CHANGED (new)
+  protected removeMediaVideo(id: number): void {
+    this.removeMedia('video', id);
+  }
+
+  /** The browser could not show a picked image, so it is not a usable image: it is dropped, with the reason. */
+  // CHANGED (new)
+  protected mediaImagePreviewFailed(id: number): void {
+    const image = this.mediaImages().find((item) => item.id === id);
+    if (!image || this.isSubmitting()) return;
+    this.removeMedia('image', id);
+    this.imageError.set(`${image.file.name}: This file could not be read as an image. Choose another file.`);
+  }
+
+  /** The browser cannot play a picked video (e.g. a MOV codec it lacks): its name is shown instead; it is still sent. */
+  // CHANGED (new)
+  protected mediaVideoPreviewFailed(id: number): void {
+    this.mediaVideos.update((videos) => videos.map((video) => video.id === id ? { ...video, previewFailed: true } : video));
+  }
+
+  /** The reason a file cannot be a product video, or null when it can (MP4 or MOV, not empty, at most 20 MB). */
+  // CHANGED (new)
+  protected productVideoError(file: File): string | null {
+    if (!PRODUCT_VIDEO_TYPES.split(',').includes(file.type)) return 'Choose an MP4 or MOV video.';
+    if (file.size === 0) return 'The selected video is empty. Choose another file.';
+    if (file.size > MAX_VIDEO_BYTES) return 'The video must be 20 MB or smaller.';
+    return null;
+  }
+
+  private addMedia(kind: ProductMediaKind, file: File): void {
+    if (this.isSubmitting()) return;
+    const list = this.mediaList(kind);
+    const error = this.mediaError(kind);
+    // The files of one pick arrive one after another: the first clears the previous pick's message.
+    if (!this.openPicks.has(kind)) {
+      this.openPicks.add(kind);
+      error.set('');
+      queueMicrotask(() => this.openPicks.delete(kind));
+    }
+    const max = kind === 'image' ? MAX_PRODUCT_IMAGES : MAX_PRODUCT_VIDEOS;
+    const reason = (kind === 'image' ? this.productImageError(file) : this.productVideoError(file)) ??
+      (list().some(({ file: picked }) => picked.name === file.name && picked.size === file.size && picked.lastModified === file.lastModified)
+        ? 'This file is already selected.'
+        : list().length >= max ? `You can add up to ${max} ${kind}s.` : null);
+    if (reason) {
+      error.update((message) => `${message ? `${message} ` : ''}${file.name}: ${reason}`);
+      return;
+    }
+    list.update((items) => [
+      ...items,
+      { id: this.nextMediaId++, file, preview: URL.createObjectURL(file), sizeLabel: fileSizeLabel(file.size) },
+    ]);
+    this.saved.set(false);
+  }
+
+  private removeMedia(kind: ProductMediaKind, id: number): void {
+    if (this.isSubmitting()) return;
+    const list = this.mediaList(kind);
+    const item = list().find((media) => media.id === id);
+    if (!item) return;
+    URL.revokeObjectURL(item.preview);
+    list.update((items) => items.filter((media) => media.id !== id));
+    this.mediaError(kind).set('');
+    this.saved.set(false);
+  }
+
+  /** Drops the picked images and videos, releasing their previews. */
+  private clearMedia(): void {
+    for (const list of [this.mediaImages, this.mediaVideos]) {
+      for (const item of list()) URL.revokeObjectURL(item.preview);
+      list.set([]);
+    }
+  }
+
+  private mediaList(kind: ProductMediaKind): WritableSignal<ProductMediaSelection[]> {
+    return kind === 'image' ? this.mediaImages : this.mediaVideos;
+  }
+
+  private mediaError(kind: ProductMediaKind): WritableSignal<string> {
+    return kind === 'image' ? this.imageError : this.videoError;
+  }
+
   protected saveProduct(): void {
     if (this.isSubmitting()) return;
+    // CHANGED (new): an Admin's product is sent with its image and video files (multipart).
+    if (this.multipleMedia()) {
+      this.saveProductWithMedia();
+      return;
+    }
     this.attemptedSave.set(true);
     const validationFields = [...ADD_PRODUCT_REQUIRED_FIELDS, 'discount'];
     const image = this.selectedImage();
@@ -449,6 +619,63 @@ export class AddProduct implements OnInit {
       }),
       takeUntilDestroyed(this.dropdownDestroyRef),
     ).subscribe();
+  }
+
+  /**
+   * The Admin's save: one multipart products/insert with every product field as text and the picked images and videos
+   * as files (`images` / `videos`), exactly like the working Postman request: no S3 upload first (the backend uploads
+   * the files and records them) and no SELLER_ID. Once the product is added, the form is cleared and the stored images
+   * and videos are shown from the URLs the API returned. A failed save keeps everything for a retry.
+   */
+  // CHANGED (new)
+  private saveProductWithMedia(): void {
+    this.attemptedSave.set(true);
+    const validationFields = [...ADD_PRODUCT_REQUIRED_FIELDS, 'discount'];
+    const images = this.mediaImages().map((image) => image.file);
+    if (validationFields.some((field) => this.fieldError(field) !== null) || !images.length) return;
+    const videos = this.mediaVideos().map((video) => video.file);
+    this.isSubmitting.set(true);
+    // One request sends the files and saves the product; the app's fetch-based HttpClient reports no upload progress.
+    this.saveStage.set('uploading');
+    this.productCatalog.insertProductWithMedia(this.productFormFields(), images, videos).pipe(
+      tap((result) => {
+        this.cancel();
+        this.saved.set(true);
+        this.insertResult.set(result);
+        this.toast.showSuccess(result.message);
+        void this.addProductRouter.navigateByUrl(APP_ROUTES.addProduct);
+      }),
+      catchError((error: unknown) => {
+        this.toast.showError(this.mediaSaveErrorMessage(error));
+        return EMPTY;
+      }),
+      finalize(() => {
+        this.isSubmitting.set(false);
+        this.saveStage.set('idle');
+      }),
+      takeUntilDestroyed(this.dropdownDestroyRef),
+    ).subscribe();
+  }
+
+  /** The text fields of the Admin's multipart insert: the form's product fields without the image and video paths. */
+  // CHANGED (new)
+  private productFormFields(): ProductFormFields {
+    const { PRODUCT_IMAGE, PRODUCT_VIDEO, ...fields } = this.createProductPayload();
+    return fields;
+  }
+
+  /** A failed multipart save in words: a too large body and an HTML error page get a sentence of their own. */
+  // CHANGED (new)
+  private mediaSaveErrorMessage(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      if (error.status === 413) {
+        return 'The images and videos are larger than the server accepts. Remove some files or choose smaller ones, then try again.';
+      }
+      if (typeof error.error === 'string' && /^\s*</.test(error.error)) {
+        return `The product could not be added. (HTTP ${error.status})`;
+      }
+    }
+    return this.productCatalog.getErrorMessage(error);
   }
 
   // CHANGED: no SELLER_ID here; saveProduct adds it for a Seller login only.
@@ -495,6 +722,9 @@ export class AddProduct implements OnInit {
     // CHANGED: also releases the preview (uploads are remembered per selected file, so none carries over).
     this.clearProductImage();
     this.productVideo.set(null);
+    // CHANGED (new): the Admin's picked images and videos, and the last added product's media.
+    this.clearMedia();
+    this.insertResult.set(null);
     this.imageError.set('');
     this.videoError.set('');
     this.hasVariants.set(false);

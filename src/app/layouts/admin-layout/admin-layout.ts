@@ -147,6 +147,7 @@ export class AdminLayout {
     { label: 'Business Types', path: '/admin/business-types', icon: 'business-types' },
     // CHANGED (new): Admin only (not in the Seller menu). The Home screen banners.
     { label: 'Banners', path: '/admin/banners', icon: 'banners' },
+    { label: 'Logo Management', path: '/admin/logos', icon: 'logos' },
     // { label: 'Shopping Cart', path: '/cart', icon: 'cart' },/
     this.orderManagementLink,
     this.returnRequestLink,

@@ -226,6 +226,66 @@ describe('ProductVariantSelector', () => {
     expect(emitted).toEqual([{ id: '1', sizeChosen: true }, { id: '2', sizeChosen: true }]);
   });
 
+  // CHANGED (new): the main product's card, first among the cards, selects the main product again.
+  describe('main product card', () => {
+    const MAIN = { name: 'iPhone 17', image: 'https://cdn.example/iphone.png', price: 79900, inStock: true, stockLeft: 3 };
+    const mainCard = (): HTMLButtonElement | null => fixture.nativeElement.querySelector('.variant-selector__card--main');
+    const parts = (card: HTMLElement | null): (string | null | undefined)[] => [
+      card?.querySelector('img')?.getAttribute('src'),
+      ...['name', 'price', 'stock'].map((part) => card?.querySelector(`.variant-selector__card-${part}`)?.textContent?.trim()),
+    ];
+    let mainClicks: number;
+
+    beforeEach(() => {
+      mainClicks = 0;
+      fixture.componentInstance.mainSelected.subscribe(() => mainClicks++);
+    });
+
+    it('comes first, in the cards\' style, selected while no variant is; clicking it emits mainSelected', () => {
+      fixture.componentRef.setInput('mainProduct', MAIN);
+      render([variant('1', { name: 'Purple' }), variant('2', { name: 'Black' })], null);
+
+      expect(cardButtons()[0]).toBe(mainCard());
+      expect(cardButtons()).toHaveLength(3);
+      expect(parts(mainCard())).toEqual(['https://cdn.example/iphone.png', 'iPhone 17', '₹79,900', 'Only 3 left']);
+      expect(mainCard()?.getAttribute('aria-checked')).toBe('true');
+      expect(mainCard()?.classList.contains('is-active')).toBe(true);
+      // "Variant:" names the main product; the count is the variants'.
+      expect(labels()).toEqual(['Variant: iPhone 17 (2 available)']);
+
+      mainCard()?.click();
+      expect(mainClicks).toBe(1);
+      expect(emitted).toEqual([]);
+
+      // A variant selected: the main card is not.
+      render([variant('1', { name: 'Purple' }), variant('2', { name: 'Black' })], '2');
+      expect(mainCard()?.getAttribute('aria-checked')).toBe('false');
+      expect(cardButtons()[2].getAttribute('aria-checked')).toBe('true');
+      expect(labels()).toEqual(['Variant: Black (2 available)']);
+      mainCard()?.click();
+      expect(mainClicks).toBe(2);
+    });
+
+    it('shows the main product\'s stock, and no main card without variant cards or a main product', () => {
+      fixture.componentRef.setInput('mainProduct', { ...MAIN, stockLeft: undefined });
+      render([variant('1')], null);
+      expect(parts(mainCard())[3]).toBe('In stock');
+
+      fixture.componentRef.setInput('mainProduct', { ...MAIN, inStock: false, stockLeft: 0 });
+      fixture.detectChanges();
+      expect(parts(mainCard())[3]).toBe('Out of stock');
+      expect(mainCard()?.classList.contains('is-out')).toBe(true);
+
+      render([], null);
+      expect(mainCard()).toBeNull();
+
+      fixture.componentRef.setInput('mainProduct', null);
+      render([variant('1')], null);
+      expect(mainCard()).toBeNull();
+      expect(labels()).toEqual(['Variant: - (1 available)']);
+    });
+  });
+
   // CHANGED: colour and material (it used size, which is now chosen within the colour; see 'sizes' below).
   it('keeps the other selected values when choosing, preferring a variant in stock for an equal match', () => {
     const variants = [

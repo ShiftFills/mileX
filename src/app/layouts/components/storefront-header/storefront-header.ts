@@ -17,6 +17,7 @@ import {
 import { ClickOutside } from '@shared/directives/click-outside';
 // CHANGED (new): the search stream shared with the listing screens (debounce, cancelling, error state).
 import { IDLE_SEARCH, SearchState, searchState } from '@shared/utils/search-state';
+import { BrandLogoDisplay } from '../../services/brand-logo-display.service';
 
 // ---- Global search (CHANGED (new)) ----
 /** A failed search: never the API's own text (e.g. "Access token is required"), which means nothing to a shopper. */
@@ -78,7 +79,9 @@ interface AccountLink {
   styleUrl: './storefront-header.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
   // CHANGED (new): the search results' product images (signed S3 URLs).
-  providers: [ProductImageDisplayService],
+  // CHANGED: and the brand logo's, when the active logo only has an S3 key.
+  // CHANGED: the brand logo through BrandLogoDisplay, shared with the footer.
+  providers: [ProductImageDisplayService, BrandLogoDisplay],
 })
 export class StorefrontHeader {
   protected readonly auth = inject(AuthService);
@@ -169,6 +172,14 @@ export class StorefrontHeader {
   protected readonly categoryPopupPosition = signal({ left: 8, top: 0, maxHeight: 0 });
   protected readonly moreMenuPosition = signal({ left: 0, top: 0 });
   private readonly moreTrigger = viewChild.required<ElementRef<HTMLButtonElement>>('moreTrigger');
+
+  // ---- Brand logo (CHANGED (new)) ----
+  /**
+   * The active logo uploaded in Logo Management (`brandLogo.src()`); null shows the default MileX logo. Loads it once
+   * per session and falls back to its S3 key, then the default logo, when its image does not display.
+   */
+  // CHANGED: moved to BrandLogoDisplay (the footer shows the same logo); the behaviour is unchanged.
+  protected readonly brandLogo = inject(BrandLogoDisplay);
 
   constructor() {
     this.loadCategories();

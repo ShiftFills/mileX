@@ -17,20 +17,21 @@
         <!-- Gallery -->
         <div class="col-12 col-md-4 col-xl-3">
           <!-- CHANGED: one image (the saved one, or the new pick that replaces it), with loading and error states. -->
+          <!-- CHANGED: an Admin sees the first saved image here (the others are listed under Media). -->
           <section appCard class="product-panel gallery-panel" aria-label="Product image">
-            <div class="gallery-main" [attr.aria-busy]="saveStage() === 'uploading'">
+            <div class="gallery-main" [attr.aria-busy]="galleryUploading()">
               @if (activeImage(); as image) {
-                <img [src]="image.src" [alt]="image.alt" [class.is-uploading]="!!image.file && saveStage() === 'uploading'" (error)="galleryImageFailed(image)" />
-              } @else if (hasProductImage() && savedImage()?.status === 'loading') {
+                <img [src]="image.src" [alt]="image.alt" [class.is-uploading]="!!image.file && galleryUploading()" (error)="galleryImageFailed(image)" />
+              } @else if (galleryStatus() === 'loading') {
                 <span class="gallery-main__empty"><app-loading-spinner /> Loading image…</span>
-              } @else if (hasProductImage() && savedImage()?.status === 'error') {
+              } @else if (galleryStatus() === 'error') {
                 <span class="gallery-main__empty">The saved image could not be displayed. It is kept unless you change it.</span>
               } @else {
                 <span class="gallery-main__empty">No image</span>
               }
             </div>
             @if (activeImage()?.file) {
-              <p class="gallery-caption">{{ saveStage() === 'uploading' ? 'Uploading new image…' : 'New image. It is uploaded when you update the product.' }}</p>
+              <p class="gallery-caption">{{ galleryUploading() ? 'Uploading new image…' : 'New image. It is uploaded when you update the product.' }}</p>
             }
           </section>
         </div>
@@ -96,6 +97,93 @@
 
           <section appCard class="product-panel media-panel">
             <h2>Media</h2>
+            <!--
+              CHANGED (new): an Admin's product images and videos. Each saved one is replaced or deleted on its own, at once.
+              Only the product's own media (never a variant's images).
+              CHANGED: no "Add images / Add videos": the backend has no route that adds media to a saved product
+              (products/images/insert is a 404), and Update Product sends the details only.
+            -->
+            @if (multipleMedia()) {
+            <div class="edit-media" [attr.aria-busy]="mediaRefresh() === 'loading'">
+              @if (mediaRefresh() === 'loading') {
+                <p class="edit-media__status" role="status"><app-loading-spinner /> Refreshing images and videos…</p>
+              } @else if (mediaRefresh() === 'error') {
+                <p class="product-error edit-media__status" role="alert">The images and videos could not be refreshed. <button type="button" class="product-lookup-retry" (click)="refreshMedia()">Retry</button></p>
+              }
+
+              <div class="edit-media__section" role="group" aria-labelledby="product-images-label">
+                <div class="edit-media__head">
+                  <span class="product-label" id="product-images-label">Product Images <b>*</b></span>
+                  <small>{{ savedImages().length }} saved</small>
+                </div>
+                @if (savedImages().length) {
+                  <ul class="saved-grid" aria-label="Saved product images">
+                    @for (image of savedImages(); track mediaKey('image', image); let index = $index) {
+                      <li class="saved-grid__item" [class.is-busy]="busyMedia() === mediaKey('image', image)">
+                        <span class="saved-grid__preview">
+                          @if (imageDisplay.src(image); as src) {
+                            <img [src]="src" [alt]="'Product image ' + (index + 1)" (error)="imageDisplay.failed(image, src)" />
+                          } @else if (imageDisplay.loading(image)) {
+                            <app-loading-spinner />
+                          } @else {
+                            <span class="saved-grid__missing">Not available</span>
+                          }
+                          @if (busyMedia() === mediaKey('image', image)) {
+                            <span class="saved-grid__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Saving image {{ index + 1 }}…</span></span>
+                          }
+                        </span>
+                        @if (image.id !== null) {
+                          <span class="saved-grid__actions">
+                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="imageTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product image ' + (index + 1)" (change)="replaceSavedMedia('image', image, $event)" /></label>
+                            <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked() || !canDeleteImage()" [attr.aria-label]="'Delete product image ' + (index + 1)" [title]="canDeleteImage() ? '' : 'The only image cannot be deleted. Use Replace to change it.'" (click)="askDeleteMedia('image', image, index)">Delete</button>
+                          </span>
+                        } @else {
+                          <span class="saved-grid__note" title="Saved before images had their own records, so it cannot be replaced or deleted here.">Main image</span>
+                        }
+                      </li>
+                    }
+                  </ul>
+                } @else if (mediaRefresh() !== 'loading') {
+                  <p class="edit-media__empty">No saved images.</p>
+                }
+                <small class="media-hint">Replace changes one image at once (PNG, JPG or WEBP, max 5 MB).@if (savedImages().length === 1 && savedImages()[0].id !== null) { The only image cannot be deleted.} New images cannot be added to a saved product yet.</small>
+              </div>
+
+              <div class="edit-media__section" role="group" aria-labelledby="product-videos-label">
+                <div class="edit-media__head">
+                  <span class="product-label" id="product-videos-label">Product Videos <span class="optional-label">(Optional)</span></span>
+                  <small>{{ savedVideos().length }} saved</small>
+                </div>
+                @if (savedVideos().length) {
+                  <ul class="saved-videos" aria-label="Saved product videos">
+                    @for (video of savedVideos(); track mediaKey('video', video); let index = $index) {
+                      <li class="saved-videos__item" [class.is-busy]="busyMedia() === mediaKey('video', video)">
+                        @if (video.url) {
+                          <video class="saved-videos__player" [src]="video.url" controls preload="metadata" [attr.aria-label]="'Product video ' + (index + 1)"></video>
+                        } @else {
+                          <span class="saved-videos__player saved-videos__player--missing">Not available</span>
+                        }
+                        <span class="saved-videos__name" [title]="video.path">Video {{ index + 1 }}@if (video.path) {<small>{{ fileName(video.path) }}</small>}</span>
+                        @if (busyMedia() === mediaKey('video', video)) {
+                          <span class="saved-videos__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Saving video {{ index + 1 }}…</span></span>
+                        } @else if (video.id !== null) {
+                          <span class="saved-grid__actions saved-videos__actions">
+                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="videoTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product video ' + (index + 1)" (change)="replaceSavedMedia('video', video, $event)" /></label>
+                            <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked()" [attr.aria-label]="'Delete product video ' + (index + 1)" (click)="askDeleteMedia('video', video, index)">Delete</button>
+                          </span>
+                        } @else {
+                          <span class="saved-grid__note" title="Saved before videos had their own records, so it cannot be replaced or deleted here.">Main video</span>
+                        }
+                      </li>
+                    }
+                  </ul>
+                } @else if (mediaRefresh() !== 'loading') {
+                  <p class="edit-media__empty">No saved videos.</p>
+                }
+                <small class="media-hint">Replace changes one video at once (MP4 or MOV, max 20 MB). New videos cannot be added to a saved product yet.</small>
+              </div>
+            </div>
+            } @else {
             <div class="row g-2">
               <!-- CHANGED: change/remove one image, like the video controls next to it. -->
               <div class="col-12 col-sm-6">
@@ -147,6 +235,7 @@
                 @if (videoError()) { <span class="product-error">{{ videoError() }}</span> }
               </div>
             </div>
+            }
           </section>
         </div>
 
@@ -181,8 +270,9 @@
                 @if (fieldError('mrp'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-discount">Discount (%) <b>*</b></label>
-                <app-input class="product-control" inputId="product-discount" name="discount" type="number" min="0" max="100" placeholder="Enter discount %" size="compact" [value]="valueFor('discount')" [ariaInvalid]="!!fieldError('discount')" (valueInput)="updateValue('discount', $event)" />
+                <!-- CHANGED: DISCOUNT is an amount (e.g. PRICE 2499, SELLING_PRICE 1799, DISCOUNT 700), as on Add Product; it said "%" (max 100). -->
+                <label class="product-label" for="product-discount">Discount Amount</label>
+                <app-input class="product-control" inputId="product-discount" name="discount" type="number" min="0" placeholder="Enter discount amount" size="compact" [value]="valueFor('discount')" [ariaInvalid]="!!fieldError('discount')" (valueInput)="updateValue('discount', $event)" />
                 @if (fieldError('discount'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
@@ -227,8 +317,9 @@
           @if (saved()) { <p class="save-message" role="status">Product updated successfully.</p> }
           <footer class="product-actions">
             <app-button class="edit-cancel-button" variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="cancel()">Cancel</app-button>
-            <!-- CHANGED: says when the new image is being uploaded. -->
-            <app-button variant="accent" size="small" type="submit" [loading]="isSubmitting()" [disabled]="isSubmitting()">{{ isSubmitting() ? (saveStage() === 'uploading' ? 'Uploading image…' : 'Updating…') : 'Update Product' }}</app-button>
+            <!-- CHANGED: says what the update waits for (the details, then an Admin's new images and videos). -->
+            <!-- CHANGED: waits while an Admin's image or video is replaced, deleted or read again. -->
+            <app-button variant="accent" size="small" type="submit" [loading]="isSubmitting()" [disabled]="isSubmitting() || (multipleMedia() && mediaLocked())">{{ updateLabel() }}</app-button>
           </footer>
         </div>
       </div>
@@ -247,3 +338,34 @@
     </section>
   }
 </main>
+
+<!-- CHANGED (new): confirmation before one saved image or video is deleted (laid out like Delete Product). Cancel, × and the backdrop send nothing. -->
+@if (mediaToDelete(); as target) {
+  <app-dialog (closed)="cancelDeleteMedia()">
+    <section #mediaDeleteDialog class="media-delete-dialog" tabindex="-1" role="alertdialog" aria-modal="true" aria-labelledby="media-delete-title" aria-describedby="media-delete-text" (click)="$event.stopPropagation()" (keydown.escape)="cancelDeleteMedia()">
+      <header class="media-delete-dialog__heading">
+        <div>
+          <h2 id="media-delete-title">Delete {{ target.kind === 'image' ? 'Image' : 'Video' }}</h2>
+          <p id="media-delete-text">Delete {{ target.label }} of “{{ product()?.PRODUCT_NAME }}”?</p>
+        </div>
+        <button type="button" class="media-delete-dialog__close" aria-label="Close" [disabled]="!!busyMedia()" (click)="cancelDeleteMedia()">×</button>
+      </header>
+      <p class="media-delete-dialog__warning">Only this {{ target.kind }} is deleted. The product, its other images and videos, and its variants' images are not changed. This cannot be undone.</p>
+      <div class="media-delete-dialog__preview">
+        @if (target.image; as image) {
+          @if (imageDisplay.src(image); as src) { <img [src]="src" [alt]="target.label" /> }
+          @else { <span class="saved-grid__missing">{{ target.label }}</span> }
+        } @else if (target.video?.url) {
+          <video [src]="target.video?.url" preload="metadata" muted playsinline [attr.aria-label]="target.label"></video>
+        } @else {
+          <span class="saved-grid__missing">{{ target.label }}</span>
+        }
+      </div>
+      @if (mediaDeleteError()) { <p class="product-error" role="alert">{{ mediaDeleteError() }}</p> }
+      <footer class="media-delete-dialog__actions">
+        <app-button variant="outline" size="small" [disabled]="!!busyMedia()" (clicked)="cancelDeleteMedia()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="!!busyMedia()" [disabled]="!!busyMedia()" (clicked)="confirmDeleteMedia()">{{ busyMedia() ? 'Deleting…' : 'Delete ' + (target.kind === 'image' ? 'Image' : 'Video') }}</app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

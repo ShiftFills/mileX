@@ -251,6 +251,213 @@ app-textarea {
   }
 }
 
+// CHANGED (new): the Admin's picked images (thumbnails) and videos (rows), each removable before saving.
+.media-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(3.6rem, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.media-grid__item {
+  position: relative;
+  display: grid;
+  aspect-ratio: 1;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transition: opacity var(--transition-fast);
+  }
+
+  &.is-uploading img {
+    opacity: 0.55;
+  }
+}
+
+.media-grid__remove {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+  display: grid;
+  width: 1.1rem;
+  height: 1.1rem;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(15 23 42 / 70%);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.media-list {
+  display: grid;
+  width: 100%;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.media-list__item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.2rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  text-align: left;
+
+  &.is-uploading {
+    opacity: 0.7;
+  }
+}
+
+.media-list__thumb {
+  display: grid;
+  width: 2.6rem;
+  height: 1.8rem;
+  flex: none;
+  place-items: center;
+  border-radius: 0.2rem;
+  background: #0f172a;
+  object-fit: cover;
+
+  &--icon {
+    background: color-mix(in srgb, var(--color-accent) 9%, var(--color-surface));
+    color: #f2c400;
+
+    svg {
+      width: 1rem;
+      height: 1rem;
+      stroke: currentColor;
+      stroke-width: 1.35;
+    }
+  }
+}
+
+.media-list__name {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--color-primary);
+  font-size: 0.54rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+// CHANGED (new): the Admin's upload progress.
+.media-upload-status {
+  display: grid;
+  gap: 0.25rem;
+  color: var(--color-text-muted);
+  font-size: 0.56rem;
+}
+
+.media-upload-status__bar {
+  display: block;
+  height: 0.3rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: #f1ead0;
+
+  span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--color-accent);
+    transition: width var(--transition-fast);
+  }
+
+  // The share sent is unknown: a segment sliding across.
+  .is-indeterminate {
+    width: 35%;
+    animation: media-upload-slide 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes media-upload-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(290%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-upload-status__bar .is-indeterminate {
+    width: 100%;
+    animation: none;
+    opacity: 0.55;
+  }
+}
+
+// CHANGED (new): the Admin's added product: its SKU and the stored images and videos.
+.saved-media {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: calc(var(--space-2) * -1);
+  font-size: 0.6rem;
+}
+
+.saved-media__sku {
+  color: var(--color-text-muted);
+}
+
+.saved-media__image {
+  display: block;
+  width: 2.5rem;
+  height: 2.5rem;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.saved-media__video {
+  color: var(--color-primary);
+}
+
 .optional-label {
   color: var(--color-text-muted);
   font-weight: var(--weight-regular);
@@ -375,5 +582,16 @@ app-textarea {
   .upload-zone__remove {
     min-height: 2.75rem;
     padding-inline: var(--space-2);
+  }
+
+  // CHANGED (new)
+  .media-grid {
+    grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+  }
+
+  .media-grid__remove {
+    width: 1.6rem;
+    height: 1.6rem;
+    font-size: 1rem;
   }
 }

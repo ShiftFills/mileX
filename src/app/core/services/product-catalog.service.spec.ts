@@ -5,8 +5,11 @@ import { TestBed } from '@angular/core/testing';
 import { PaginatedResponse, Product } from '@shared/models';
 import { AuthService } from './auth.service';
 import { authInterceptor } from '../interceptors/auth.interceptor';
-import { ProductCatalogService, ProductDetails, ProductInsertPayload, ProductUpdatePayload } from './product-catalog.service';
+import {
+  ProductCatalogService, ProductDetails, ProductFormFields, ProductInsertPayload, ProductInsertResult, ProductUpdatePayload,
+} from './product-catalog.service';
 import { API_BASE_URL } from '../config/api.config';
+import { API_ENDPOINTS } from '../constants/api-endpoints';
 
 describe('ProductCatalogService', () => {
   let catalog: ProductCatalogService;
@@ -329,6 +332,13 @@ describe('ProductCatalogService', () => {
       LENGTH: '',
       WIDTH: '',
       HEIGHT: '',
+      // CHANGED (new): Admin Edit Product's lists; a PRODUCT_IMAGE without an IMAGES record has no ID.
+      IMAGE_RECORDS: [{
+        id: null,
+        path: 'uploads/products/Screenshot 2026-10-21 144743.png',
+        imagePath: 'uploads/products/Screenshot 2026-10-21 144743.png',
+      }],
+      VIDEO_RECORDS: [],
     });
   });
 
@@ -524,8 +534,441 @@ describe('ProductCatalogService', () => {
         sellerId: 24,
         originalPrice: 80000,
         discountLabel: '6% OFF',
+        // CHANGED (new): CATEGORY_ID as a number (no SUB_CATEGORY_ID / BRAND_ID in this row: none set).
+        categoryId: 1,
       },
     ]);
+  });
+
+  // CHANGED (new): the numeric IDs Admin All Products' Delete sends.
+  it('maps CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID as numbers, and leaves out a missing or invalid one', () => {
+    catalog.load();
+    http.expectOne((request) => request.url.endsWith('/products/get')).flush({
+      status: true,
+      data: [
+        { PRODUCT_ID: 1, PRODUCT_NAME: 'Mixer', SELLING_PRICE: '2000.00', CATEGORY_ID: 1, SUB_CATEGORY_ID: 1, BRAND_ID: 1 },
+        { PRODUCT_ID: 2, PRODUCT_NAME: 'Phone', SELLING_PRICE: '9.00', CATEGORY_ID: '4', SUB_CATEGORY_ID: null, BRAND_ID: 0 },
+      ],
+    });
+
+    expect(catalog.products()[0]).toMatchObject({ categoryId: 1, subCategoryId: 1, brandId: 1 });
+    expect(catalog.products()[1]).toMatchObject({ categoryId: 4 });
+    expect(catalog.products()[1]).not.toHaveProperty('subCategoryId');
+    expect(catalog.products()[1]).not.toHaveProperty('brandId');
+  });
+
+  // CHANGED (new): products added with several images are shown from their IMAGES URLs.
+  it('shows a product without IMAGE_URL by its IMAGES URLs, and keeps an S3 PRODUCT_IMAGE as its image key', () => {
+    catalog.load();
+    http.expectOne((request) => request.url.endsWith('/products/get')).flush({
+      status: true,
+      data: [
+        {
+          PRODUCT_ID: 12, PRODUCT_NAME: 'Kettle', SELLING_PRICE: '900.00', PRODUCT_IMAGE: null,
+          IMAGES: [
+            { IMAGE_PATH: 'products/12/images/a.jpeg', IMAGE_URL: 'https://bucket.s3.amazonaws.com/products/12/images/a.jpeg' },
+            { IMAGE_PATH: 'products/12/images/b.jpeg', IMAGE_URL: 'https://bucket.s3.amazonaws.com/products/12/images/b.jpeg' },
+            { IMAGE_PATH: 'products/12/images/no-url.jpeg' },
+          ],
+          VIDEOS: [],
+        },
+        { PRODUCT_ID: 1, PRODUCT_NAME: 'Mixer', SELLING_PRICE: '2000.00', PRODUCT_IMAGE: 'products/3c88.png', IMAGES: [], VIDEOS: [] },
+      ],
+    });
+
+    expect(catalog.products()[0]).toMatchObject({
+      imageUrl: 'https://bucket.s3.amazonaws.com/products/12/images/a.jpeg',
+      images: [
+        'https://bucket.s3.amazonaws.com/products/12/images/a.jpeg',
+        'https://bucket.s3.amazonaws.com/products/12/images/b.jpeg',
+      ],
+    });
+    expect(catalog.products()[0]).not.toHaveProperty('imageKey');
+    expect(catalog.products()[1]).toMatchObject({ imageKey: 'products/3c88.png', imageUrl: './images/latest-gadgets.svg' });
+    expect(catalog.products()[1]).not.toHaveProperty('images');
+  });
+
+  // CHANGED (new)
+  it('gives Edit Product the IMAGES and VIDEOS of a product that has them, and leaves them out otherwise', () => {
+    let product: ProductDetails | null | undefined;
+    catalog.loadProductById(12).subscribe((details) => (product = details));
+    http.expectOne((request) => request.params.get('PRODUCT_ID') === '12').flush({
+      status: true,
+      data: [{
+        PRODUCT_ID: 12, PRODUCT_NAME: 'Kettle', PRODUCT_IMAGE: null, PRODUCT_VIDEO: null,
+        IMAGES: [{ IMAGE_PATH: 'products/12/images/a.jpeg', IMAGE_URL: 'https://cdn.test/a.jpeg' }],
+        VIDEOS: [{ VIDEO_PATH: 'products/12/videos/v.mp4', VIDEO_URL: 'https://cdn.test/v.mp4' }],
+      }],
+    });
+    expect(product?.IMAGES).toEqual([{ path: 'products/12/images/a.jpeg', url: 'https://cdn.test/a.jpeg' }]);
+    expect(product?.VIDEOS).toEqual([{ path: 'products/12/videos/v.mp4', url: 'https://cdn.test/v.mp4' }]);
+
+    catalog.loadProductById(13).subscribe((details) => (product = details));
+    http.expectOne((request) => request.params.get('PRODUCT_ID') === '13').flush({
+      status: true, data: [{ PRODUCT_ID: 13, PRODUCT_NAME: 'Mixer', IMAGES: [], VIDEOS: [] }],
+    });
+    expect(product).not.toHaveProperty('IMAGES');
+    expect(product).not.toHaveProperty('VIDEOS');
+  });
+
+  // CHANGED (new): Admin Add Product's multipart insert, as the working Postman request sends it.
+  describe('insertProductWithMedia', () => {
+    const FIELDS: ProductFormFields = {
+      PRODUCT_NAME: 'lenovo 10', CATEGORY_ID: 3, SUB_CATEGORY_ID: 2, BRAND_ID: 4,
+      PRODUCT_DESCRIPTION: 'Lenovo smartphone', HSN_CODE: '851712', TAX_RATE: 18,
+      SELLING_PRICE: 65000, PRICE: 70000, DISCOUNT: 5000,
+      STOCK_QUANTITY: 50, MINIMUM_ORDER_QUANTITY: 1, MAXIMUM_ORDER_QUANTITY: 28,
+      WEIGHT: 0.2, LENGTH: null, WIDTH: null, HEIGHT: 15,
+    };
+    const image1 = new File(['front'], 'front.png', { type: 'image/png' });
+    const image2 = new File(['side'], 'side.jpg', { type: 'image/jpeg' });
+    const image3 = new File(['back'], 'back.webp', { type: 'image/webp' });
+    const video1 = new File(['demo'], 'demo.mp4', { type: 'video/mp4' });
+    const video2 = new File(['unbox'], 'unbox.mov', { type: 'video/quicktime' });
+    /** The reply the backend documents: the image and video records it stored, each with its S3 URL. */
+    const SUCCESS = {
+      status: true,
+      message: 'Product inserted successfully',
+      data: {
+        PRODUCT_ID: 21, PRODUCT_CODE_SKU: 'SKU0021',
+        images: [
+          { IMAGE_PATH: 'products/21/images/a.png', IMAGE_URL: 'https://bucket.s3.amazonaws.com/products/21/images/a.png' },
+          { IMAGE_PATH: 'products/21/images/b.jpg', IMAGE_URL: 'https://bucket.s3.amazonaws.com/products/21/images/b.jpg' },
+        ],
+        videos: [{ VIDEO_PATH: 'products/21/videos/v.mp4', VIDEO_URL: 'https://bucket.s3.amazonaws.com/products/21/videos/v.mp4' }],
+      },
+    };
+
+    function insertWith(body: unknown, init?: { status: number; statusText: string }): { result?: ProductInsertResult; error?: unknown } {
+      const outcome: { result?: ProductInsertResult; error?: unknown } = {};
+      catalog.insertProductWithMedia(FIELDS, [image1], []).subscribe({
+        next: (result) => (outcome.result = result),
+        error: (error: unknown) => (outcome.error = error),
+      });
+      http.expectOne('/api/products/insert').flush(body as object, init);
+      return outcome;
+    }
+
+    it('POSTs every field as text and each file under the same images / videos key, with no SELLER_ID or Content-Type', () => {
+      let result: ProductInsertResult | undefined;
+      catalog.insertProductWithMedia(FIELDS, [image1, image2, image3], [video1, video2]).subscribe((answer) => (result = answer));
+
+      const request = http.expectOne('/api/products/insert');
+      expect(request.request.method).toBe('POST');
+      // The browser adds "multipart/form-data; boundary=…" itself.
+      expect(request.request.headers.has('Content-Type')).toBe(false);
+      expect(request.request.headers.get('Authorization')).toBe('Bearer demo-token');
+      const body = request.request.body as FormData;
+      expect(body).toBeInstanceOf(FormData);
+      expect([...body.keys()]).toEqual([
+        'PRODUCT_NAME', 'CATEGORY_ID', 'SUB_CATEGORY_ID', 'BRAND_ID', 'PRODUCT_DESCRIPTION', 'HSN_CODE', 'TAX_RATE',
+        'SELLING_PRICE', 'PRICE', 'DISCOUNT', 'STOCK_QUANTITY', 'MINIMUM_ORDER_QUANTITY', 'MAXIMUM_ORDER_QUANTITY',
+        'WEIGHT', 'HEIGHT', 'CREATED_BY', 'images', 'images', 'images', 'videos', 'videos',
+      ]);
+      expect(Object.fromEntries([...body.entries()].filter(([, value]) => typeof value === 'string'))).toEqual({
+        PRODUCT_NAME: 'lenovo 10', CATEGORY_ID: '3', SUB_CATEGORY_ID: '2', BRAND_ID: '4',
+        PRODUCT_DESCRIPTION: 'Lenovo smartphone', HSN_CODE: '851712', TAX_RATE: '18', SELLING_PRICE: '65000',
+        PRICE: '70000', DISCOUNT: '5000', STOCK_QUANTITY: '50', MINIMUM_ORDER_QUANTITY: '1',
+        MAXIMUM_ORDER_QUANTITY: '28', WEIGHT: '0.2', HEIGHT: '15', CREATED_BY: '60',
+      });
+      // A blank optional dimension is left out, not sent as "" or "null".
+      expect(body.has('LENGTH')).toBe(false);
+      expect(body.has('WIDTH')).toBe(false);
+      expect(body.has('SELLER_ID')).toBe(false);
+      expect(body.has('PRODUCT_IMAGE')).toBe(false);
+      expect(body.has('PRODUCT_VIDEO')).toBe(false);
+      // The files themselves (not paths, JSON or Base64), in the order they were picked.
+      expect(body.getAll('images').every((file) => file instanceof File)).toBe(true);
+      expect(body.getAll('images').map((file) => (file as File).name)).toEqual(['front.png', 'side.jpg', 'back.webp']);
+      expect(body.getAll('videos').every((file) => file instanceof File)).toBe(true);
+      expect(body.getAll('videos').map((file) => (file as File).name)).toEqual(['demo.mp4', 'unbox.mov']);
+
+      request.flush(SUCCESS);
+      expect(result).toEqual({
+        message: 'Product inserted successfully',
+        productId: 21,
+        sku: 'SKU0021',
+        images: [
+          { path: 'products/21/images/a.png', url: 'https://bucket.s3.amazonaws.com/products/21/images/a.png' },
+          { path: 'products/21/images/b.jpg', url: 'https://bucket.s3.amazonaws.com/products/21/images/b.jpg' },
+        ],
+        videos: [{ path: 'products/21/videos/v.mp4', url: 'https://bucket.s3.amazonaws.com/products/21/videos/v.mp4' }],
+      });
+    });
+
+    it('sends no videos key without videos', () => {
+      catalog.insertProductWithMedia(FIELDS, [image1]).subscribe();
+      const body = http.expectOne('/api/products/insert').request.body as FormData;
+      expect(body.getAll('images')).toHaveLength(1);
+      expect(body.has('videos')).toBe(false);
+    });
+
+    it('reads IMAGES / VIDEOS too, accepts a success without data, and fails a reply that reports a failure', () => {
+      expect(insertWith({ ...SUCCESS, data: { PRODUCT_ID: 22, IMAGES: SUCCESS.data.images, VIDEOS: [] } }).result)
+        .toEqual({ message: 'Product inserted successfully', productId: 22, images: [
+          { path: 'products/21/images/a.png', url: 'https://bucket.s3.amazonaws.com/products/21/images/a.png' },
+          { path: 'products/21/images/b.jpg', url: 'https://bucket.s3.amazonaws.com/products/21/images/b.jpg' },
+        ], videos: [] });
+      expect(insertWith({ status: true, message: 'Product inserted successfully' }).result)
+        .toEqual({ message: 'Product inserted successfully', images: [], videos: [] });
+      expect(insertWith({ status: 1 }).result).toEqual({ message: 'Product added successfully.', images: [], videos: [] });
+
+      for (const [body, message] of [
+        [{ status: false, message: 'HSN code is required.' }, 'HSN code is required.'],
+        [{ status: 0 }, 'The product could not be added.'],
+        [{ status: true, message: 'Image upload failed' }, 'Image upload failed'],
+      ] as const) {
+        const failed = insertWith(body);
+        expect(failed.result, JSON.stringify(body)).toBeUndefined();
+        expect(catalog.getErrorMessage(failed.error), JSON.stringify(body)).toBe(message);
+      }
+
+      const rejected = insertWith({ status: false, message: 'Brand is not valid for this category.' }, { status: 400, statusText: 'Bad Request' });
+      expect(rejected.error).toBeInstanceOf(HttpErrorResponse);
+      expect(catalog.getErrorMessage(rejected.error)).toBe('Brand is not valid for this category.');
+    });
+
+    it('drops the cached product pages after a product is added', () => {
+      const invalidate = vi.spyOn(catalog, 'invalidatePageCache');
+      insertWith(SUCCESS);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing without an image', () => {
+      let failure: unknown;
+      catalog.insertProductWithMedia(FIELDS, [], [video1]).subscribe({ error: (error: unknown) => (failure = error) });
+      http.expectNone('/api/products/insert');
+      expect(catalog.getErrorMessage(failure)).toBe('At least one product image is required.');
+    });
+  });
+
+  // CHANGED (new): Admin All Products' Delete.
+  describe('deleteProduct', () => {
+    const IDS = { PRODUCT_ID: 4, CATEGORY_ID: 3, SUB_CATEGORY_ID: 2, BRAND_ID: 4 };
+
+    function deleteWith(body: string, status = 200): { message?: string; error?: unknown } {
+      const result: { message?: string; error?: unknown } = {};
+      catalog.deleteProduct(IDS).subscribe({
+        next: (message) => (result.message = message),
+        error: (error: unknown) => (result.error = error),
+      });
+      http.expectOne('/api/products/delete').flush(body, { status, statusText: status === 200 ? 'OK' : 'Error' });
+      return result;
+    }
+
+    // CHANGED: DELETE with the JSON body (was POST).
+    it('DELETEs products/delete with the four IDs as its JSON body and drops the cached product pages', () => {
+      catalog.loadPage(1, 5).subscribe();
+      http.expectOne((request) => request.url.endsWith('/products/get')).flush({ status: 'SUCCESS', data: [] });
+      let message: string | undefined;
+      catalog.deleteProduct(IDS).subscribe((value) => (message = value));
+
+      const request = http.expectOne('/api/products/delete');
+      expect(request.request.method).toBe('DELETE');
+      expect(request.request.headers.get('Content-Type')).toBe('application/json');
+      expect(request.request.body).toEqual({ PRODUCT_ID: 4, CATEGORY_ID: 3, SUB_CATEGORY_ID: 2, BRAND_ID: 4 });
+      expect(request.request.headers.get('Authorization')).toBe('Bearer demo-token');
+      request.flush(JSON.stringify({ status: true, message: 'Product deleted successfully' }));
+      expect(message).toBe('Product deleted successfully');
+
+      // The same page is requested again rather than served from the cache.
+      catalog.loadPage(1, 5).subscribe();
+      http.expectOne((request) => request.url.endsWith('/products/get')).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    it('accepts JSON or text answers and uses its own sentence for a bare status or an empty body', () => {
+      expect(deleteWith(JSON.stringify({ STATUS: 'SUCCESS', MESSAGE: 'SUCCESS' })).message).toBe('Product deleted successfully.');
+      expect(deleteWith(JSON.stringify({ success: true })).message).toBe('Product deleted successfully.');
+      expect(deleteWith('').message).toBe('Product deleted successfully.');
+      expect(deleteWith('Product removed').message).toBe('Product removed');
+    });
+
+    it('turns a failed answer into an error with the API\'s message', () => {
+      const failures = [
+        deleteWith(JSON.stringify({ status: false, message: 'Product is linked to orders' })),
+        deleteWith(JSON.stringify({ status: 'FAILED', message: 'Product is linked to orders' })),
+        deleteWith(JSON.stringify({ status: true, message: 'Product not found' })),
+        deleteWith('Cannot delete a product with orders'),
+      ];
+      expect(failures.map(({ message, error }) => [message, error instanceof Error ? error.message : error])).toEqual([
+        [undefined, 'Product is linked to orders'],
+        [undefined, 'Product is linked to orders'],
+        [undefined, 'Product not found'],
+        [undefined, 'Cannot delete a product with orders'],
+      ]);
+
+      const { error } = deleteWith(JSON.stringify({ message: 'Product is linked to orders' }), 409);
+      expect(error).toBeInstanceOf(HttpErrorResponse);
+      expect(catalog.getErrorMessage(error)).toBe('Product is linked to orders');
+    });
+
+    it('sends nothing when an ID is missing or not a positive whole number', () => {
+      const errors: string[] = [];
+      for (const ids of [
+        { ...IDS, SUB_CATEGORY_ID: undefined },
+        { ...IDS, BRAND_ID: 0 },
+        { ...IDS, CATEGORY_ID: 2.5 },
+        { ...IDS, PRODUCT_ID: -1 },
+      ]) {
+        catalog.deleteProduct(ids).subscribe({ error: (error: Error) => errors.push(error.message) });
+      }
+
+      http.expectNone('/api/products/delete');
+      expect(errors).toEqual([
+        'This product has no valid subcategory ID, so it cannot be deleted.',
+        'This product has no valid brand ID, so it cannot be deleted.',
+        'This product has no valid category ID, so it cannot be deleted.',
+        'This product has no valid product ID, so it cannot be deleted.',
+      ]);
+    });
+  });
+
+  // CHANGED (new): Admin Edit Product's image and video lists (products/get IMAGES / VIDEOS with their IDs).
+  describe('the image and video records of loadProductById', () => {
+    function loadRecords(record: Record<string, unknown>): ProductDetails | null | undefined {
+      let product: ProductDetails | null | undefined;
+      catalog.loadProductById(14).subscribe((details) => (product = details));
+      http.expectOne((request) => request.params.get('PRODUCT_ID') === '14').flush({
+        status: true,
+        data: [{ PRODUCT_ID: 14, PRODUCT_NAME: 'Laptop', ...record }],
+      });
+      return product;
+    }
+
+    it('lists IMAGES and VIDEOS with their IDs, in order, without repeating PRODUCT_IMAGE / PRODUCT_VIDEO', () => {
+      const product = loadRecords({
+        PRODUCT_IMAGE: 'products/14/images/a.png',
+        PRODUCT_VIDEO: 'products/14/videos/v.mp4',
+        IMAGES: [
+          { PRODUCT_IMAGE_ID: 3, IMAGE_PATH: 'products/14/images/a.png', IMAGE_URL: 'https://s3.test/products/14/images/a.png' },
+          { PRODUCT_IMAGE_ID: 4, IMAGE_PATH: 'products/14/images/b.png', IMAGE_URL: 'https://s3.test/products/14/images/b.png' },
+          { PRODUCT_IMAGE_ID: 4, IMAGE_PATH: 'products/14/images/b.png', IMAGE_URL: 'https://s3.test/products/14/images/b.png' },
+          // An ID without a usable image is kept, so it can still be replaced or deleted.
+          { PRODUCT_IMAGE_ID: 7, IMAGE_PATH: null, IMAGE_URL: null },
+        ],
+        VIDEOS: [
+          { PRODUCT_VIDEO_ID: 5, VIDEO_PATH: 'products/14/videos/v.mp4', VIDEO_URL: 'https://s3.test/products/14/videos/v.mp4' },
+        ],
+      });
+
+      expect(product?.IMAGE_RECORDS).toEqual([
+        { id: 3, path: 'products/14/images/a.png', imageUrl: 'https://s3.test/products/14/images/a.png', imagePath: 'products/14/images/a.png' },
+        { id: 4, path: 'products/14/images/b.png', imageUrl: 'https://s3.test/products/14/images/b.png', imagePath: 'products/14/images/b.png' },
+        { id: 7, path: '' },
+      ]);
+      expect(product?.VIDEO_RECORDS).toEqual([
+        { id: 5, path: 'products/14/videos/v.mp4', url: 'https://s3.test/products/14/videos/v.mp4' },
+      ]);
+    });
+
+    it('puts a PRODUCT_IMAGE / PRODUCT_VIDEO that no record holds first, without an ID', () => {
+      const product = loadRecords({
+        PRODUCT_IMAGE: 'products/3c88f6.png',
+        PRODUCT_VIDEO: 'uploads/videos/demo.mp4',
+        IMAGES: [{ PRODUCT_IMAGE_ID: 1, IMAGE_PATH: 'products/14/images/x.jpeg', IMAGE_URL: 'https://s3.test/x.jpeg' }],
+        VIDEOS: [],
+      });
+
+      expect(product?.IMAGE_RECORDS).toEqual([
+        // A one-folder S3 key is signed like PRODUCT_IMAGE elsewhere.
+        { id: null, path: 'products/3c88f6.png', imageKey: 'products/3c88f6.png' },
+        { id: 1, path: 'products/14/images/x.jpeg', imageUrl: 'https://s3.test/x.jpeg', imagePath: 'products/14/images/x.jpeg' },
+      ]);
+      expect(product?.VIDEO_RECORDS).toEqual([{ id: null, path: 'uploads/videos/demo.mp4', url: '/uploads/videos/demo.mp4' }]);
+    });
+
+    it('gives empty lists when the product has no media', () => {
+      const product = loadRecords({ PRODUCT_IMAGE: null, PRODUCT_VIDEO: null, IMAGES: [], VIDEOS: [] });
+
+      expect(product?.IMAGE_RECORDS).toEqual([]);
+      expect(product?.VIDEO_RECORDS).toEqual([]);
+    });
+  });
+
+  // CHANGED (new): Admin Edit Product replaces and deletes a product's own images and videos.
+  // CHANGED: no insert route (products/images/insert is a 404 on dev): media is added only with products/insert.
+  describe('product image and video writes', () => {
+    const image = (name: string) => new File([name], name, { type: 'image/png' });
+    const video = (name: string) => new File([name], name, { type: 'video/mp4' });
+    const formEntries = (body: FormData) =>
+      [...body.entries()].map(([key, value]) => [key, value instanceof File ? `file:${value.name}` : value]);
+
+    it('has no request that adds media to a saved product', () => {
+      expect('insertProductMedia' in catalog).toBe(false);
+      expect(API_ENDPOINTS.products.images).toEqual({ update: 'products/images/update', delete: 'products/images/delete' });
+      expect(API_ENDPOINTS.products.videos).toEqual({ update: 'products/videos/update', delete: 'products/videos/delete' });
+    });
+
+    it('PUTs a replacement image with PRODUCT_IMAGE_ID, and a replacement video with PRODUCT_VIDEO_ID', () => {
+      let message: string | undefined;
+      catalog.replaceProductMedia('image', 4, 10, image('new.png')).subscribe((value) => (message = value));
+      const imageRequest = http.expectOne('/api/products/images/update');
+      expect(imageRequest.request.method).toBe('PUT');
+      expect(imageRequest.request.body).toBeInstanceOf(FormData);
+      // No Content-Type is set: the browser adds the multipart boundary.
+      expect(imageRequest.request.headers.has('Content-Type')).toBe(false);
+      expect(formEntries(imageRequest.request.body as FormData)).toEqual([
+        ['PRODUCT_ID', '4'], ['PRODUCT_IMAGE_ID', '10'], ['images', 'file:new.png'],
+      ]);
+      imageRequest.flush({ status: true, message: 'SUCCESS' });
+      expect(message).toBe('The product image was replaced successfully.');
+
+      catalog.replaceProductMedia('video', 4, 5, video('new.mp4')).subscribe();
+      const videoRequest = http.expectOne('/api/products/videos/update');
+      expect(videoRequest.request.method).toBe('PUT');
+      expect(formEntries(videoRequest.request.body as FormData)).toEqual([
+        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_ID', '5'], ['videos', 'file:new.mp4'],
+      ]);
+      videoRequest.flush({ status: true });
+    });
+
+    it('DELETEs one image or one video with a JSON body', () => {
+      const messages: string[] = [];
+      catalog.deleteProductMedia('image', 4, 10).subscribe((message) => messages.push(message));
+      const imageRequest = http.expectOne('/api/products/images/delete');
+      expect(imageRequest.request.method).toBe('DELETE');
+      expect(imageRequest.request.headers.get('Content-Type')).toBe('application/json');
+      expect(imageRequest.request.body).toEqual({ PRODUCT_ID: 4, PRODUCT_IMAGE_ID: 10 });
+      imageRequest.flush(JSON.stringify({ status: true, message: 'Image deleted successfully' }));
+
+      catalog.deleteProductMedia('video', 4, 5).subscribe((message) => messages.push(message));
+      const videoRequest = http.expectOne('/api/products/videos/delete');
+      expect(videoRequest.request.body).toEqual({ PRODUCT_ID: 4, PRODUCT_VIDEO_ID: 5 });
+      videoRequest.flush('');
+
+      expect(messages).toEqual(['Image deleted successfully', 'The product video was deleted successfully.']);
+    });
+
+    it('turns a failed answer into an error with the API\'s message', () => {
+      const errors: string[] = [];
+      catalog.deleteProductMedia('image', 4, 10).subscribe({ error: (error: Error) => errors.push(error.message) });
+      http.expectOne('/api/products/images/delete').flush(JSON.stringify({ status: 'FAILURE', message: 'Image not found' }));
+      catalog.replaceProductMedia('video', 4, 5, video('v.mp4')).subscribe({ error: (error: Error) => errors.push(error.message) });
+      http.expectOne('/api/products/videos/update').flush({ status: false });
+      catalog.deleteProductMedia('image', 4, 11).subscribe({ error: (error: Error) => errors.push(error.message) });
+      http.expectOne('/api/products/images/delete').flush({});
+
+      expect(errors).toEqual([
+        'Image not found',
+        'The product video could not be replaced.',
+        'The product image could not be deleted.',
+      ]);
+    });
+
+    it('sends nothing without a valid product or media ID', () => {
+      const errors: string[] = [];
+      const fail = { error: (error: Error) => errors.push(error.message) };
+      catalog.replaceProductMedia('video', 0, 5, video('v.mp4')).subscribe(fail);
+      catalog.replaceProductMedia('image', 4, 0, image('a.png')).subscribe(fail);
+      catalog.deleteProductMedia('video', 4, 2.5).subscribe(fail);
+
+      http.expectNone(() => true);
+      expect(errors).toEqual([
+        'Product ID must be a positive whole number.',
+        "The image's ID must be a positive whole number.",
+        "The video's ID must be a positive whole number.",
+      ]);
+    });
   });
 
   // CHANGED (new): optional display names for the Product View.
@@ -953,6 +1396,51 @@ describe('ProductCatalogService', () => {
       // The wishlist and the cart need inactive products too, to show them as no longer available.
       catalog.loadProductOffer(3).subscribe();
       http.expectOne('/api/products/get?PRODUCT_ID=3').flush(empty);
+    });
+  });
+
+  // CHANGED (new): the Product View gallery's own images, from products/get IMAGES (dev product 11's shape).
+  describe('loadProduct gallery images', () => {
+    const STORED = 'https://milex-bucket.s3.ap-south-1.amazonaws.com/products/11/images';
+    const load = (row: Record<string, unknown>) => {
+      let product: Product | null | undefined;
+      catalog.loadProduct(11).subscribe((value) => (product = value));
+      http.expectOne('/api/products/get?PRODUCT_ID=11&STATUS=ACTIVE').flush({
+        status: true,
+        data: [{ PRODUCT_ID: 11, PRODUCT_NAME: 'Earbuds', SELLING_PRICE: '1499.00', PRICE: '1999.00', STOCK_QUANTITY: 5, ...row }],
+      });
+      return product;
+    };
+
+    it('maps each IMAGES entry once, in order: an S3 key to sign, else its IMAGE_URL, else a legacy uploads path', () => {
+      const product = load({
+        PRODUCT_IMAGE: 'products/11/images/front.jpeg',
+        VARIANTS: [{ VARIANT_ID: 9, SELLING_PRICE: '1599.00', STOCK_QUANTITY: 2, VARIANT_IMAGE: 'variants/blue.png' }],
+        IMAGES: [
+          { PRODUCT_IMAGE_ID: 1, IMAGE_PATH: 'products/11/images/front.jpeg', IMAGE_URL: `${STORED}/front.jpeg` },
+          { PRODUCT_IMAGE_ID: 2, IMAGE_PATH: 'products/side.png', IMAGE_URL: null },
+          { PRODUCT_IMAGE_ID: 3, IMAGE_PATH: 'products/11/images/front.jpeg', IMAGE_URL: `${STORED}/front.jpeg` },
+          { PRODUCT_IMAGE_ID: 4, IMAGE_PATH: 'uploads/products/old.png', IMAGE_URL: '' },
+          { PRODUCT_IMAGE_ID: 5, IMAGE_PATH: 'products/11/images/lost.jpeg', IMAGE_URL: null },
+          { PRODUCT_IMAGE_ID: 6, IMAGE_PATH: null, IMAGE_URL: `${STORED}/back.jpeg` },
+          'not an image record',
+        ],
+      });
+
+      expect(product?.galleryImages).toEqual([
+        { imageUrl: `${STORED}/front.jpeg`, imagePath: 'products/11/images/front.jpeg' },
+        { imageKey: 'products/side.png' },
+        { imagePath: 'uploads/products/old.png' },
+        { imageUrl: `${STORED}/back.jpeg` },
+      ]);
+      // The product's own image and its listing image are as before; the variant's image is not a gallery image.
+      expect(product?.imagePath).toBe('products/11/images/front.jpeg');
+      expect(product?.imageUrl).toBe(`${STORED}/front.jpeg`);
+    });
+
+    it('has no gallery images when IMAGES is empty or missing', () => {
+      expect(load({ PRODUCT_IMAGE: 'products/9210.png', IMAGES: [] })?.galleryImages).toBeUndefined();
+      expect(load({ PRODUCT_IMAGE: 'products/9210.png' })?.galleryImages).toBeUndefined();
     });
   });
 

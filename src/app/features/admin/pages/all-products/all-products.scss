@@ -212,6 +212,23 @@
     outline: none;
   }
 
+  // CHANGED (new): placed on screen next to its ⋮ button (top/right set by the page), so the table's scroll box
+  // cannot cut it off; above the button as before, or below it when there is no room.
+  &.is-placed {
+    position: fixed;
+    z-index: 1100;
+    bottom: auto;
+  }
+
+  &.is-placed.opens-above {
+    transform: translateY(-100%);
+  }
+
+  // CHANGED (new): Delete reads as a destructive action.
+  button.product-action-menu__delete {
+    color: var(--color-danger);
+  }
+
   svg {
     width: 0.75rem;
     height: 0.75rem;
@@ -221,9 +238,10 @@
   }
 }
 
-// CHANGED: the Variants dialog shares the Edit dialog's panel (it is wider, see below).
+// CHANGED: the Variants and Delete dialogs share the Edit dialog's panel (their widths differ, see below).
 .product-edit-dialog,
-.product-variants-dialog {
+.product-variants-dialog,
+.product-delete-dialog {
   width: min(100%, 34rem);
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
@@ -317,6 +335,64 @@
 
 .variant-empty {
   color: var(--color-text-muted);
+}
+
+// CHANGED (new): Delete confirmation, laid out like Delete Variant (warning, then the product being deleted).
+.product-delete-dialog {
+  width: min(100%, 31rem);
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.product-delete-warning {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 12%, white);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-danger) 4%, white);
+  color: var(--color-danger);
+  font-size: 0.62rem;
+  line-height: 1.45;
+}
+
+.product-delete-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+
+  .product-thumbnail {
+    width: 3.25rem;
+    height: 3.25rem;
+    flex: 0 0 auto;
+    border-radius: var(--radius-sm);
+    object-fit: contain;
+  }
+
+  .product-thumbnail--empty svg {
+    width: 1.4rem;
+  }
+
+  div {
+    display: grid;
+    min-width: 0;
+    gap: 0.2rem;
+  }
+
+  strong {
+    color: var(--color-text);
+    font-size: 0.65rem;
+    overflow-wrap: anywhere;
+  }
+
+  span {
+    color: var(--color-text-muted);
+    font-size: 0.58rem;
+  }
 }
 
 .variant-list {
@@ -507,7 +583,8 @@
   }
 
   .product-edit-dialog,
-  .product-variants-dialog {
+  .product-variants-dialog,
+  .product-delete-dialog {
     padding: var(--space-3);
   }
 

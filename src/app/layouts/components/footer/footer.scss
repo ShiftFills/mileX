@@ -28,6 +28,19 @@
       height: 100%;
       object-fit: contain;
     }
+
+    // CHANGED (new): an uploaded logo keeps its proportions at the same height, rounded like the default logo (a
+    // square logo is a circle, a wide one a pill); the default logo is unchanged.
+    &.has-custom-logo {
+      width: auto;
+      max-width: 100%;
+
+      img {
+        width: auto;
+        max-width: 100%;
+        border-radius: 999px;
+      }
+    }
   }
 
   &__brand-column p {

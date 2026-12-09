@@ -1,6 +1,9 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
+import { AuthService } from '@core/services/auth.service';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
@@ -69,7 +72,12 @@ describe('AddProduct Pricing & Inventory validation', () => {
     loadTaxRates: ReturnType<typeof vi.fn>;
     getErrorMessage: ReturnType<typeof vi.fn>;
     insertProduct: ReturnType<typeof vi.fn>;
+    // CHANGED (new): the Admin's multipart insert.
+    insertProductWithMedia: ReturnType<typeof vi.fn>;
   };
+  // CHANGED (new): the logged-in user's type picks the Admin (several images and videos) or Seller (one image) form.
+  const auth = { user: signal<{ userType: string } | null>({ userType: 'ADMIN' }) };
+  const loginAs = (userType: 'ADMIN' | 'SELLER') => auth.user.set({ userType });
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
   let router: { navigateByUrl: ReturnType<typeof vi.fn> };
   let s3Images: { uploadImage: ReturnType<typeof vi.fn>; uploadErrorMessage: ReturnType<typeof vi.fn> };
@@ -96,12 +104,15 @@ describe('AddProduct Pricing & Inventory validation', () => {
         error instanceof Error ? error.message : 'Lookup failed',
       ),
       insertProduct: vi.fn(() => of('Product inserted successfully')),
+      insertProductWithMedia: vi.fn(() => of({ message: 'Product inserted successfully', images: [], videos: [] })),
     };
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
     sellerOnboarding = { getSellerIdIfSeller: vi.fn(() => of(undefined)) };
+    loginAs('ADMIN');
     await TestBed.configureTestingModule({
       imports: [AddProduct],
       providers: [
+        { provide: AuthService, useValue: auth },
         { provide: ProductCatalogService, useValue: productCatalog },
         { provide: SellerOnboardingService, useValue: sellerOnboarding },
         { provide: ToastService, useValue: toast },
@@ -273,8 +284,10 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect(component.valueFor('brand')).toBe('');
   });
 
-  // CHANGED: an Admin login sends no SELLER_ID at all (it used to send SELLER_ID: 1).
-  it('builds product fields from the form and sends no SELLER_ID for an Admin login', () => {
+  // CHANGED: a Seller login (an Admin's product is now sent as multipart, see "Admin images and videos" below).
+  it("builds a Seller's product fields from the form, with the uploaded image's key and the Seller's own SELLER_ID", () => {
+    loginAs('SELLER');
+    sellerOnboarding.getSellerIdIfSeller.mockReturnValue(of(42));
     const submit = fixture.componentInstance as unknown as {
       values: { set(value: Record<string, string>): void };
       productImages: { set(files: File[]): void };
@@ -306,9 +319,9 @@ describe('AddProduct Pricing & Inventory validation', () => {
       PRODUCT_DESCRIPTION: 'Wireless audio', HSN_CODE: '851830', TAX_RATE: 18,
       SELLING_PRICE: 1800, PRICE: 2200, DISCOUNT: 400,
       STOCK_QUANTITY: 18, MINIMUM_ORDER_QUANTITY: 1, MAXIMUM_ORDER_QUANTITY: 4,
-      WEIGHT: 0.3, LENGTH: 18, WIDTH: 8, HEIGHT: 4,
+      WEIGHT: 0.3, LENGTH: 18, WIDTH: 8, HEIGHT: 4, SELLER_ID: 42,
     });
-    expect(productCatalog.insertProduct.mock.calls[0][0]).not.toHaveProperty('SELLER_ID');
+    expect(productCatalog.insertProductWithMedia).not.toHaveBeenCalled();
     expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
     expect(toast.showError).not.toHaveBeenCalled();
     // CHANGED (new): the inline confirmation under the form appears too.
@@ -328,6 +341,7 @@ describe('AddProduct Pricing & Inventory validation', () => {
 
   // CHANGED (new)
   it("sends the Seller login's own SELLER_ID with the product", () => {
+    loginAs('SELLER');
     sellerOnboarding.getSellerIdIfSeller.mockReturnValue(of(42));
     const submit = fixture.componentInstance as unknown as SubmitHarness;
     fillValidForm(submit);
@@ -342,6 +356,7 @@ describe('AddProduct Pricing & Inventory validation', () => {
 
   // CHANGED (new)
   it('creates nothing when the Seller login has no seller account', () => {
+    loginAs('SELLER');
     sellerOnboarding.getSellerIdIfSeller.mockReturnValue(
       throwError(() => new Error('The authenticated user does not have a valid seller account.')),
     );
@@ -355,7 +370,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect(submit.isSubmitting()).toBe(false);
   });
 
-  it('does not navigate, clear the form, or show success when product creation fails', () => {
+  it("does not navigate, clear the form, or show success when a Seller's product creation fails", () => {
+    loginAs('SELLER');
     productCatalog.insertProduct.mockReturnValue(throwError(() => new Error('Create failed')));
     const submit = fixture.componentInstance as unknown as {
       values: { set(value: Record<string, string>): void };
@@ -391,7 +407,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
   });
 
   // CHANGED (new): image selection, preview, validation and the S3 upload.
-  describe('product image', () => {
+  // CHANGED: a Seller login's single image (an Admin adds several, see "Admin images and videos").
+  describe('product image (Seller login)', () => {
     let submit: SubmitHarness;
     const render = () => {
       fixture.detectChanges();
@@ -399,8 +416,27 @@ describe('AddProduct Pricing & Inventory validation', () => {
     };
 
     beforeEach(() => {
+      loginAs('SELLER');
+      sellerOnboarding.getSellerIdIfSeller.mockReturnValue(of(42));
       submit = fixture.componentInstance as unknown as SubmitHarness;
       validation.attemptedSave.set(false);
+    });
+
+    // CHANGED (new)
+    it('keeps the single image and video pickers, and never sends the multipart insert', () => {
+      const element = render();
+      expect(element.querySelector('#product-image')).not.toBeNull();
+      expect((element.querySelector('#product-image') as HTMLInputElement).multiple).toBe(false);
+      expect(element.querySelector('#product-video')).not.toBeNull();
+      expect(element.querySelector('#product-images')).toBeNull();
+      expect(element.querySelector('#product-videos')).toBeNull();
+
+      fillValidForm(submit);
+      submit.saveProduct();
+      expect(productCatalog.insertProduct).toHaveBeenCalledTimes(1);
+      const payload = productCatalog.insertProduct.mock.calls[0][0] as Record<string, unknown>;
+      expect(payload).toEqual(expect.objectContaining({ PRODUCT_IMAGE: IMAGE_KEY, SELLER_ID: 42 }));
+      expect(productCatalog.insertProductWithMedia).not.toHaveBeenCalled();
     });
 
     it('previews the selected image before uploading it and replaces it with a new pick', () => {
@@ -557,6 +593,348 @@ describe('AddProduct Pricing & Inventory validation', () => {
       expect(sentImages).toHaveLength(3);
       expect(new Set(sentImages).size).toBe(3);
       for (const key of sentImages) expect(key).toMatch(/^products\/[0-9a-f]{32}\.jpg$/);
+    });
+  });
+
+  // CHANGED (new): an Admin login adds several images and videos, sent as files with the product in one multipart
+  // products/insert (as the working Postman request does: the backend uploads them to S3 and records them).
+  describe('Admin images and videos', () => {
+    interface MediaHarness extends SubmitHarness {
+      addMediaImage(file: File): void;
+      addMediaVideo(file: File): void;
+      removeMediaImage(id: number): void;
+      removeMediaVideo(id: number): void;
+      mediaImagePreviewFailed(id: number): void;
+      mediaVideoPreviewFailed(id: number): void;
+      mediaImages(): { id: number; file: File; preview: string; previewFailed?: boolean }[];
+      mediaVideos(): { id: number; file: File; preview: string; previewFailed?: boolean }[];
+      videoError(): string;
+      cancel(): void;
+      updateValue(name: string, event: Event): void;
+    }
+    let media: MediaHarness;
+    const png = (name: string, content = name) => new File([content], name, { type: 'image/png' });
+    const mp4 = (name: string, content = name) => new File([content], name, { type: 'video/mp4' });
+    const render = () => {
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+    const text = (selector: string) => (fixture.nativeElement as HTMLElement).querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+    /** The form's fields, valid, without any media (fillValidForm picks the Seller's single image). */
+    function fillFields(): void {
+      media.values.set({
+        productName: 'Bluetooth Headphones', category: '1', subcategory: '11', brand: '3',
+        description: 'Wireless audio', hsnCode: '851830', taxRate: '4', sellingPrice: '1800',
+        mrp: '2200', discount: '400', stockQuantity: '18', minimumOrderQuantity: '1',
+        maximumOrderQuantity: '4', weight: '0.3', length: '18',
+      });
+      media.categoryLookup.set({ status: 'success', options: [{ id: '1', label: 'Electronics' }], error: null });
+      media.subcategoryLookup.set({ status: 'success', options: [{ id: '11', label: 'Audio' }], error: null });
+      media.brandLookup.set({ status: 'success', options: [{ id: '3', label: 'Milex' }], error: null });
+      media.taxRateLookup.set({ status: 'success', options: [{ id: '4', label: '18%' }], error: null });
+    }
+    /** products/insert's answer: the image and video records the backend stored, with their S3 URLs. */
+    const RESULT = {
+      message: 'Product inserted successfully',
+      productId: 21,
+      sku: 'SKU0021',
+      images: [
+        { path: 'products/21/images/a.png', url: 'https://bucket.s3.amazonaws.com/products/21/images/a.png' },
+        { path: 'products/21/images/b.png', url: 'https://bucket.s3.amazonaws.com/products/21/images/b.png' },
+      ],
+      videos: [{ path: 'products/21/videos/v.mp4', url: 'https://bucket.s3.amazonaws.com/products/21/videos/v.mp4' }],
+    };
+
+    beforeEach(() => {
+      media = fixture.componentInstance as unknown as MediaHarness;
+      validation.attemptedSave.set(false);
+      productCatalog.insertProductWithMedia.mockReturnValue(of(RESULT));
+    });
+
+    it('shows multiple-file image and video pickers instead of the single ones', () => {
+      const element = render();
+      expect((element.querySelector('#product-images') as HTMLInputElement).multiple).toBe(true);
+      expect((element.querySelector('#product-images') as HTMLInputElement).accept).toBe('image/png,image/jpeg,image/webp');
+      expect((element.querySelector('#product-videos') as HTMLInputElement).multiple).toBe(true);
+      expect((element.querySelector('#product-videos') as HTMLInputElement).accept).toBe('video/mp4,video/quicktime');
+      expect(element.querySelector('#product-image')).toBeNull();
+      expect(element.querySelector('#product-video')).toBeNull();
+    });
+
+    it('previews every picked image and video, and removes one without touching the others', () => {
+      media.addMediaImage(png('front.png'));
+      media.addMediaImage(png('side.png'));
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.addMediaVideo(mp4('unbox.mp4'));
+      let element = render();
+
+      const thumbnails = Array.from(element.querySelectorAll('.media-grid img')) as HTMLImageElement[];
+      expect(thumbnails.map((image) => image.getAttribute('src'))).toEqual(['blob:front.png', 'blob:side.png']);
+      expect(thumbnails.map((image) => image.alt)).toEqual(['Preview of front.png', 'Preview of side.png']);
+      expect(Array.from(element.querySelectorAll('.media-list video')).map((video) => video.getAttribute('src')))
+        .toEqual(['blob:demo.mp4', 'blob:unbox.mp4']);
+      expect(Array.from(element.querySelectorAll('.media-list__name')).map((name) => name.textContent?.trim()))
+        .toEqual(['demo.mp41 KB', 'unbox.mp41 KB']);
+      expect(element.querySelector('.media-panel')?.textContent).toContain('2 of 10 images');
+      expect(element.querySelector('.media-panel')?.textContent).toContain('2 of 5 videos');
+      // Nothing is sent until the product is saved.
+      expect(productCatalog.insertProductWithMedia).not.toHaveBeenCalled();
+
+      (element.querySelector('.media-grid button[aria-label="Remove front.png"]') as HTMLButtonElement).click();
+      (element.querySelector('.media-list button[aria-label="Remove unbox.mp4"]') as HTMLButtonElement).click();
+      element = render();
+      expect(media.mediaImages().map((image) => image.file.name)).toEqual(['side.png']);
+      expect(media.mediaVideos().map((video) => video.file.name)).toEqual(['demo.mp4']);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:front.png');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:unbox.mp4');
+      expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:side.png');
+    });
+
+    it('applies the image rules to each file and lists every file one pick rejected', async () => {
+      const kept = png('front.png');
+      media.addMediaImage(kept);
+      media.addMediaImage(new File(['a'], 'notes.pdf', { type: 'application/pdf' }));
+      media.addMediaImage(new File([], 'empty.png', { type: 'image/png' }));
+      media.addMediaImage(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'huge.jpg', { type: 'image/jpeg' }));
+      media.addMediaImage(kept);
+
+      expect(media.mediaImages().map((image) => image.file.name)).toEqual(['front.png']);
+      expect(media.imageError()).toBe(
+        'notes.pdf: Choose a PNG, JPG, or WEBP image. empty.png: The selected image is empty. Choose another file. ' +
+        'huge.jpg: The image must be 5 MB or smaller. front.png: This file is already selected.',
+      );
+      render();
+      expect(text('.media-panel [role="alert"]')).toContain('notes.pdf: Choose a PNG, JPG, or WEBP image.');
+
+      // The next pick starts with a clear message.
+      await Promise.resolve();
+      media.addMediaImage(png('side.png'));
+      expect(media.imageError()).toBe('');
+    });
+
+    it('takes at most 10 images and 5 videos, and hides the picker when full', () => {
+      for (let index = 1; index <= 11; index++) media.addMediaImage(png(`image-${index}.png`));
+      for (let index = 1; index <= 6; index++) media.addMediaVideo(mp4(`video-${index}.mp4`));
+      const element = render();
+
+      expect(media.mediaImages()).toHaveLength(10);
+      expect(media.imageError()).toBe('image-11.png: You can add up to 10 images.');
+      expect(media.mediaVideos()).toHaveLength(5);
+      expect(media.videoError()).toBe('video-6.mp4: You can add up to 5 videos.');
+      expect(element.querySelector('#product-images')).toBeNull();
+      expect(element.querySelector('#product-videos')).toBeNull();
+    });
+
+    it('applies the video rules to each file', () => {
+      media.addMediaVideo(new File(['a'], 'clip.avi', { type: 'video/x-msvideo' }));
+      media.addMediaVideo(new File([], 'empty.mp4', { type: 'video/mp4' }));
+      media.addMediaVideo(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'long.mov', { type: 'video/quicktime' }));
+      media.addMediaVideo(new File(['mov'], 'ok.mov', { type: 'video/quicktime' }));
+
+      expect(media.mediaVideos().map((video) => video.file.name)).toEqual(['ok.mov']);
+      expect(media.videoError()).toBe(
+        'clip.avi: Choose an MP4 or MOV video. empty.mp4: The selected video is empty. Choose another file. ' +
+        'long.mov: The video must be 20 MB or smaller.',
+      );
+    });
+
+    it('drops an image the browser cannot show, and shows a video it cannot play by its name', () => {
+      media.addMediaImage(png('broken.png'));
+      media.addMediaVideo(mp4('codec.mp4'));
+      media.mediaImagePreviewFailed(media.mediaImages()[0].id);
+      media.mediaVideoPreviewFailed(media.mediaVideos()[0].id);
+      const element = render();
+
+      expect(media.mediaImages()).toEqual([]);
+      expect(media.imageError()).toBe('broken.png: This file could not be read as an image. Choose another file.');
+      expect(media.mediaVideos()).toHaveLength(1);
+      expect(element.querySelector('.media-list video')).toBeNull();
+      expect(element.querySelector('.media-list__thumb--icon')).not.toBeNull();
+      expect(text('.media-list__name')).toContain('codec.mp4');
+    });
+
+    it('requires valid fields and at least one image, and sends nothing otherwise', () => {
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.saveProduct();
+      fillFields();
+      media.saveProduct();
+      const element = render();
+
+      expect(productCatalog.insertProductWithMedia).not.toHaveBeenCalled();
+      expect(element.textContent).toContain('Please upload at least one product image.');
+      expect(element.querySelector('.media-panel .upload-zone--invalid')).not.toBeNull();
+
+      media.values.set({});
+      media.addMediaImage(png('front.png'));
+      media.saveProduct();
+      expect(productCatalog.insertProductWithMedia).not.toHaveBeenCalled();
+    });
+
+    it('sends the product with every image and video as files in one multipart insert: no S3 upload, no SELLER_ID', () => {
+      fillFields();
+      const front = png('front.png');
+      const side = png('side.png');
+      const demo = mp4('demo.mp4');
+      const unbox = mp4('unbox.mp4');
+      media.addMediaImage(front);
+      media.addMediaImage(side);
+      media.addMediaVideo(demo);
+      media.addMediaVideo(unbox);
+      media.saveProduct();
+
+      expect(productCatalog.insertProductWithMedia).toHaveBeenCalledTimes(1);
+      const [fields, images, videos] = productCatalog.insertProductWithMedia.mock.calls[0] as [Record<string, unknown>, File[], File[]];
+      expect(fields).toEqual({
+        PRODUCT_NAME: 'Bluetooth Headphones', CATEGORY_ID: 1, SUB_CATEGORY_ID: 11, BRAND_ID: 3,
+        PRODUCT_DESCRIPTION: 'Wireless audio', HSN_CODE: '851830', TAX_RATE: 18,
+        SELLING_PRICE: 1800, PRICE: 2200, DISCOUNT: 400,
+        STOCK_QUANTITY: 18, MINIMUM_ORDER_QUANTITY: 1, MAXIMUM_ORDER_QUANTITY: 4,
+        WEIGHT: 0.3, LENGTH: 18, WIDTH: null, HEIGHT: null,
+      });
+      // The picked files themselves, in the order they were added.
+      expect(images).toHaveLength(2);
+      expect(images[0]).toBe(front);
+      expect(images[1]).toBe(side);
+      expect(videos).toHaveLength(2);
+      expect(videos[0]).toBe(demo);
+      expect(videos[1]).toBe(unbox);
+      expect(s3Images.uploadImage).not.toHaveBeenCalled();
+      expect(productCatalog.insertProduct).not.toHaveBeenCalled();
+      expect(sellerOnboarding.getSellerIdIfSeller).not.toHaveBeenCalled();
+    });
+
+    it('sends an empty video list without videos', () => {
+      fillFields();
+      media.addMediaImage(png('front.png'));
+      media.saveProduct();
+
+      expect(productCatalog.insertProductWithMedia.mock.calls[0][2]).toEqual([]);
+    });
+
+    it('shows the upload while the request runs, and blocks a second save and media changes', () => {
+      const insert = new Subject<typeof RESULT>();
+      productCatalog.insertProductWithMedia.mockReturnValue(insert);
+      fillFields();
+      media.addMediaImage(png('front.png'));
+      media.addMediaImage(png('side.png'));
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.saveProduct();
+      const element = render();
+
+      expect(text('app-button[variant="accent"]')).toContain('Uploading media…');
+      expect(text('.media-upload-status')).toBe('Uploading 2 images and 1 video…');
+      expect(element.querySelector('.media-upload-status .is-indeterminate')).not.toBeNull();
+      expect(element.querySelectorAll('.media-grid__item.is-uploading')).toHaveLength(2);
+      expect(element.querySelector('.media-list__item.is-uploading')).not.toBeNull();
+      expect((element.querySelector('.media-grid button') as HTMLButtonElement).disabled).toBe(true);
+      expect(element.querySelector('#product-images')).toBeNull();
+      expect(element.querySelector('#product-videos')).toBeNull();
+
+      media.saveProduct();
+      media.addMediaImage(png('late.png'));
+      media.removeMediaImage(media.mediaImages()[0].id);
+      expect(productCatalog.insertProductWithMedia).toHaveBeenCalledTimes(1);
+      expect(media.mediaImages().map((image) => image.file.name)).toEqual(['front.png', 'side.png']);
+
+      insert.next(RESULT);
+      insert.complete();
+      render();
+      expect(media.isSubmitting()).toBe(false);
+      expect(text('app-button[variant="accent"]')).toBe('Save Product');
+      expect((fixture.nativeElement as HTMLElement).querySelector('.media-upload-status')).toBeNull();
+    });
+
+    it('clears the form after the product is added and shows the image and video records the API stored', () => {
+      fillFields();
+      media.addMediaImage(png('front.png'));
+      media.addMediaImage(png('side.png'));
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.saveProduct();
+      const element = render();
+
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
+      expect(toast.showError).not.toHaveBeenCalled();
+      expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/products/new');
+      expect(media.valueFor('productName')).toBe('');
+      expect(media.mediaImages()).toEqual([]);
+      expect(media.mediaVideos()).toEqual([]);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:front.png');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:side.png');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:demo.mp4');
+      expect(media.isSubmitting()).toBe(false);
+      expect(text('.save-message')).toBe('Product added successfully.');
+      expect(text('.saved-media__sku')).toBe('SKU SKU0021');
+      expect(Array.from(element.querySelectorAll('.saved-media img')).map((image) => image.getAttribute('src')))
+        .toEqual([RESULT.images[0].url, RESULT.images[1].url]);
+      expect((element.querySelector('.saved-media__video') as HTMLAnchorElement).getAttribute('href')).toBe(RESULT.videos[0].url);
+      expect(text('.saved-media__video')).toBe('Video 1');
+      expect(text('app-button[variant="accent"]')).toBe('Save Product');
+
+      // Editing the next product hides the previous product's confirmation.
+      media.updateValue('productName', { target: Object.assign(document.createElement('input'), { value: 'Next' }) } as unknown as Event);
+      expect(render().querySelector('.saved-media')).toBeNull();
+    });
+
+    it('shows only the confirmation when the API returns no image or video records', () => {
+      productCatalog.insertProductWithMedia.mockReturnValue(of({ message: 'Product added successfully.', images: [], videos: [] }));
+      fillFields();
+      media.addMediaImage(png('front.png'));
+      media.saveProduct();
+      const element = render();
+
+      expect(text('.save-message')).toBe('Product added successfully.');
+      expect(element.querySelector('.saved-media')).toBeNull();
+    });
+
+    it('keeps the form and files when the insert fails, and Save sends the same files again', () => {
+      productCatalog.insertProductWithMedia.mockReturnValueOnce(throwError(() => new Error('HSN code is required.')));
+      fillFields();
+      const front = png('front.png');
+      media.addMediaImage(front);
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.saveProduct();
+
+      expect(toast.showError).toHaveBeenCalledWith('HSN code is required.');
+      expect(toast.showSuccess).not.toHaveBeenCalled();
+      expect(router.navigateByUrl).not.toHaveBeenCalled();
+      expect(media.valueFor('productName')).toBe('Bluetooth Headphones');
+      expect(media.mediaImages()).toHaveLength(1);
+      expect(media.mediaVideos()).toHaveLength(1);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      expect(media.isSubmitting()).toBe(false);
+      expect(render().querySelector('.save-message')).toBeNull();
+
+      media.saveProduct();
+      expect(productCatalog.insertProductWithMedia).toHaveBeenCalledTimes(2);
+      expect((productCatalog.insertProductWithMedia.mock.calls[1][1] as File[])[0]).toBe(front);
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
+    });
+
+    it('explains a body larger than the server accepts and an HTML error page', () => {
+      fillFields();
+      media.addMediaImage(png('front.png'));
+      productCatalog.insertProductWithMedia.mockReturnValueOnce(throwError(() =>
+        new HttpErrorResponse({ status: 413, statusText: 'Payload Too Large', error: '<html><body>413</body></html>' })));
+      media.saveProduct();
+      expect(toast.showError).toHaveBeenLastCalledWith(
+        'The images and videos are larger than the server accepts. Remove some files or choose smaller ones, then try again.',
+      );
+
+      productCatalog.insertProductWithMedia.mockReturnValueOnce(throwError(() =>
+        new HttpErrorResponse({ status: 502, statusText: 'Bad Gateway', error: '<!DOCTYPE html><title>Bad Gateway</title>' })));
+      media.saveProduct();
+      expect(toast.showError).toHaveBeenLastCalledWith('The product could not be added. (HTTP 502)');
+    });
+
+    it('Cancel clears the picked images and videos', () => {
+      media.addMediaImage(png('front.png'));
+      media.addMediaVideo(mp4('demo.mp4'));
+      media.cancel();
+
+      expect(media.mediaImages()).toEqual([]);
+      expect(media.mediaVideos()).toEqual([]);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:front.png');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:demo.mp4');
     });
   });
 });

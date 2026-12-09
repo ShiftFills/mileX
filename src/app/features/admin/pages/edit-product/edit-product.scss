@@ -306,6 +306,331 @@
   height: 2.875rem;
 }
 
+// ---- CHANGED (new): an Admin's saved and new images and videos ----
+.edit-media {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.edit-media__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.6rem;
+}
+
+.edit-media__section {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+  justify-items: start;
+
+  > * {
+    max-width: 100%;
+  }
+
+  .product-label {
+    margin-bottom: 0;
+  }
+}
+
+.edit-media__head {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+
+  small {
+    color: var(--color-text-muted);
+    font-size: 0.56rem;
+  }
+}
+
+.edit-media__empty {
+  margin: 0;
+  color: var(--color-placeholder);
+  font-size: 0.6rem;
+}
+
+.saved-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.saved-grid__item {
+  display: grid;
+  min-width: 0;
+  gap: 0.2rem;
+}
+
+.saved-grid__preview {
+  position: relative;
+  display: grid;
+  aspect-ratio: 1;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transition: opacity var(--transition-fast);
+  }
+
+  .is-busy & img {
+    opacity: 0.45;
+  }
+}
+
+.saved-grid__missing {
+  padding: 0.2rem;
+  color: var(--color-placeholder);
+  font-size: 0.52rem;
+  text-align: center;
+}
+
+.saved-grid__busy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(255 255 255 / 55%);
+}
+
+.saved-grid__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.15rem 0.35rem;
+  font-size: 0.56rem;
+}
+
+.saved-grid__action {
+  position: relative;
+  display: inline-flex;
+  min-height: 1.25rem;
+  align-items: center;
+  margin: 0;
+  padding: 0.1rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-file-link);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+
+  input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+
+  &--danger {
+    color: var(--color-danger);
+  }
+
+  &:disabled,
+  &.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  &:focus-visible,
+  &:focus-within {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.saved-grid__note {
+  color: var(--color-text-muted);
+  font-size: 0.54rem;
+  cursor: help;
+}
+
+.saved-videos {
+  display: grid;
+  width: 100%;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.saved-videos__item {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.25rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+
+  &.is-busy {
+    opacity: 0.7;
+  }
+}
+
+.saved-videos__player {
+  display: grid;
+  width: 7.5rem;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  flex: none;
+  place-items: center;
+  border-radius: 0.2rem;
+  background: #0f172a;
+
+  &--missing {
+    background: var(--color-bg);
+    color: var(--color-placeholder);
+    font-size: 0.52rem;
+  }
+}
+
+.saved-videos__name {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 5rem;
+  color: var(--color-text);
+  font-size: 0.58rem;
+
+  small {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: 0.52rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.saved-videos__actions {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.saved-videos__busy {
+  display: grid;
+  place-items: center;
+}
+
+// Delete Image / Delete Video confirmation (the Delete Product dialog's layout).
+.media-delete-dialog {
+  width: min(100%, 28rem);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.media-delete-dialog__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+
+  h2 {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.9rem;
+    font-weight: var(--weight-bold);
+  }
+
+  p {
+    margin: 0.15rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.62rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+.media-delete-dialog__close {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+
+  &:disabled {
+    cursor: not-allowed;
+  }
+}
+
+.media-delete-dialog__warning {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 12%, white);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-danger) 4%, white);
+  color: var(--color-danger);
+  font-size: 0.62rem;
+  line-height: 1.45;
+}
+
+.media-delete-dialog__preview {
+  display: grid;
+  width: 6rem;
+  aspect-ratio: 1;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+
+  img,
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  video {
+    background: #0f172a;
+  }
+}
+
+.media-delete-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
 @media (max-width: 575.98px) {
   .admin-content.edit-product {
     padding: 1rem 0.25rem 1.5rem;
@@ -340,6 +665,23 @@
 
   .edit-dimensions-panel .row > div {
     width: 25%;
+  }
+
+  // CHANGED (new): bigger touch targets for the Admin's image and video actions.
+  .saved-grid {
+    grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr));
+  }
+
+  .saved-grid__actions {
+    font-size: 0.68rem;
+  }
+
+  .saved-grid__action {
+    min-height: 1.75rem;
+  }
+
+  .saved-videos__player {
+    width: 100%;
   }
 }
 

@@ -24,6 +24,13 @@ export interface Product {
   // CHANGED (new): PRODUCT_IMAGE when it is not an S3 key, e.g. a legacy "uploads/products/<file name>" path
   // (shown through the existing /uploads route, never sent to the S3 API).
   imagePath?: string;
+  /**
+   * The product's own images: products/get IMAGES, in the API's order (the first is usually PRODUCT_IMAGE itself),
+   * absent when it sends none. Product-level only: a variant's image is its VARIANT_IMAGE (product_variant/get) and is
+   * never one of these. The Product View's gallery shows them after the product's own image.
+   */
+  // CHANGED (new)
+  galleryImages?: ProductGalleryImage[];
   colors?: ProductColor[];
   sizes?: string[];
   /** Units left; surfaced as "Only N left" when low. */
@@ -47,6 +54,11 @@ export interface Product {
   categoryName?: string;
   subCategoryName?: string;
   brandName?: string;
+  // CHANGED (new): CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID from products/get as numbers, set only when the API sends
+  // a positive ID. Admin All Products deletes a product by them (products/delete).
+  categoryId?: number;
+  subCategoryId?: number;
+  brandId?: number;
 }
 
 /** One entry of a products/get record's VARIANTS: its VARIANT_ID, selling price and whether it is in stock. */
@@ -55,6 +67,18 @@ export interface ProductVariantOption {
   id: string;
   price: number;
   inStock: boolean;
+}
+
+/**
+ * One products/get IMAGES entry, as ProductImageDisplayService shows it (the same fields as the product's own image):
+ * `imageKey` for an IMAGE_PATH that is an S3 key ("<folder>/<file name>", shown by its signed URL), else `imageUrl`
+ * (IMAGE_URL) with its `imagePath`, or a legacy "uploads/..." `imagePath` alone.
+ */
+// CHANGED (new)
+export interface ProductGalleryImage {
+  imageKey?: string;
+  imagePath?: string;
+  imageUrl?: string;
 }
 
 export interface ProductColor {

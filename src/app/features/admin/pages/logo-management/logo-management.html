@@ -1,0 +1,263 @@
+<!-- CHANGED: redesigned: logo cards with the store header's logo marked, a drag-and-drop upload area with a
+     preview, and the current and new logo side by side when replacing one. The API calls are unchanged. -->
+<main class="admin-content admin-list-page logo-management">
+  <app-page-heading heading="Logo Management" subtitle="Upload and manage the organization logo shown in the store header.">
+    <app-button class="logo-heading-button" variant="accent" size="small" (clicked)="openUpload()">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+      Upload Logo
+    </app-button>
+  </app-page-heading>
+
+  <section appCard class="admin-list-panel logo-management__panel" aria-label="Organization logos">
+    <!-- CHANGED: the listing is the organization logo (logo/get?id=1&status=1), the one the Home page shows; the
+         Logo ID and Status filters are gone (they changed that request). -->
+    <!-- CHANGED: every active logo (logo/get?id=-1&status=1); Home shows the newest of them. -->
+    <div class="logo-toolbar">
+      <p class="logo-note">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.2" /><path d="M8 7.2v3.6M8 5.2h.01" /></svg>
+        The store header on the Home page shows the most recently uploaded or replaced active logo, marked “Shown on Home”.
+      </p>
+    </div>
+
+    @if (loadStatus() === 'loading') {
+      <div class="logo-grid" aria-busy="true">
+        <p class="visually-hidden" role="status">Loading logos…</p>
+        @for (placeholder of [1, 2, 3]; track placeholder) {
+          <div class="logo-card logo-card--skeleton" aria-hidden="true">
+            <div class="logo-card__media"></div>
+            <div class="logo-card__body">
+              <span class="logo-skeleton-line"></span>
+              <span class="logo-skeleton-line logo-skeleton-line--short"></span>
+            </div>
+          </div>
+        }
+      </div>
+    } @else if (loadStatus() === 'error') {
+      <div class="logo-state logo-state--error" role="alert">
+        <span class="logo-state__icon">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5.5M12 16.5h.01" /></svg>
+        </span>
+        <h2>Logos could not be loaded</h2>
+        <p>{{ loadError() }}</p>
+        <app-button variant="outline" size="small" (clicked)="retryLoad()">Try again</app-button>
+      </div>
+    } @else if (!logos().length) {
+      <div class="logo-management__empty logo-state">
+        <span class="logo-state__icon">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="8.5" cy="10" r="1.6" /><path d="m4 17.5 5-4.5 3.5 3 3-2.5 4.5 4" /></svg>
+        </span>
+        <h2>No active logo</h2>
+        <p>
+          There is no active organization logo yet, so the Home page shows the default MileX logo. Upload your
+          organization logo to show it in the store header.
+        </p>
+        <app-button variant="accent" size="small" (clicked)="openUpload()">Upload your logo</app-button>
+      </div>
+    } @else {
+      <ul class="logo-grid" role="list">
+        @for (logo of visibleLogos(); track logo.id) {
+          <li>
+            <article class="logo-card" [class.is-live]="logo.id === liveLogoId()"
+              [attr.aria-label]="'Organization logo ' + logo.id + (logo.id === liveLogoId() ? ', shown on Home' : '')">
+              <div class="logo-card__media">
+                @if (logo.id === liveLogoId()) {
+                  <span class="logo-card__live">
+                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 8.3 2.8 2.7 6.2-6.3" /></svg>
+                    Shown on Home
+                  </span>
+                }
+                @if (productImages.src(imageSource(logo)); as src) {
+                  <img [src]="src" [alt]="'Organization logo ' + logo.id" (error)="imageFailed(logo, src)" />
+                } @else {
+                  <span class="logo-card__placeholder" [class.is-loading]="productImages.loading(imageSource(logo))"
+                    role="img" [attr.aria-label]="productImages.loading(imageSource(logo)) ? 'Loading logo' : 'Logo image unavailable'">
+                    {{ productImages.loading(imageSource(logo)) ? 'Loading…' : 'Image unavailable' }}
+                  </span>
+                }
+              </div>
+              <div class="logo-card__body">
+                <div class="logo-card__heading">
+                  <h2>Logo #{{ logo.id }}</h2>
+                  <app-badge [tone]="statusTone(logo.status)" size="compact">{{ statusLabel(logo.status) }}</app-badge>
+                </div>
+                <dl class="logo-card__details">
+                  <div>
+                    <dt>File</dt>
+                    <dd [attr.title]="logo.logo">{{ storedFileName(logo) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Uploaded</dt>
+                    <dd>{{ displayDate(logo.createdAt) }}@if (logo.createdBy) {<span class="logo-card__by"> · by {{ logo.createdBy }}</span>}</dd>
+                  </div>
+                  <div>
+                    <dt>Updated</dt>
+                    <dd>{{ displayDate(logo.updatedAt) }}@if (logo.updatedBy) {<span class="logo-card__by"> · by {{ logo.updatedBy }}</span>}</dd>
+                  </div>
+                </dl>
+              </div>
+              <div class="logo-card__actions">
+                <button type="button" class="logo-action" [disabled]="uploading()" (click)="openEdit(logo)"
+                  [attr.aria-label]="'Edit logo ' + logo.id">
+                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3 .8.8-3z" /><path d="m9.7 3.8 2.3 2.3" /></svg>
+                  Edit
+                </button>
+                <button type="button" class="logo-action logo-action--danger" [disabled]="deleting()"
+                  (click)="openDelete(logo)" [attr.aria-label]="'Delete logo ' + logo.id">
+                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" /></svg>
+                  Delete
+                </button>
+              </div>
+            </article>
+          </li>
+        }
+      </ul>
+      @if (logos().length > pageSize) {
+        <app-pagination ariaLabel="Logo pages" itemLabel="logos" [page]="page()" [pageSize]="pageSize"
+          [total]="logos().length" (pageChange)="setPage($event)" />
+      }
+    }
+  </section>
+</main>
+
+@if (uploadOpen()) {
+  <app-dialog (closed)="closeUpload()">
+    <section class="logo-dialog" [class.logo-dialog--replace]="!!editingLogo()" role="dialog" aria-modal="true"
+      aria-labelledby="logo-upload-title" (click)="$event.stopPropagation()" (keydown.escape)="closeUpload()">
+      <header class="logo-dialog__heading">
+        <div>
+          <h2 id="logo-upload-title">{{ editingLogo() ? 'Replace organization logo' : 'Upload organization logo' }}</h2>
+          <p>
+            @if (editingLogo(); as currentLogo) {
+              Logo #{{ currentLogo.id }}: choose an image to replace it, and compare it with the current one.
+            } @else {
+              Choose an image and check the preview before you upload it.
+            }
+          </p>
+        </div>
+        <button type="button" class="logo-dialog__close" aria-label="Close" [disabled]="uploading()"
+          (click)="closeUpload()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
+        </button>
+      </header>
+
+      <form class="logo-upload-form" novalidate (submit)="$event.preventDefault(); uploadLogo()">
+        <div class="logo-upload-form__panes">
+          @if (editingLogo(); as currentLogo) {
+            <figure class="logo-upload-form__current">
+              <figcaption class="logo-upload-form__caption">Current logo</figcaption>
+              <div class="logo-upload-form__frame">
+                @if (productImages.src(imageSource(currentLogo)); as src) {
+                  <img [src]="src" alt="Current organization logo" (error)="imageFailed(currentLogo, src)" />
+                } @else {
+                  <span class="logo-upload-form__placeholder" [class.is-loading]="productImages.loading(imageSource(currentLogo))">
+                    {{ productImages.loading(imageSource(currentLogo)) ? 'Loading current logo…' : 'Current logo unavailable' }}
+                  </span>
+                }
+              </div>
+            </figure>
+          }
+
+          <div class="logo-upload-form__new">
+            @if (editingLogo()) {
+              <span class="logo-upload-form__caption" id="logo-new-caption">New logo</span>
+            }
+            <label class="logo-dropzone logo-upload-form__preview" [class.is-dragging]="dragActive()"
+              [class.has-preview]="!!previewUrl()" [class.is-invalid]="!!fileError()" [class.is-disabled]="uploading()"
+              (dragenter)="dragOver($event)" (dragover)="dragOver($event)" (dragleave)="dragLeave($event)"
+              (drop)="dropLogo($event)">
+              <input class="visually-hidden" type="file" [attr.accept]="logoFileAccept" [disabled]="uploading()"
+                aria-describedby="logo-upload-hint" (change)="selectLogo($event)" />
+              @if (previewUrl(); as preview) {
+                <img [src]="preview"
+                  [alt]="editingLogo() ? 'Preview of replacement organization logo' : 'Preview of selected organization logo'" />
+                @if (!uploading()) {
+                  <span class="logo-dropzone__change">Click or drop an image to change it</span>
+                }
+              } @else {
+                <span class="logo-dropzone__icon">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5" /><path d="M4 14.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" /></svg>
+                </span>
+                <span class="logo-dropzone__title">
+                  {{ dragActive() ? 'Drop the image here' : 'Drag and drop an image here' }}
+                </span>
+                <span class="logo-dropzone__browse">or <u>browse your files</u></span>
+              }
+              @if (uploading()) {
+                <span class="logo-dropzone__busy">
+                  <app-loading-spinner />
+                  {{ editingLogo() ? 'Saving…' : 'Uploading…' }}
+                </span>
+              }
+            </label>
+          </div>
+        </div>
+
+        @if (selectedFile(); as file) {
+          <div class="logo-file">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9.5 2H4.5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V5z" /><path d="M9.5 2v3h3" /></svg>
+            <span class="logo-file__name logo-upload-form__filename" [attr.title]="file.name">{{ file.name }}</span>
+            <span class="logo-file__size">{{ fileSize(file) }}</span>
+            <button type="button" class="logo-file__remove" [disabled]="uploading()" (click)="clearSelection()"
+              [attr.aria-label]="'Remove ' + file.name">Remove</button>
+          </div>
+        }
+        <p id="logo-upload-hint" class="logo-upload-form__hint">
+          Any image up to {{ maxFileSizeLabel }}. A transparent PNG or SVG, wider than it is tall, fits the store header best.
+        </p>
+        @if (fileError()) {
+          <p class="logo-upload-form__error" role="alert">{{ fileError() }}</p>
+        }
+        @if (uploadError()) {
+          <p class="logo-upload-form__error" role="alert">{{ uploadError() }}</p>
+        }
+        <footer class="logo-dialog__actions">
+          <app-button variant="plain" [disabled]="uploading()" (clicked)="closeUpload()">Cancel</app-button>
+          <app-button type="submit" variant="accent" [disabled]="!selectedFile() || uploading()"
+            [loading]="uploading()">{{ editingLogo() ? 'Save changes' : 'Upload logo' }}</app-button>
+        </footer>
+      </form>
+    </section>
+  </app-dialog>
+}
+
+@if (deleteTarget(); as target) {
+  <app-dialog (closed)="closeDelete()">
+    <section class="logo-dialog logo-dialog--delete" role="alertdialog" aria-modal="true"
+      aria-labelledby="logo-delete-title" aria-describedby="logo-delete-text" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeDelete()">
+      <header class="logo-dialog__heading">
+        <div>
+          <h2 id="logo-delete-title">Delete organization logo</h2>
+          <p>Logo #{{ target.id }}</p>
+        </div>
+        <button type="button" class="logo-dialog__close" aria-label="Close delete confirmation"
+          [disabled]="deleting()" (click)="closeDelete()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
+        </button>
+      </header>
+      <div class="logo-delete">
+        <div class="logo-delete__thumb">
+          @if (productImages.src(imageSource(target)); as src) {
+            <img [src]="src" alt="" (error)="imageFailed(target, src)" />
+          }
+        </div>
+        <p id="logo-delete-text">
+          Delete logo #{{ target.id }}? It will be removed from this listing.
+          @if (target.id === liveLogoId()) {
+            <strong>The store header shows this logo now:</strong> the Home page will show the default MileX logo
+            instead.
+          }
+        </p>
+      </div>
+      @if (deleteError()) {
+        <p class="logo-upload-form__error" role="alert">{{ deleteError() }}</p>
+      }
+      <footer class="logo-dialog__actions">
+        <app-button variant="plain" [disabled]="deleting()" (clicked)="closeDelete()">Cancel</app-button>
+        <app-button variant="danger" [disabled]="deleting()" [loading]="deleting()" (clicked)="confirmDelete()">
+          {{ deleting() ? 'Deleting…' : 'Delete' }}
+        </app-button>
+      </footer>
+    </section>
+  </app-dialog>
+}

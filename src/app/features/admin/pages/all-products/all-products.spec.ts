@@ -5,6 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { WritableSignal } from '@angular/core';
 import { Router, provideRouter } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
+import { ToastService } from '@core/services/toast.service';
 import { AllProducts } from './all-products';
 
 // CHANGED (new): Variants dialog request and rows (the first row follows the sample API response).
@@ -45,6 +46,10 @@ interface ProductRow {
   stock: number | null;
   status: 'Active' | 'Inactive' | 'Unknown';
   image: string;
+  // CHANGED (new)
+  categoryId?: number;
+  subCategoryId?: number;
+  brandId?: number;
 }
 
 interface ProductForm {
@@ -81,6 +86,9 @@ interface AllProductsHarness {
   categoryLookup(): { status: string; options: { id: string; label: string }[]; error: string | null };
   brandLookup(): { status: string; options: { id: string; label: string }[]; error: string | null };
   retryCategoryLookup(): void;
+  // CHANGED (new)
+  deleteTarget(): ProductRow | null;
+  deleting(): boolean;
 }
 
 const API_PRODUCTS = [
@@ -89,6 +97,8 @@ const API_PRODUCTS = [
     PRODUCT_NAME: 'Samsung Galaxy S25',
     PRODUCT_CODE_SKU: 'SKU0003',
     CATEGORY_ID: 1,
+    // CHANGED (new): products/get rows carry SUB_CATEGORY_ID (as the live API sends it).
+    SUB_CATEGORY_ID: 5,
     BRAND_ID: 1,
     PRODUCT_DESCRIPTION: 'Samsung smartphone',
     SELLING_PRICE: '2500.00',
@@ -102,6 +112,7 @@ const API_PRODUCTS = [
     PRODUCT_NAME: 'Wireless Mouse',
     PRODUCT_CODE_SKU: 'SKU0004',
     CATEGORY_ID: 2,
+    SUB_CATEGORY_ID: 6,
     BRAND_ID: 2,
     SELLING_PRICE: '749.00',
     STOCK_QUANTITY: 0,
@@ -405,6 +416,22 @@ describe('AllProducts', () => {
       expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
     });
 
+    // CHANGED (new): Delete is an Admin action; the Seller's row menu is unchanged (Edit only).
+    it('shows no Delete in a seller\'s row menu', () => {
+      loadLookups();
+      resolveSeller(44);
+      expectSellerPage(44, 5, 0).flush(response(API_PRODUCTS, 2));
+      fixture.detectChanges();
+
+      (fixture.nativeElement.querySelector('.more-actions') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const items = Array.from(
+        fixture.nativeElement.querySelectorAll('.product-action-menu button') as NodeListOf<HTMLButtonElement>,
+        (item) => item.textContent?.trim(),
+      );
+      expect(items).toEqual(['Edit']);
+    });
+
     it('uses whichever SELLER_ID the logged-in seller resolves to', () => {
       loadLookups();
       resolveSeller(57);
@@ -520,6 +547,10 @@ describe('AllProducts', () => {
         stock: 100,
         status: 'Active',
         image: 'https://example.test/galaxy.jpg',
+        // CHANGED (new): the IDs Delete sends.
+        categoryId: 1,
+        subCategoryId: 5,
+        brandId: 1,
       },
       {
         id: 4,
@@ -531,6 +562,9 @@ describe('AllProducts', () => {
         stock: 0,
         status: 'Inactive',
         image: './images/latest-gadgets.svg',
+        categoryId: 2,
+        subCategoryId: 6,
+        brandId: 2,
       },
     ]);
 
@@ -960,6 +994,233 @@ describe('AllProducts', () => {
     fixture.nativeElement.querySelector('h1').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     fixture.detectChanges();
     expect(component.openActionMenuId()).toBeNull();
+  });
+
+  // CHANGED (new): the menu now holds Edit and Delete, so it is placed on screen (the table's scroll box clipped it).
+  it('places the row menu on screen next to its ⋮ button, with Edit and Delete, and closes it on scroll', () => {
+    loadFirstPage();
+    (fixture.nativeElement.querySelector('.more-actions') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const menu = fixture.nativeElement.querySelector('.product-action-menu') as HTMLElement;
+    expect(menu.classList.contains('is-placed')).toBe(true);
+    // No room above the button (jsdom reports it at the top of the screen): it opens below.
+    expect(menu.classList.contains('opens-above')).toBe(false);
+    expect(menu.style.top).toBe('3px');
+    expect(Array.from(menu.querySelectorAll('button'), (item) => item.textContent?.trim())).toEqual(['Edit', 'Delete']);
+
+    window.dispatchEvent(new Event('scroll'));
+    fixture.detectChanges();
+    expect(component.openActionMenuId()).toBeNull();
+    expect(fixture.nativeElement.querySelector('.product-action-menu')).toBeNull();
+  });
+
+  // CHANGED (new): Delete in a row's menu: confirmation popup, then products/delete (DELETE) with the row's own IDs.
+  describe('Delete', () => {
+    let toast: ToastService;
+    const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
+    const popup = (): HTMLElement | null => root().querySelector('.product-delete-dialog');
+    const clean = (element: Element | null | undefined): string => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const popupButton = (label: string): HTMLButtonElement =>
+      Array.from(popup()!.querySelectorAll('.product-edit-actions app-button button') as NodeListOf<HTMLButtonElement>)
+        .find((button) => clean(button) === label || (label === 'Delete' && clean(button) === 'Deleting…'))!;
+    const deleteRequests = () => http.match((req) => req.url.endsWith('/products/delete'));
+    /** The products/get page read the listing makes (the first page unless `offset` says otherwise). */
+    const pageRead = (offset = 0) => http.expectOne((req) =>
+      req.url.endsWith('/products/get') && req.params.get('PRODUCT_ID') === '-1' &&
+      req.params.get('LIMIT') === '5' && req.params.get('OFFSET') === String(offset),
+    );
+
+    /** Opens the ⋮ menu of the table row at `rowIndex` and clicks its Delete. */
+    function clickDelete(rowIndex: number): void {
+      (root().querySelectorAll('.more-actions')[rowIndex] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (root().querySelector('.product-action-menu__delete') as HTMLButtonElement).click();
+      fixture.detectChanges();
+    }
+
+    beforeEach(() => {
+      toast = TestBed.inject(ToastService);
+    });
+
+    afterEach(() => toast.dismiss());
+
+    it('asks first and sends nothing when the admin cancels, closes with × or clicks the backdrop', () => {
+      loadFirstPage();
+      clickDelete(1);
+
+      expect(popup()?.getAttribute('role')).toBe('alertdialog');
+      expect(clean(popup()?.querySelector('h2'))).toBe('Delete Product');
+      expect(clean(popup())).toContain('Are you sure you want to delete “Wireless Mouse”?');
+      expect(clean(popup()?.querySelector('.product-delete-summary'))).toContain('SKU: SKU0004');
+      expect(root().querySelector('.product-action-menu')).toBeNull();
+
+      popupButton('Cancel').click();
+      fixture.detectChanges();
+      expect(popup()).toBeNull();
+
+      clickDelete(1);
+      (popup()!.querySelector('.product-edit-close') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(popup()).toBeNull();
+
+      clickDelete(1);
+      (root().querySelector('.dialog-backdrop') as HTMLElement).click();
+      fixture.detectChanges();
+      expect(popup()).toBeNull();
+
+      expect(deleteRequests()).toEqual([]);
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
+    });
+
+    // CHANGED: DELETE with a JSON body (was POST).
+    it('DELETEs with the row\'s own PRODUCT_ID, CATEGORY_ID, SUB_CATEGORY_ID and BRAND_ID once, then removes and refreshes', () => {
+      loadFirstPage();
+      clickDelete(1);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+
+      // One request, with the spinner on Delete; nothing else can be sent or closed meanwhile.
+      const [request, ...others] = deleteRequests();
+      expect(others).toEqual([]);
+      expect(request!.request.method).toBe('DELETE');
+      expect(request!.request.urlWithParams).toBe('/api/products/delete');
+      expect(request!.request.body).toEqual({ PRODUCT_ID: 4, CATEGORY_ID: 2, SUB_CATEGORY_ID: 6, BRAND_ID: 2 });
+      const busy = popupButton('Delete');
+      expect(clean(busy)).toBe('Deleting…');
+      expect(busy.disabled).toBe(true);
+      expect(busy.getAttribute('aria-busy')).toBe('true');
+      expect(popupButton('Cancel').disabled).toBe(true);
+      busy.click();
+      (root().querySelector('.dialog-backdrop') as HTMLElement).click();
+      fixture.detectChanges();
+      expect(deleteRequests()).toEqual([]);
+      expect(popup()).not.toBeNull();
+
+      request!.flush(JSON.stringify({ status: true, message: 'Product deleted successfully' }));
+      fixture.detectChanges();
+
+      expect(toast.current()).toEqual({ type: 'success', message: 'Product deleted successfully' });
+      expect(popup()).toBeNull();
+      // Off the table at once, with the table kept on screen while the page is read again.
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+      expect(component.loadStatus()).toBe('success');
+      expect(text()).not.toContain('Loading products from API');
+
+      const refresh = pageRead();
+      expect(refresh.request.urlWithParams).toBe(
+        '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&STATUS=ACTIVE&LIMIT=5&OFFSET=0',
+      );
+      refresh.flush(response([API_PRODUCTS[0]], 11));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+      expect(text()).toContain('of 11 products');
+    });
+
+    it('keeps the product and the popup open with the API\'s reason when the delete fails', () => {
+      loadFirstPage();
+      clickDelete(0);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+
+      deleteRequests()[0]!.flush(JSON.stringify({ status: false, message: 'Product is linked to orders' }));
+      fixture.detectChanges();
+
+      expect(toast.current()).toEqual({ type: 'error', message: 'Product is linked to orders' });
+      expect(clean(popup()?.querySelector('[role="alert"]'))).toBe('Product is linked to orders');
+      expect(clean(popupButton('Delete'))).toBe('Delete');
+      expect(popupButton('Delete').disabled).toBe(false);
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
+      http.expectNone((req) => req.url.endsWith('/products/get'));
+
+      // Try again from the same popup.
+      popupButton('Delete').click();
+      fixture.detectChanges();
+      deleteRequests()[0]!.flush('', { status: 404, statusText: 'Not Found' });
+      fixture.detectChanges();
+      expect(toast.current()?.message).toBe('The request failed (HTTP 404).');
+    });
+
+    it('shows a short message, not an HTML error page, when the server answers with one', () => {
+      loadFirstPage();
+      clickDelete(0);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+
+      deleteRequests()[0]!.flush(
+        '<!DOCTYPE html><html><body><pre>Cannot DELETE /api/products/delete</pre></body></html>',
+        { status: 404, statusText: 'Not Found' },
+      );
+      fixture.detectChanges();
+
+      expect(clean(popup()?.querySelector('[role="alert"]'))).toBe('The product could not be deleted. (HTTP 404)');
+    });
+
+    it('sends nothing when the product has no subcategory ID, and says so', () => {
+      loadLookups();
+      pageRead().flush(response([API_PRODUCTS[0], { ...API_PRODUCTS[1], SUB_CATEGORY_ID: null }], 2));
+      fixture.detectChanges();
+
+      clickDelete(1);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+
+      expect(deleteRequests()).toEqual([]);
+      expect(clean(popup()?.querySelector('[role="alert"]')))
+        .toBe('This product has no valid subcategory ID, so it cannot be deleted.');
+      expect(component.deleting()).toBe(false);
+    });
+
+    it('goes back a page when the last product of a later page was deleted', () => {
+      loadFirstPage(6);
+      (root().querySelector('.pagination__nav button[aria-label="Next page"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      pageRead(5).flush(response([{ ...API_PRODUCTS[0], PRODUCT_ID: 8, PRODUCT_NAME: 'Last one' }], 6, 2, 5));
+      fixture.detectChanges();
+
+      clickDelete(0);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+      const [request] = deleteRequests();
+      expect(request!.request.body).toEqual({ PRODUCT_ID: 8, CATEGORY_ID: 1, SUB_CATEGORY_ID: 5, BRAND_ID: 1 });
+      request!.flush(JSON.stringify({ status: 'SUCCESS' }));
+      fixture.detectChanges();
+
+      // A bare status: the default sentence is shown.
+      expect(toast.current()).toEqual({ type: 'success', message: 'Product deleted successfully.' });
+      expect(component.page()).toBe(1);
+      // Page 1 is read again (the cached copy was dropped by the delete).
+      pageRead(0).flush(response(API_PRODUCTS, 5));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
+      expect(text()).not.toContain('has no products');
+    });
+
+    it('reads a search on screen again, so the deleted product leaves the search results too', async () => {
+      loadFirstPage();
+      component.setQuery(inputEvent('mouse'));
+      await pause();
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([4]));
+      fixture.detectChanges();
+      productById(4).flush(response([{ ...API_PRODUCTS[1], IS_ACTIVE: 'ACTIVE' }], 1, 1, 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
+
+      clickDelete(0);
+      popupButton('Delete').click();
+      fixture.detectChanges();
+      deleteRequests()[0]!.flush('Product deleted successfully');
+      fixture.detectChanges();
+
+      // The search answer is not reused (it still lists product 4), and product 4 is read again: no row now.
+      http.expectOne('/api/search?search=mouse').flush(searchAnswer([4]));
+      fixture.detectChanges();
+      productById(4).flush(response([], 0, 1, 1));
+      pageRead().flush(response([API_PRODUCTS[0]], 1));
+      fixture.detectChanges();
+      expect(component.visibleRows()).toEqual([]);
+      expect(text()).toContain('No products found for “mouse”.');
+    });
   });
 
   // CHANGED (new): the row's Variant button shows that product's variants in a dialog.

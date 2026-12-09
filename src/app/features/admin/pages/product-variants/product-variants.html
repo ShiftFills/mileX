@@ -93,12 +93,11 @@
       <header class="dialog-heading"><div><h2>{{ dialog() === 'add' ? 'Add Variant' : 'Edit Variant' }}</h2><p>{{ dialog() === 'add' ? 'Add a new variant for this product.' : 'Update variant details.' }}</p></div><button type="button" class="close" aria-label="Close" [disabled]="isSubmitting()" (click)="close()">×</button></header>
       <form (submit)="$event.preventDefault(); save()">
         <div class="form-grid" [class.form-grid--edit]="dialog() === 'edit'">
-          <!-- CHANGED: the new image's preview, otherwise the variant's saved image (signed S3 URL), or a placeholder. -->
+          <!-- CHANGED: the variant's saved image (VARIANT_IMAGE), else its first uploaded image, or a placeholder. -->
           @if (dialog() === 'edit' && selected(); as current) {
             <div class="edit-photo">
-              @if (imagePreview() ?? variantImage(current); as src) { <img [src]="src" [alt]="current.name" (error)="imagePreview() ? previewFailed() : variantImageFailed(current, src)"/> }
+              @if (variantImage(current); as src) { <img [src]="src" [alt]="current.name" (error)="variantImageFailed(current, src)"/> }
               @else { <span class="variant-thumb--empty" [class.is-loading]="variantImageLoading(current)" role="img" [attr.aria-label]="(variantImageLoading(current) ? 'Loading image of ' : 'No image for ') + current.name"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg></span> }
-              @if (imagePreview()) { <small>New image</small> }
             </div>
           }
           <div class="fields-grid" [class.fields-grid--edit]="dialog() === 'edit'">
@@ -112,15 +111,34 @@
               <label>SKU<app-input class="product-control" size="compact" inputId="variant-sku" name="sku" placeholder="Enter SKU / Product Code" [value]="form().sku" [required]="false" [disabled]="dialog() === 'edit' || isSubmitting()" (valueInput)="setField('sku', $event)" /></label>
             }
             <label>Barcode<app-input class="product-control" size="compact" inputId="variant-barcode" name="barcode" placeholder="Enter barcode" [value]="form().barcode" (valueInput)="setField('barcode', $event)" /></label>
+            @if (dialog() === 'add') {
+              <!-- CHANGED: Add Variant picks one or more sizes; the insert sends them all (SIZE) and the backend creates
+                   one variant record per size, each getting the selected images. Edit keeps the single size below. -->
+              <div class="size-field" role="group" aria-labelledby="variant-sizes-label">
+                <span id="variant-sizes-label">Sizes</span>
+                @if (variantLookups().sizes.status === 'loading') { <span class="size-field__hint">Loading sizes…</span> }
+                @else if (variantLookups().sizes.status === 'success' && !variantLookups().sizes.options.length) { <span class="size-field__hint">No sizes available</span> }
+                @else if (variantLookups().sizes.status === 'success') {
+                  <div class="size-chips">
+                    @for (option of variantLookups().sizes.options; track option.id) {
+                      <button type="button" class="size-chip" [class.is-selected]="sizeSelected(option.id)" [attr.aria-pressed]="sizeSelected(option.id)" [disabled]="isSubmitting()" (click)="toggleSize(option.id)">{{ option.name }}</button>
+                    }
+                  </div>
+                  <small class="size-field__hint">{{ form().sizeIds.length > 1 ? 'One variant is created for each of the ' + form().sizeIds.length + ' sizes, each with the images below.' : 'Optional. Select several sizes to create one variant per size.' }}</small>
+                }
+                @if (variantLookups().sizes.status === 'error') { <span class="form-error" role="alert">{{ variantLookups().sizes.error }}</span><app-button variant="outline" size="compact" [disabled]="isSubmitting()" (clicked)="retryVariantLookup('sizes')">Retry sizes</app-button> }
+              </div>
+            } @else {
             <label>Size<app-select class="product-control" size="compact" inputId="variant-size" name="sizeId" [value]="sizeDropdownValue()" [disabled]="variantLookups().sizes.status !== 'success' || !variantLookups().sizes.options.length" (valueChange)="setSizeField($event)">
               @if (variantLookups().sizes.status === 'loading') { <option value="">Loading sizes…</option> }
               @else if (variantLookups().sizes.status === 'success' && !variantLookups().sizes.options.length) { <option value="">No sizes available</option> }
               @else { <option value="">Select size</option> }
-              @if (dialog() === 'edit' && hasLookupValue('sizes', form().size)) { <option [value]="form().size">{{ form().size }}</option> }
+              @if (hasLookupValue('sizes', form().size)) { <option [value]="form().size">{{ form().size }}</option> }
               @for (option of variantLookups().sizes.options; track option.id) { <option [value]="option.id">{{ option.name }}</option> }
             </app-select>
               @if (variantLookups().sizes.status === 'error') { <span class="form-error" role="alert">{{ variantLookups().sizes.error }}</span><app-button variant="outline" size="compact" [disabled]="isSubmitting()" (clicked)="retryVariantLookup('sizes')">Retry sizes</app-button> }
             </label>
+            }
             <label>Color<app-select class="product-control" size="compact" inputId="variant-color" name="colorId" [value]="colorDropdownValue()" [disabled]="variantLookups().colours.status !== 'success' || !variantLookups().colours.options.length" (valueChange)="setColorField($event)">
               @if (variantLookups().colours.status === 'loading') { <option value="">Loading colours…</option> }
               @else if (variantLookups().colours.status === 'success' && !variantLookups().colours.options.length) { <option value="">No colours available</option> }
@@ -155,13 +173,63 @@
           <div class="variants-state variants-state--error" role="alert"><p>{{ productsError() }}</p><app-button variant="outline" size="compact" [disabled]="isSubmitting()" (clicked)="retryProducts()">Try again</app-button></div>
         }
         @if (dialog() === 'add' && productsStatus() === 'success' && !products().length) { <p class="form-error" role="status">No products are available for variants.</p> }
-        @if (error()) { <p class="form-error" role="alert">Please complete all required fields{{ dialog() === 'add' ? ' and select a variant image' : '' }}.</p> }
+        @if (error()) { <p class="form-error" role="alert">Please complete all required fields{{ dialog() === 'add' ? ' and select at least one variant image' : '' }}.</p> }
+        <!-- CHANGED (new): the variant's uploaded images (product_variant/images/get, this variant's only, never the
+             product's), each with Replace and Delete. -->
+        @if (dialog() === 'edit' && selected(); as current) {
+          <section class="saved-images" aria-labelledby="saved-images-title" [attr.aria-busy]="savedImages().status === 'loading' || null">
+            <div class="saved-images__heading"><h3 id="saved-images-title">Variant Images</h3>@if (savedImages().status === 'success') { <span>{{ savedImages().images.length }} uploaded</span> }</div>
+            @if (savedImages().status === 'error') {
+              <div class="variants-state variants-state--error" role="alert"><p>{{ savedImages().error }}</p><app-button variant="outline" size="compact" (clicked)="retrySavedImages()">Try again</app-button></div>
+            } @else if (savedImages().status === 'loading' && !savedImages().images.length) {
+              <div class="variants-state" role="status"><app-loading-spinner /> Loading variant images…</div>
+            } @else if (!savedImages().images.length) {
+              <p class="saved-images__empty">No images uploaded for this variant yet. Add them below.</p>
+            } @else {
+              <ul class="image-grid" aria-label="Uploaded variant images">
+                @for (image of savedImages().images; track image.id ?? $index) {
+                  <li class="image-grid__item image-grid__item--saved" [class.is-busy]="image.id !== null && busyImageId() === image.id">
+                    @if (variantImages.src(image); as src) { <img [src]="src" [alt]="'Image ' + ($index + 1) + ' of ' + current.name" (error)="variantImages.failed(image, src)" /> }
+                    @else { <span class="variant-thumb--empty" [class.is-loading]="variantImages.loading(image)" role="img" [attr.aria-label]="(variantImages.loading(image) ? 'Loading image ' : 'Image unavailable: image ') + ($index + 1)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg></span> }
+                    @if (image.id !== null && busyImageId() === image.id) { <span class="image-grid__busy" role="status" [attr.aria-label]="'Updating image ' + ($index + 1)"><app-loading-spinner /></span> }
+                    <div class="image-grid__actions">
+                      <label class="image-grid__action" [class.is-disabled]="image.id === null || imageActionsLocked()">Replace<input class="visually-hidden" type="file" [accept]="imageTypes" [disabled]="image.id === null || imageActionsLocked()" [attr.aria-label]="'Replace image ' + ($index + 1)" (change)="replaceSavedImage(image, $event)" /></label>
+                      <button type="button" class="image-grid__action image-grid__action--danger" [disabled]="image.id === null || imageActionsLocked()" [attr.aria-label]="'Delete image ' + ($index + 1)" (click)="askDeleteImage(image)">Delete</button>
+                    </div>
+                  </li>
+                }
+              </ul>
+            }
+          </section>
+        }
         <div class="upload-grid row g-3">
-          <!-- CHANGED: PNG/JPG/WEBP (what the S3 API accepts) with a preview of the selected image; it is uploaded on save. -->
-          <div class="col-md-6"><label>Variant Image @if (dialog() === 'add') { <b>*</b> }</label><label class="upload-box">@if (imagePreview(); as preview) { <img class="upload-preview" [src]="preview" [alt]="'Preview of ' + (selectedImage()?.name ?? 'the selected image')" (error)="previewFailed()" /> } @else { <svg class="upload-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg><span>Drag &amp; drop an image or</span> }<button type="button">{{ selectedImage() ? 'Change image' : 'Browse files' }}</button><small>{{ uploadingImage() ? 'Uploading image…' : selectedImage()?.name || (dialog() === 'edit' ? 'Keeps the current image' : 'PNG, JPG, WEBP, Max 5MB') }}</small><input type="file" accept="image/png,image/jpeg,image/webp" [disabled]="isSubmitting()" (change)="onImageChange($event)" /></label>@if (imageError()) { <span class="form-error" role="alert">{{ imageError() }}</span> }</div>
+          <!-- CHANGED: several images (PNG/JPG/WEBP, 5 MB each), previewed and removable; they are uploaded on save, after
+               the variant exists, to its VARIANT_ID (to each created variant when several sizes are added). -->
+          <div class="col-md-6">
+            <label for="variant-images">{{ dialog() === 'add' ? 'Variant Images' : 'Add Images' }} @if (dialog() === 'add') { <b>*</b> }</label>
+            <label class="upload-box" [class.upload-box--invalid]="error() && dialog() === 'add' && !pickedImages().length">
+              <svg class="upload-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg>
+              <span>Drag &amp; drop images or</span>
+              <button type="button" tabindex="-1">{{ pickedImages().length ? 'Add more images' : 'Browse files' }}</button>
+              <small>{{ uploadingImages() ? 'Uploading images…' : pickedImages().length ? pickedImages().length + ' of ' + maxImages + ' selected' : 'PNG, JPG, WEBP · Max 5MB each · up to ' + maxImages }}</small>
+              <input id="variant-images" type="file" multiple [accept]="imageTypes" [disabled]="isSubmitting() || pickedImages().length >= maxImages" (change)="onImagesChange($event)" />
+            </label>
+            @if (pickedImages().length) {
+              <ul class="image-grid image-grid--picked" aria-label="Selected variant images">
+                @for (image of pickedImages(); track image.id) {
+                  <li class="image-grid__item" [class.is-uploading]="uploadingImages()" [title]="image.file.name">
+                    @if (image.preview) { <img [src]="image.preview" [alt]="'Preview of ' + image.file.name" (error)="pickedImagePreviewFailed(image.id)" /> }
+                    @else { <span class="image-grid__name">{{ image.file.name }}</span> }
+                    <button type="button" class="image-grid__remove" [disabled]="isSubmitting()" [attr.aria-label]="'Remove ' + image.file.name" (click)="removePickedImage(image.id)">×</button>
+                  </li>
+                }
+              </ul>
+            }
+            @if (imageError()) { <span class="form-error" role="alert">{{ imageError() }}</span> }
+          </div>
           <div class="col-md-6"><label>Variant Video (Optional)</label><label class="upload-box"><svg class="upload-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m10 8 6 4-6 4V8Z"/></svg><button type="button">Upload Video</button><small>MP4, MOV, Max 20MB</small><input type="file" accept="video/*" /></label></div>
         </div>
-        <footer class="dialog-actions"><app-button class="dialog-action" variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="close()">Cancel</app-button><app-button class="dialog-action" variant="accent" size="small" type="submit" [loading]="isSubmitting()">{{ isSubmitting() ? (uploadingImage() ? 'Uploading image…' : 'Saving…') : dialog() === 'add' ? 'Save Variant' : 'Update Variant' }}</app-button></footer>
+        <footer class="dialog-actions"><app-button class="dialog-action" variant="outline" size="small" [disabled]="isSubmitting() || busyImageId() !== null" (clicked)="close()">Cancel</app-button><app-button class="dialog-action" variant="accent" size="small" type="submit" [disabled]="busyImageId() !== null" [loading]="isSubmitting()">{{ submitLabel() }}</app-button></footer>
       </form>
     </section>
   </app-dialog>
@@ -174,5 +242,16 @@
     <!-- CHANGED: the variant's own image, or a placeholder. -->
     <div class="delete-product">@if (variantImage(variant); as src) { <img [src]="src" [alt]="variant.name" (error)="variantImageFailed(variant, src)"/> } @else { <span class="variant-thumb--empty" role="img" [attr.aria-label]="'No image for ' + variant.name"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg></span> }<div><strong>{{ variant.name }}</strong><span>SKU: {{ variant.sku }} &nbsp;|&nbsp; Color: {{ variant.color }} &nbsp;|&nbsp; Size: {{ variant.size }}</span></div></div>
     <footer class="dialog-actions"><app-button class="dialog-action" variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="close()">Cancel</app-button><app-button class="dialog-action" variant="danger" size="small" [loading]="isSubmitting()" (clicked)="confirmDelete()">{{ isSubmitting() ? 'Deleting…' : 'Delete' }}</app-button></footer>
+  </section></app-dialog>
+}
+
+<!-- CHANGED (new): confirms deleting ONE image of the variant being edited (product_variant/images/delete); the variant,
+     its other images and the product's images stay. Shown over the Edit dialog, which stays open. -->
+@if (imageToDelete(); as image) {
+  <app-dialog (closed)="cancelDeleteImage()"><section class="variant-dialog delete-dialog image-delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-image-title" (click)="$event.stopPropagation()">
+    <header class="dialog-heading"><div><h2 id="delete-image-title">Delete Image</h2><p>Delete this image of “{{ selected()?.name }}”?</p></div><button type="button" class="close" aria-label="Close" [disabled]="busyImageId() !== null" (click)="cancelDeleteImage()">×</button></header>
+    <p class="warning">Only this image is removed. The variant, its other images and the product's images are not changed.</p>
+    <div class="delete-product">@if (variantImages.src(image); as src) { <img [src]="src" alt="The image to delete" (error)="variantImages.failed(image, src)" /> } @else { <span class="variant-thumb--empty" role="img" aria-label="Image unavailable"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 2-2 4 4"/></svg></span> }<div><strong>{{ selected()?.name }}</strong><span>SKU: {{ selected()?.sku }}</span></div></div>
+    <footer class="dialog-actions"><app-button class="dialog-action" variant="outline" size="small" [disabled]="busyImageId() !== null" (clicked)="cancelDeleteImage()">Cancel</app-button><app-button class="dialog-action" variant="danger" size="small" [loading]="busyImageId() !== null" (clicked)="confirmDeleteImage()">{{ busyImageId() !== null ? 'Deleting…' : 'Delete Image' }}</app-button></footer>
   </section></app-dialog>
 }

@@ -43,8 +43,14 @@
 
   <div class="store-header__main">
     <div class="store-header__inner">
-      <a class="store-header__brand" routerLink="/" aria-label="MileX home">
-        <img src="images/Link%20-%20Brand%20Logo.svg" alt="MileX" />
+      <!-- CHANGED: the active logo from Logo Management (the newest active logo of logo/get?id=-1&status=1, its LOGO_URL); else the default logo,
+           as before. -->
+      <a class="store-header__brand" routerLink="/" aria-label="MileX home" [class.has-custom-logo]="!!brandLogo.src()">
+        @if (brandLogo.src(); as logoSrc) {
+          <img [src]="logoSrc" alt="MileX" (error)="brandLogo.failed(logoSrc)" />
+        } @else {
+          <img src="images/Link%20-%20Brand%20Logo.svg" alt="MileX" />
+        }
       </a>
       <!-- CHANGED: search suggestions from the search API (guests and customers); Enter still opens the product list. -->
       <app-search-box
