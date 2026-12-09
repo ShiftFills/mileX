@@ -17,7 +17,7 @@
     <app-button class="gallery__arrow gallery__arrow--next" variant="icon" size="small" ariaLabel="Next image" (clicked)="step(1)">›</app-button>
   }
 </div>
-@if (visibleImages().length > 1) {
+@if (visibleImages().length > 0) {
   <div class="gallery__thumbs">
     @for (image of visibleImages(); track $index) {
       <button type="button" class="gallery__thumb" [class.is-active]="index() === $index" [attr.aria-label]="'View image ' + ($index + 1)" [attr.aria-pressed]="index() === $index" (click)="select($index)">

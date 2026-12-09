@@ -320,8 +320,9 @@ describe('ProductDetail', () => {
 
       expect(mainImage()).toBe(SIGNED('products/9210.png'));
       expect(mainImage()).not.toContain('latest-gadgets');
-      // CHANGED (new): one image: no thumbnail row (nor arrows) under it.
-      expect(fixture.nativeElement.querySelector('app-product-gallery .gallery__thumbs')).toBeNull();
+      // One image still appears as a thumbnail; arrows remain hidden unless there are multiple images.
+      expect(galleryThumbnails()).toEqual([SIGNED('products/9210.png')]);
+      expect(activeGalleryThumbnail()).toBe(0);
       expect(fixture.nativeElement.querySelector('app-product-gallery .gallery__arrow')).toBeNull();
     });
 
@@ -382,7 +383,8 @@ describe('ProductDetail', () => {
       // Red: its VARIANT_IMAGE at once, then its own images (product_variant/images/get); none of the product's.
       pick(2);
       expect(mainImage()).toBe(SIGNED('variants/red.png'));
-      expect(galleryThumbnails()).toEqual([]);
+      expect(galleryThumbnails()).toEqual([SIGNED('variants/red.png')]);
+      expect(activeGalleryThumbnail()).toBe(0);
       expect(checked()).toEqual(['false', 'false', 'false', 'true']);
       expect(label()).toEqual(['Variant: Red (3 available)']);
       expect(priceParts()).toEqual(['₹1,099', '', '']);
@@ -417,7 +419,7 @@ describe('ProductDetail', () => {
       http.expectOne(variantImagesUrl(7, 71)).flush('Server error', { status: 500, statusText: 'Server Error' });
       fixture.detectChanges();
       expect(mainImage()).toBe(SIGNED('variants/blue.png'));
-      expect(galleryThumbnails()).toEqual([]);
+      expect(galleryThumbnails()).toEqual([SIGNED('variants/blue.png')]);
       expect(priceParts()).toEqual(['₹999', '', '']);
 
       // The main product card: the product's images again, from the first.
@@ -487,7 +489,7 @@ describe('ProductDetail', () => {
       expect(cards()[0].querySelector('img')?.getAttribute('src')).toBe(SIGNED('variants/128.png'));
       // The main product: its own image alone and its price.
       expect(mainImage()).toBe(SIGNED('products/9210.png'));
-      expect(galleryThumbnails()).toEqual([]);
+      expect(galleryThumbnails()).toEqual([SIGNED('products/9210.png')]);
       expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
 
       cards()[0].click();
