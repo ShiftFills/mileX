@@ -47,38 +47,61 @@
     </section>
 
     <section class="promos" aria-label="Featured collections">
-      <article class="promo promo--fashion">
-        <div class="promo__copy">
-          <h2>Discover Your<br />Next Favorite</h2>
-          <p>Find something new for every day</p>
-          <a class="btn btn-sm" [routerLink]="routes.products">
-            Explore now <span aria-hidden="true">→</span>
-          </a>
+      @if (promoBannersStatus() === 'loading') {
+        <p class="promo__state" role="status">Loading featured collections…</p>
+      } @else if (promoBannersStatus() === 'error') {
+        <div class="promo__state" role="alert">
+          {{ promoBannersError() }}
+          <button type="button" (click)="retryPromoBanners()">Try again</button>
         </div>
-        <img class="promo__art promo__art--fashion" src="images/trendy-style.svg" alt="" loading="lazy"
-          decoding="async" />
-      </article>
-
-      <article class="promo promo--gadgets">
-        <div class="promo__copy">
-          <h2>Fresh Finds<br />Best Deals</h2>
-          <p>Explore the latest arrivals</p>
-          <a class="btn btn-sm" [routerLink]="routes.products">
-            Shop now <span aria-hidden="true">→</span>
-          </a>
-        </div>
-        <img class="promo__art promo__art--gadgets" src="images/gadgets.svg" alt="" loading="lazy" decoding="async" />
-      </article>
-
-      <article class="promo promo--home">
-        <div class="promo__copy">
-          <h2>Make Your Space<br />Your Own</h2>
-          <p>Find new favorites for everyday living</p>
-          <a class="btn btn-sm" [routerLink]="routes.products">
-            Explore now <span aria-hidden="true">→</span>
-          </a>
-        </div>
-      </article>
+      } @else if (!promoBanners().length) {
+        <p class="promo__state">No featured collections available.</p>
+      } @else {
+        @for (banner of promoBanners(); track banner.id) {
+          <article class="promo" [class.promo--image]="categoryImages.src(banner) || categoryImages.loading(banner)">
+            @let src = categoryImages.src(banner);
+            @let link = promoLink(banner);
+            @if (src) {
+              <img class="promo__art" [src]="src" [alt]="link ? '' : promoImageLabel(banner)" loading="lazy"
+                decoding="async" (error)="categoryImages.failed(banner, src)" />
+              @if (link; as target) {
+                @if (target.kind === 'internal') {
+                  <a class="promo__image-link" [routerLink]="target.url" [attr.aria-label]="promoImageLabel(banner)"></a>
+                } @else {
+                  <a class="promo__image-link" [href]="target.url" target="_blank" rel="noopener noreferrer"
+                    [attr.aria-label]="promoImageLabel(banner) + ' (opens in a new tab)'"></a>
+                }
+              }
+            } @else if (categoryImages.loading(banner)) {
+              <span class="promo__art-loading" aria-hidden="true"></span>
+            } @else {
+              <div class="promo__copy">
+                @if (banner.title) {
+                  <h2>{{ banner.title }}</h2>
+                }
+                @if (banner.subtitle) {
+                  <p class="promo__subtitle">{{ banner.subtitle }}</p>
+                }
+                @if (banner.description) {
+                  <p>{{ banner.description }}</p>
+                }
+                @if (banner.buttonText && link; as target) {
+                  @if (target.kind === 'internal') {
+                    <a class="btn btn-sm" [routerLink]="target.url">
+                      {{ banner.buttonText }} <span aria-hidden="true">→</span>
+                    </a>
+                  } @else {
+                    <a class="btn btn-sm" [href]="target.url" target="_blank" rel="noopener noreferrer">
+                      {{ banner.buttonText }} <span aria-hidden="true">→</span>
+                      <span class="visually-hidden">(opens in a new tab)</span>
+                    </a>
+                  }
+                }
+              </div>
+            }
+          </article>
+        }
+      }
     </section>
 
     <app-home-showcases [categories]="categories()" />

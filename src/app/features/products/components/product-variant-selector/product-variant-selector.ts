@@ -80,6 +80,17 @@ export function variantOptionsLabel(variant: ProductVariant): string {
     .join(' / ');
 }
 
+function variantCardIdentity(variant: ProductVariant): string {
+  const imageSource = variantImageSource(variant);
+  return JSON.stringify([
+    variant.name.trim().replace(/\s+/g, ' ').toLowerCase(),
+    variantOptionsLabel(variant).trim().replace(/\s+/g, ' ').toLowerCase(),
+    variant.price,
+    variant.stock,
+    imageSource.imageKey ?? imageSource.imageUrl ?? imageSource.imagePath ?? '',
+  ]);
+}
+
 /**
  * True when the variant has a size (SIZE_NAME, SIZE as text, or a size ID): the customer has to choose it before
  * buying.
@@ -165,23 +176,17 @@ export interface VariantChoice {
   sizeChosen: boolean;
 }
 
+export interface MainProductDetails {
+  name: string;
+  price: number;
+  inStock: boolean;
+  stockLeft?: number;
+}
+
 export function variantStockStatus(stock: number): { label: string; tone: BadgeTone } {
   if (stock <= 0) return { label: 'Out of stock', tone: 'danger' };
   if (stock <= LOW_STOCK_LIMIT) return { label: `Only ${stock} left`, tone: 'warning' };
   return { label: 'In stock', tone: 'success' };
-}
-
-/**
- * The main product as a card before the variant cards: its own image, name, price and stock (in stock, and the units
- * left when the product sends them).
- */
-// CHANGED (new)
-export interface MainProductOption {
-  name: string;
-  image: string;
-  price: number;
-  inStock: boolean;
-  stockLeft?: number;
 }
 
 const CSS_WIDE_KEYWORDS = new Set(['inherit', 'initial', 'unset', 'revert', 'currentcolor']);
@@ -294,20 +299,17 @@ export class ProductVariantSelector {
   /** Shown under Size when there are no sizes to choose (e.g. "No sizes available right now."). */
   // CHANGED (new)
   readonly sizeNote = input('No sizes available right now.');
+  /** The main product's image, shown once beside its variant cards. */
+  readonly mainImage = input('');
+  /** Details shown on the main product choice, matching the variant cards. */
+  readonly mainProduct = input<MainProductDetails | null>(null);
   /** Emits the VARIANT_ID the customer chose, and whether they chose its size. */
   // CHANGED: was the VARIANT_ID alone.
   readonly selectedChange = output<VariantChoice>();
   /** Emits the SIZE_ID chosen from sizeOptions. */
   // CHANGED (new)
   readonly sizeIdChange = output<number>();
-  /**
-   * The main product, shown as the first card (selected while no variant is, selectedId null); null: no such card.
-   * Shown only with the variant cards.
-   */
-  // CHANGED (new)
-  readonly mainProduct = input<MainProductOption | null>(null);
-  /** The main product card was clicked. */
-  // CHANGED (new)
+  /** The customer returned to the main product without a variant. */
   readonly mainSelected = output<void>();
 
   protected readonly selected = computed(
@@ -356,35 +358,35 @@ export class ProductVariantSelector {
     }).filter((group) => group.choices.length > 0 || (group.key === 'size' && this.sizeRequired()));
   });
 
-  // CHANGED (new): variant cards.
+  // CHANGED (new): variant cards, with visually duplicate API rows collapsed to one choice.
   // CHANGED: shown for a single variant too (they were hidden unless there were two or more, so a product with one
   // variant showed no variant at all).
-  protected readonly cards = computed(() =>
-    this.variants().map((variant) => ({
-      variant,
-      image: this.imageFor(variant),
-      options: variantOptionsLabel(variant),
-      stock: variantStockStatus(variant.stock),
-    })),
-  );
-  /** The main product card, with its stock note; null without a main product. */
-  // CHANGED (new)
-  protected readonly mainCard = computed(() => {
-    const main = this.mainProduct();
-    if (!main) return null;
-    const left = main.stockLeft;
-    const stock = !main.inStock
-      ? variantStockStatus(0)
-      : left !== undefined && left > 0
-        ? variantStockStatus(left)
-        : { label: 'In stock', tone: 'success' as BadgeTone };
-    return { ...main, stock, selected: this.selectedId() === null };
+  protected readonly cards = computed(() => {
+    const seen = new Set<string>();
+    const chosen = this.chosen();
+    const chosenIdentity = chosen ? variantCardIdentity(chosen) : null;
+    return this.variants().flatMap((variant) => {
+      const options = variantOptionsLabel(variant);
+      const identity = variantCardIdentity(variant);
+      if (seen.has(identity)) return [];
+      seen.add(identity);
+      return [{
+        variant,
+        image: this.imageFor(variant),
+        options,
+        stock: variantStockStatus(variant.stock),
+        selected: identity === chosenIdentity,
+      }];
+    });
   });
-  /** The name after "Variant:": the chosen variant's, else the main product's while its card is selected. */
-  // CHANGED (new)
-  protected readonly chosenName = computed(() => {
-    const main = this.mainCard();
-    return this.chosen()?.name || (main?.selected ? main.name : '');
+  protected readonly chosenName = computed(() => this.chosen()?.name ?? '');
+  protected readonly mainProductStock = computed(() => {
+    const product = this.mainProduct();
+    if (!product) return null;
+    if (product.stockLeft !== undefined) return variantStockStatus(product.stockLeft);
+    return product.inStock
+      ? { label: 'In stock', tone: 'success' as const }
+      : { label: 'Out of stock', tone: 'danger' as const };
   });
 
   /** Variants whose image failed to load; their cards show the fallback image. */

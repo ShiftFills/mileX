@@ -1,11 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, UrlTree } from '@angular/router';
 import { Banner, BannerService, bannerHasImage, bannerLinkTarget } from '@core/services/banner.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 
-// CHANGED: the Home banner is the active banners from the backend (banner/active) in a carousel; the static artwork,
-// its text and the categories line are removed.
+// CHANGED: the Home hero carousel loads only active hero_slider banners from banner/get.
 
 /** Where a slide's button goes: an in-app route (opened by the router) or an http(s) page (new tab). */
 type SlideLink = { kind: 'internal'; tree: UrlTree } | { kind: 'external'; href: string };
@@ -37,8 +36,8 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * The Home screen banner: the active banners (GET banner/active, public, so guests and signed-in customers see the
- * same) in the order the API sends them. A banner with an image (S3 key, URL or path, through
+ * The Home screen banner: active hero_slider banners (GET banner/get with a type filter), ordered by DISPLAY_ORDER.
+ * A banner with an image (S3 key, URL or path, through
  * ProductImageDisplayService) is that image alone, whole and uncovered: Admins upload finished artwork with its
  * wording and button drawn in, as the original Home artwork was. The whole image links to BUTTON_URL, and the
  * banner's text is what it says to screen readers. The text (title, subtitle, description and button) shows on the
@@ -59,6 +58,7 @@ function prefersReducedMotion(): boolean {
 export class HeroBanner {
   private readonly bannerService = inject(BannerService);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
   protected readonly images = inject(ProductImageDisplayService);
 
   protected readonly status = signal<'loading' | 'success' | 'error'>('loading');
@@ -82,19 +82,7 @@ export class HeroBanner {
   private swipeStartX: number | null = null;
 
   constructor() {
-    this.bannerService
-      .loadActive()
-      .pipe(takeUntilDestroyed())
-      .subscribe({
-        next: (banners) => {
-          const slides = banners.flatMap((banner) => this.toSlide(banner) ?? []);
-          this.slides.set(slides);
-          this.images.show(slides.map((slide) => slide.banner));
-          this.status.set('success');
-        },
-        // The banner is not essential: Home goes on without it.
-        error: () => this.status.set('error'),
-      });
+    this.loadBanners();
 
     // The next banner after AUTOPLAY_MS; any change of banner (or pause) starts the wait again.
     effect((onCleanup) => {
@@ -117,6 +105,10 @@ export class HeroBanner {
 
   protected next(): void {
     this.show(this.index() + 1);
+  }
+
+  protected retry(): void {
+    this.loadBanners();
   }
 
   /** The first banner's image loaded: the banners take its proportions (kept to a wide strip). */
@@ -170,7 +162,7 @@ export class HeroBanner {
   /** A banner as a slide; null when it has nothing to show (no image and no text). */
   private toSlide(banner: Banner): HeroSlide | null {
     const { title, subtitle, description, buttonText } = banner;
-    if (!bannerHasImage(banner) && !title && !subtitle) return null;
+    if (!bannerHasImage(banner) && !title && !subtitle && !description && !buttonText) return null;
     // CHANGED: the link no longer needs button text (an image banner links as a whole); the text layout still
     // shows its button only with text.
     const target = bannerLinkTarget(banner.buttonUrl);
@@ -191,5 +183,22 @@ export class HeroBanner {
       label,
       linkLabel: buttonText ? `${label} – ${buttonText}` : label,
     };
+  }
+
+  private loadBanners(): void {
+    this.status.set('loading');
+    this.bannerService
+      .loadActiveByType('hero_slider')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (banners) => {
+          const slides = banners.flatMap((banner) => this.toSlide(banner) ?? []);
+          this.slides.set(slides);
+          this.images.show(slides.map((slide) => slide.banner));
+          this.status.set('success');
+        },
+        // The banner is not essential: Home goes on without it.
+        error: () => this.status.set('error'),
+      });
   }
 }

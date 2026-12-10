@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { API_BASE_URL, S3_API_BASE_URL } from '@core/config/api.config';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
 import { ToastService } from '@core/services/toast.service';
@@ -125,7 +126,13 @@ describe('ProductDetail', () => {
     localStorage.clear();
     await TestBed.configureTestingModule({
       imports: [ProductDetail],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: API_BASE_URL, useValue: '/api' },
+        { provide: S3_API_BASE_URL, useValue: '/api' },
+      ],
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
     fixture = TestBed.createComponent(ProductDetail);
@@ -153,12 +160,10 @@ describe('ProductDetail', () => {
     Array.from(fixture.nativeElement.querySelectorAll(selector) as NodeListOf<HTMLElement>, (element) =>
       (element.textContent ?? '').replace(/\s+/g, ' ').trim(),
     );
-  // CHANGED: the variant cards only (the main product's card is mainCard).
+  // Variant cards exclude the image-only main-product choice.
   const cards = (): HTMLButtonElement[] =>
     Array.from(fixture.nativeElement.querySelectorAll('app-product-variant-selector .variant-selector__card:not(.variant-selector__card--main)'));
-  /** The main product's card, before the variant cards. */
-  // CHANGED (new)
-  const mainCard = (): HTMLButtonElement | null =>
+  const mainImageChoice = (): HTMLButtonElement | null =>
     fixture.nativeElement.querySelector('app-product-variant-selector .variant-selector__card--main');
   /** Answers every open product_variant/images/get with `data` (none by default). */
   // CHANGED (new)
@@ -349,31 +354,28 @@ describe('ProductDetail', () => {
         fixture.detectChanges();
       };
       const checked = (): (string | null)[] =>
-        [mainCard(), ...cards()].map((card) => card?.getAttribute('aria-checked') ?? null);
+        [mainImageChoice()?.getAttribute('aria-checked') ?? null, ...cards().map((card) => card.getAttribute('aria-checked'))];
       const detailsImage = (): string | null | undefined =>
         (fixture.nativeElement.querySelector('app-product-variant-details img') as HTMLImageElement | null)?.getAttribute('src');
       const label = (): string[] => texts('app-product-variant-selector .variant-selector__label');
-      const mainCardParts = (): (string | null | undefined)[] => [
-        mainCard()?.querySelector('img')?.getAttribute('src'),
-        ...['name', 'price', 'stock'].map((part) => text(`.variant-selector__card--main .variant-selector__card-${part}`)),
-      ];
       const PRODUCT_IMAGES = [SIGNED('products/9210.png'), STORED('front.png'), STORED('back.png')];
       const RED_IMAGES = [SIGNED('variants/red.png'), VSTORED('red-side.png'), VSTORED('red-back.png')];
       const MAIN_PRICE = ['₹75,000', '₹80,000', '6% OFF'];
 
-      // The main product: its card checked, its own images only (no variant's), price, MRP and "% OFF".
+      // The main product: its own images only (no variant's), price, MRP and "% OFF".
       expect(mainImage()).toBe(SIGNED('products/9210.png'));
       expect(galleryThumbnails()).toEqual(PRODUCT_IMAGES);
       expect(activeGalleryThumbnail()).toBe(0);
       expect(checked()).toEqual(['true', 'false', 'false', 'false']);
-      expect(label()).toEqual(['Variant: iPhone 16 Pro (3 available)']);
+      expect(label()).toEqual(['Variant: - (3 available)']);
       expect(priceParts()).toEqual(MAIN_PRICE);
       expect(detailsImage()).toBeUndefined();
-      // The main product card (first, in the cards' style) and each variant card with its own image (Plain, which has
-      // none, the product's).
-      expect(mainCardParts()).toEqual([SIGNED('products/9210.png'), 'iPhone 16 Pro', '₹75,000', 'In stock']);
       expect(cards().map((card) => card.querySelector('img')?.getAttribute('src')))
         .toEqual([SIGNED('variants/blue.png'), SIGNED('products/9210.png'), SIGNED('variants/red.png')]);
+      expect(mainImageChoice()?.querySelector('img')?.getAttribute('src')).toBe(SIGNED('products/9210.png'));
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-name')?.textContent?.trim()).toBe('iPhone 16 Pro');
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-price')?.textContent?.trim()).toBe('₹75,000');
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-stock')?.textContent?.trim()).toBe('In stock');
       // A thumbnail moves through the product's images and changes nothing else.
       clickThumbnail(2);
       expect(mainImage()).toBe(STORED('back.png'));
@@ -422,8 +424,8 @@ describe('ProductDetail', () => {
       expect(galleryThumbnails()).toEqual([SIGNED('variants/blue.png')]);
       expect(priceParts()).toEqual(['₹999', '', '']);
 
-      // The main product card: the product's images again, from the first.
-      mainCard()?.click();
+      // The main-product image choice returns to the product's own images.
+      mainImageChoice()?.click();
       fixture.detectChanges();
       expect(mainImage()).toBe(SIGNED('products/9210.png'));
       expect(galleryThumbnails()).toEqual(PRODUCT_IMAGES);
@@ -445,7 +447,7 @@ describe('ProductDetail', () => {
       fixture.detectChanges();
       openS3Product([variantRow(73, { PRODUCT_ID: 7, VARIANT_NAME: 'Red', STOCK_QUANTITY: 4, VARIANT_IMAGE: 'variants/red.png' })]);
       expect(mainImage()).toBe(SIGNED('products/9210.png'));
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('true');
+      expect(mainImageChoice()).not.toBeNull();
       pick(0);
       http.expectOne(variantImagesUrl(7, 73)).flush({ status: true, data: [] });
     });
@@ -462,7 +464,7 @@ describe('ProductDetail', () => {
       flushImage('variants/blue.png');
 
       expect(galleryPlaceholder()?.getAttribute('aria-label')).toBe('No image for iPhone 16 Pro');
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('true');
+      expect(mainImageChoice()).toBeNull();
       expect(cards().map((card) => card.getAttribute('aria-checked'))).toEqual(['false']);
       expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
 
@@ -472,19 +474,21 @@ describe('ProductDetail', () => {
       expect(mainImage()).toBe(SIGNED('variants/blue.png'));
     });
 
-    // CHANGED (new): a product with a single variant (every product on dev has one) showed no variant to choose.
-    // CHANGED: not selected until clicked (it was selected by default).
-    // CHANGED: after the main product's card; the variant's image is not one of the main product's thumbnails.
-    it('shows the main product card and the card of a product\'s only variant, and selects it once clicked', () => {
+    // CHANGED: the main product is already shown above; only its variant is listed as a card.
+    it('shows a product\'s only variant as a card and selects it once clicked', () => {
       openS3Product([
         variantRow(71, { PRODUCT_ID: 7, VARIANT_NAME: '128 GB', PRICE: '80999.00', STOCK_QUANTITY: 5, VARIANT_IMAGE: 'variants/128.png' }),
       ]);
       flushImage('products/9210.png');
       flushImage('variants/128.png');
 
-      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Variant: iPhone 16 Pro (1 available)']);
+      expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Variant: - (1 available)']);
       expect(cardLabels()).toEqual([['128 GB', 'Only 5 left']]);
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('true');
+      expect(mainImageChoice()?.getAttribute('aria-checked')).toBe('true');
+      expect(mainImageChoice()?.querySelector('img')?.getAttribute('src')).toBe(SIGNED('products/9210.png'));
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-name')?.textContent?.trim()).toBe('iPhone 16 Pro');
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-price')?.textContent?.trim()).toBe('₹75,000');
+      expect(mainImageChoice()?.querySelector('.variant-selector__card-stock')?.textContent?.trim()).toBe('In stock');
       expect(cards()[0].getAttribute('aria-checked')).toBe('false');
       expect(cards()[0].querySelector('img')?.getAttribute('src')).toBe(SIGNED('variants/128.png'));
       // The main product: its own image alone and its price.
@@ -496,7 +500,7 @@ describe('ProductDetail', () => {
       fixture.detectChanges();
       flushVariantImages();
       expect(mainImage()).toBe(SIGNED('variants/128.png'));
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('false');
+      expect(mainImageChoice()?.getAttribute('aria-checked')).toBe('false');
       expect(cards()[0].getAttribute('aria-checked')).toBe('true');
       expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Variant: 128 GB (1 available)']);
       expect(priceParts()).toEqual(['₹80,999', '', '']);
@@ -532,9 +536,9 @@ describe('ProductDetail', () => {
         VARIANT_IMAGE: variantId === null ? null : variantId === 71 ? 'variants/white.png' : 'variants/blue.png',
         ...(variantId === null ? {} : { VARIANT_NAME: variantId === 71 ? 'White' : 'Blue' }),
       });
-      // CHANGED: the main product card selects the main product (the gallery thumbnails no longer select).
+      // The main-product image choice returns to the main product.
       const pickMain = (): void => {
-        mainCard()?.click();
+        mainImageChoice()?.click();
         fixture.detectChanges();
       };
       // CHANGED: and answers the variant's own images (none).
@@ -600,7 +604,7 @@ describe('ProductDetail', () => {
           ['variants/white.png', 999, 'White'],
         ]);
 
-        // Back to the main product card: the main product again.
+        // Back to the main product with the compact selector control.
         pickMain();
         expect(mainImage()).toBe(SIGNED('products/9210.png'));
         expect(priceParts()).toEqual(['₹75,000', '₹80,000', '6% OFF']);
@@ -1453,12 +1457,12 @@ describe('ProductDetail', () => {
 
     // CHANGED: only the selected colour's sizes, and none selected until the customer chooses one.
     // CHANGED: nothing selected when the page opens (the main product): every value is offered.
-    // CHANGED: "Variant:" names the main product while its card is selected.
+    // CHANGED: the main product name is not repeated in the variant list.
     it('shows colour swatches, size and material chips built from the variants, with the selected values', () => {
       openProduct5();
 
       expect(texts('app-product-variant-selector .variant-selector__label')).toEqual([
-        'Colour: -', 'Size: -', 'Material: -', 'Variant: Wireless Mouse (3 available)',
+        'Colour: -', 'Size: -', 'Material: -', 'Variant: - (3 available)',
       ]);
       // Black is out of stock; Brown and Grey are offered (the size is chosen after the colour).
       expect(optionChoices('colour')).toEqual([['Black', 'is-out'], ['Brown', 'available'], ['Grey', 'available']]);
@@ -1743,9 +1747,8 @@ describe('ProductDetail', () => {
 
         it('shows "No sizes available" and adds nothing when Size Management has no active size', () => {
           openProduct5({ status: 'SUCCESS', data: ONE_SHIRT }, { status: 'SUCCESS', data: [{ SIZE_ID: 1, SIZE_NAME: 'S', STATUS: 'INACTIVE' }] });
-          // CHANGED: the single variant has its card too.
-          // CHANGED: not selected (the main product is).
-          expect(labels()).toEqual(['Size: -', 'Variant: Wireless Mouse (1 available)']);
+          // CHANGED: the main product stays in the page header and is not repeated in the variant list.
+          expect(labels()).toEqual(['Size: -', 'Variant: - (1 available)']);
           expect(note()).toBe('No sizes available right now.');
           expect(optionButtons('size')).toHaveLength(0);
           expect(looksDisabled()).toEqual(['true', 'true']);
@@ -1818,7 +1821,7 @@ describe('ProductDetail', () => {
 
           expect(fixture.nativeElement.querySelector('[aria-labelledby="variant-option-size"]')).toBeNull();
           // CHANGED: nothing selected (the main product).
-          expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Colour: -', 'Variant: Wireless Mouse Updated (2 available)']);
+          expect(texts('app-product-variant-selector .variant-selector__label')).toEqual(['Colour: -', 'Variant: - (2 available)']);
           expect(looksDisabled()).toEqual([null, null]);
 
           // Stays here with "Added to cart" (no cart navigation), as before.

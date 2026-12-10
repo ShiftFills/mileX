@@ -147,6 +147,20 @@
   margin-top: 1.5rem;
 }
 
+.promo__state {
+  grid-column: 1 / -1;
+  justify-self: center;
+  margin: 0;
+  padding: 1rem;
+  color: var(--color-text-muted);
+  text-align: center;
+
+  button {
+    display: block;
+    margin: 0.5rem auto 0;
+  }
+}
+
 .promo {
   position: relative;
   display: flex;
@@ -157,31 +171,25 @@
   border-radius: 1rem;
   padding: clamp(1rem, 1.75vw, 2rem);
 
-  &--fashion {
+  &:nth-child(3n + 1) {
     border-color: #f3a7b7;
     background: radial-gradient(#ffdf61 1px, transparent 1px) 0 0 / 6px 6px, #f3b9c3;
   }
 
-  &--gadgets {
+  &:nth-child(3n + 2) {
     border-color: #91b7f4;
     background: radial-gradient(#fff 1px, transparent 1px) 0 0 / 6px 6px, #b9d1f4;
-
-    .btn {
-      white-space: nowrap;
-    }
   }
 
-  &--home {
+  &:nth-child(3n) {
     border-color: #ffd54f;
     background: #ffead1;
+  }
 
-    .promo__copy {
-      max-width: 100%;
-    }
-
-    .btn {
-      white-space: nowrap;
-    }
+  &.promo--image {
+    border: 0;
+    padding: 0;
+    background: transparent;
   }
 
   &__copy {
@@ -202,29 +210,38 @@
     margin: 0 0 1.1rem;
     color: var(--color-text);
     font-size: clamp(0.68rem, 0.82vw, 0.95rem);
-    span {
-      padding-inline: 0.25rem;
-    }
+  }
+
+  &__subtitle {
+    font-weight: 600;
   }
 
   &__art {
     position: absolute;
     z-index: 0;
-    right: 0.5rem;
-    bottom: 0;
-    max-height: 100%;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     object-fit: contain;
-    mix-blend-mode: multiply;
     pointer-events: none;
   }
 
-  &__art--fashion {
-    width: 42%;
+  &__image-link {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    border-radius: inherit;
+
+    &:focus-visible {
+      outline: 3px solid var(--color-primary);
+      outline-offset: -3px;
+    }
   }
 
-  &__art--gadgets {
-    width: 55%;
-    height: 100%;
+  &__art-loading {
+    position: absolute;
+    inset: 0;
+    background: rgb(255 255 255 / 25%);
   }
 }
 
@@ -249,15 +266,6 @@
   .promos {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
-  }
-}
-
-@media (min-width: 992px) {
-  .promo__art--fashion {
-    width: auto;
-    height: 76%;
-    max-width: none;
-    max-height: none;
   }
 }
 
@@ -304,22 +312,8 @@
     padding: 1rem;
 
     &__copy {
-      max-width: 56%;
-    }
-  }
-
-  .promo--gadgets {
-    .promo__copy {
       max-width: 60%;
     }
 
-    .promo__art--gadgets {
-      width: 40%;
-      height: 75%;
-    }
-  }
-
-  .promo__art--fashion {
-    width: 45%;
   }
 }

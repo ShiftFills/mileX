@@ -29,7 +29,6 @@ import { ProductGallery } from '../../components/product-gallery/product-gallery
 import { ProductInfoNames, ProductInfoTabs } from '../../components/product-info-tabs/product-info-tabs';
 import { ProductVariantDetails } from '../../components/product-variant-details/product-variant-details';
 import {
-  MainProductOption,
   ProductVariantSelector,
   SizeOption,
   VariantChoice,
@@ -387,10 +386,10 @@ export class ProductDetail {
   /**
    * The variant the customer selected; null for the main product. The page opens on the main product (its image,
    * price, stock and details); a variant is selected only by the customer: its card, or a colour / size / material.
-   * The main product card goes back to the main product.
+   * The compact selector control returns to the main product.
    */
-  // CHANGED: gallery thumbnails no longer select (pickImage); the main product card does what the main image's
-  // thumbnail did.
+  // CHANGED: gallery thumbnails no longer change the selected product; the selector control returns to the main
+  // product.
   // CHANGED: no variant is selected by default any more (it was the first in stock), so the main product's price and
   // details show, and Add to Cart / Buy Now send PRODUCT_VARIANT_ID null until the customer selects a variant.
   protected readonly selectedVariant = computed(
@@ -645,14 +644,6 @@ export class ProductDetail {
     return this.shownSources().some((source) => this.productImages.loading(source)) ||
       (!!variant && this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.status !== 'done');
   });
-  /** The main product's card, first among the variant cards: its own image, name, price and stock. */
-  // CHANGED (new): the user chose a main product card, so the main product can be selected again from the cards.
-  protected readonly mainOption = computed<MainProductOption | null>(() => {
-    const item = this.product();
-    return item
-      ? { name: item.name, image: this.variantFallbackImage(), price: item.price, inStock: item.inStock, stockLeft: item.stockLeft }
-      : null;
-  });
   protected readonly colorName = computed(() => this.selectedColor() ?? this.product()?.colors?.[0]?.name ?? '');
   // CHANGED: limited by the selected variant's stock when there is one.
   protected readonly maxQuantity = computed(() => {
@@ -875,7 +866,7 @@ export class ProductDetail {
    * send PRODUCT_VARIANT_ID null. A size chosen from the size list is cleared, as for another variant.
    */
   // CHANGED (new): the main image's thumbnail (pickImage).
-  // CHANGED: the main product card (the thumbnails no longer select); the gallery goes back to the product's images.
+  // CHANGED: the main product reset button; the gallery goes back to the product's images.
   protected selectMainProduct(): void {
     if (this.selectedVariantId() === null) return;
     this.selectedVariantId.set(null);
@@ -899,7 +890,7 @@ export class ProductDetail {
 
   /**
    * The customer moved the gallery to an image (a thumbnail or an arrow). The gallery lists only the selection's own
-   * images, so this only changes the image shown; the main product card and the variant cards change the selection.
+   * images, so this only changes the image shown; the main product reset control and variant cards change the selection.
    */
   // CHANGED (new): the user asked that a variant's thumbnail selects it, so the image, price, details and cart agree.
   // CHANGED: any of the product's own images (it has several now) selects the main product and stays shown.

@@ -1,6 +1,11 @@
-<!-- CHANGED: the active banners from the backend (banner/active) in a carousel; was a static artwork. -->
+<!-- CHANGED: active hero_slider banners from banner/get in the existing carousel. -->
 @if (status() === 'loading') {
   <div class="hero hero--loading" role="status"><span class="visually-hidden">Loading banners…</span></div>
+} @else if (status() === 'error') {
+  <div class="hero hero--error" role="alert">
+    <span>Featured banners could not be loaded.</span>
+    <button type="button" class="btn btn-sm" (click)="retry()">Try again</button>
+  </div>
 } @else if (slides().length) {
   <section class="hero" aria-roledescription="carousel" aria-label="Featured offers"
     (mouseenter)="setHovered(true)" (mouseleave)="setHovered(false)" (focusin)="onFocusIn()"

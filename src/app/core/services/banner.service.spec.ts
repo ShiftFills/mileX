@@ -6,6 +6,8 @@ import { API_BASE_URL } from '../config/api.config';
 import { Banner, BannerFormValue, BannerPage, BannerService, bannerHasImage, bannerLinkTarget } from './banner.service';
 
 const ACTIVE_URL = '/api/banner/active';
+const typedBannersUrl = (type: string): string =>
+  `/api/banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=${type}`;
 const pageUrl = (status: number, limit: number, offset: number): string =>
   `/api/banner/get?BANNER_ID=-1&STATUS=${status}&LIMIT=${limit}&OFFSET=${offset}`;
 
@@ -161,6 +163,37 @@ describe('BannerService', () => {
         new Error('The banner API returned an invalid banner list.'),
         new Error('The banner API returned a banner without a valid BANNER_ID.'),
       ]);
+    });
+  });
+
+  describe('loadActiveByType (Home)', () => {
+    it('uses the active type filter, excludes inactive and other types, and orders DISPLAY_ORDER with missing orders last', () => {
+      let banners: Banner[] = [];
+      service.loadActiveByType('hero_slider').subscribe((value) => (banners = value));
+      const request = http.expectOne(typedBannersUrl('hero_slider'));
+      expect(request.request.method).toBe('GET');
+      request.flush({
+        STATUS: 'SUCCESS',
+        DATA: [
+          record(8, { DISPLAY_ORDER: null, BANNER_TYPE: 'hero_slider' }),
+          record(3, { DISPLAY_ORDER: 2, BANNER_TYPE: 'hero_slider' }),
+          record(2, { DISPLAY_ORDER: 2, BANNER_TYPE: 'Hero_Slider' }),
+          record(1, { DISPLAY_ORDER: 1, BANNER_TYPE: 'promo_card' }),
+          record(4, { DISPLAY_ORDER: 0, STATUS: 0, BANNER_TYPE: 'hero_slider' }),
+          record(7, { DISPLAY_ORDER: null, BANNER_TYPE: 'hero_slider' }),
+        ],
+      });
+      expect(banners.map(({ id }) => id)).toEqual([2, 3, 7, 8]);
+    });
+
+    it('requests promo cards independently', () => {
+      let banners: Banner[] = [];
+      service.loadActiveByType('promo_card').subscribe((value) => (banners = value));
+      http.expectOne(typedBannersUrl('promo_card')).flush({
+        STATUS: 'SUCCESS',
+        DATA: [record(4, { BANNER_TYPE: 'promo_card' }), record(5, { BANNER_TYPE: 'hero_slider' })],
+      });
+      expect(banners.map(({ id, type }) => [id, type])).toEqual([[4, 'promo_card']]);
     });
   });
 

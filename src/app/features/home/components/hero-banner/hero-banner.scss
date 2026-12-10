@@ -19,6 +19,16 @@ $hero-text: #073e7b;
     animation: hero-pulse 1.2s ease-in-out infinite;
   }
 
+  &--error {
+    display: flex;
+    min-height: 6rem;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    padding: 1rem;
+    text-align: center;
+  }
+
   &__viewport {
     overflow: hidden;
     // Vertical scrolling stays with the page; horizontal swipes change the banner.

@@ -12,6 +12,7 @@ import { Home } from './home';
 // CHANGED (new): the Home category section shows each category's own image (CATEGORY_IMAGE from all_category/get).
 
 const FALLBACK = 'images/latest-gadgets.svg';
+const PROMO_BANNERS_URL = '/api/banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=promo_card';
 const FASHION_KEY = 'categories/9210035e12d5f8ee185b4b73febb919f.png';
 const TOYS_KEY = 'categories/bc4be536708a4a133f9c18b99217ba51.webp';
 const LEGACY_PATH = 'uploads/categories/sofa.png';
@@ -58,8 +59,16 @@ describe('Home categories', () => {
   const cardImage = (name: string): HTMLImageElement =>
     cards().find((card) => card.querySelector('h2')?.textContent?.trim() === name)!.querySelector('img')!;
 
-  function createHome(): void {
+  function flushPromoBanners(data: unknown[]): void {
+    const request = http.expectOne(PROMO_BANNERS_URL);
+    expect(request.request.method).toBe('GET');
+    request.flush({ STATUS: 'SUCCESS', COUNT: data.length, DATA: data });
+  }
+
+  function createHome(promoBanners: unknown[] = []): void {
     fixture = TestBed.createComponent(Home);
+    fixture.detectChanges();
+    flushPromoBanners(promoBanners);
     fixture.detectChanges();
   }
 
@@ -75,7 +84,7 @@ describe('Home categories', () => {
         { provide: S3_API_BASE_URL, useValue: '/api' },
       ],
     });
-    // The banner, product sections and inquiry form load their own data; only the category section is tested here.
+    // The hero, product sections and inquiry form load their own data; only Home's categories and promo cards are tested here.
     TestBed.overrideComponent(Home, {
       remove: { imports: [HeroBanner, HomeShowcases, SupplierInquiry] },
       add: { schemas: [NO_ERRORS_SCHEMA] },
@@ -154,5 +163,83 @@ describe('Home categories', () => {
 
     http.expectNone((request) => request.url.endsWith('/all_category/get') || request.url.includes('/s3/images/'));
     expect(cardImages()).toEqual([SIGNED(FASHION_KEY), `/${LEGACY_PATH}`, SIGNED(TOYS_KEY), FALLBACK, SIGNED(FASHION_KEY)]);
+  });
+
+  it('loads promo cards independently, filters and orders them, and renders their API content and links', async () => {
+    fixture.destroy();
+    createHome([
+      {
+        BANNER_ID: 6, BANNER_TYPE: 'promo_card', STATUS: 1, DISPLAY_ORDER: 2,
+        BANNER_TITLE: 'Later promo', BANNER_SUBTITLE: 'Second subtitle', BANNER_DESCRIPTION: 'Second description',
+        BUTTON_TEXT: 'Visit partner', BUTTON_URL: 'https://partner.example/sale',
+        BANNER_IMAGE_URL: 'https://cdn.example/later.png',
+      },
+      {
+        BANNER_ID: 2, BANNER_TYPE: 'promo_card', STATUS: 1, DISPLAY_ORDER: 1,
+        BANNER_TITLE: 'First promo', BANNER_SUBTITLE: 'First subtitle', BANNER_DESCRIPTION: 'First description',
+        BUTTON_TEXT: 'Shop now', BUTTON_URL: '/products', BANNER_IMAGE_URL: 'https://cdn.example/first.png',
+      },
+      {
+        BANNER_ID: 1, BANNER_TYPE: 'hero_slider', STATUS: 1, DISPLAY_ORDER: 0,
+        BANNER_TITLE: 'Must not appear', BANNER_IMAGE_URL: 'https://cdn.example/hero.png',
+      },
+      {
+        BANNER_ID: 8, BANNER_TYPE: 'promo_card', STATUS: 0, DISPLAY_ORDER: 0,
+        BANNER_TITLE: 'Inactive promo',
+      },
+    ]);
+    await flushCategories([]);
+
+    const promoCards: HTMLElement[] = Array.from(fixture.nativeElement.querySelectorAll('.promo'));
+    expect(promoCards).toHaveLength(2);
+    expect(promoCards.every((card) => card.classList.contains('promo--image'))).toBe(true);
+    expect(promoCards.every((card) => !card.querySelector('.promo__copy, h2, p, .btn'))).toBe(true);
+    expect(promoCards[0].querySelector('img')?.getAttribute('src')).toBe('https://cdn.example/first.png');
+    expect(promoCards[0].querySelector('img')?.getAttribute('alt')).toBe('');
+    expect(promoCards[0].querySelector('a.promo__image-link')?.getAttribute('href')).toBe('/products');
+    expect(promoCards[0].querySelector('a.promo__image-link')?.getAttribute('aria-label')).toBe(
+      'First promo. First subtitle. First description. Shop now',
+    );
+    expect(promoCards[1].querySelector('img')?.getAttribute('src')).toBe('https://cdn.example/later.png');
+    expect(promoCards[1].querySelector('a.promo__image-link')?.getAttribute('href')).toBe('https://partner.example/sale');
+    expect(promoCards[1].querySelector('a.promo__image-link')?.getAttribute('target')).toBe('_blank');
+    expect(fixture.nativeElement.textContent).not.toContain('Must not appear');
+  });
+
+  it('uses the banner text and button only when a promo image is unavailable', async () => {
+    fixture.destroy();
+    createHome([{
+      BANNER_ID: 12, BANNER_TYPE: 'promo_card', STATUS: 1, DISPLAY_ORDER: 1,
+      BANNER_TITLE: 'Text fallback', BANNER_SUBTITLE: 'Fallback subtitle',
+      BANNER_DESCRIPTION: 'Fallback description', BUTTON_TEXT: 'Shop', BUTTON_URL: '/products',
+    }]);
+    await flushCategories([]);
+
+    const card = fixture.nativeElement.querySelector('.promo') as HTMLElement;
+    expect(card.classList.contains('promo--image')).toBe(false);
+    expect(card.querySelector('img, .promo__art-loading')).toBeNull();
+    expect(card.querySelector('h2')?.textContent?.trim()).toBe('Text fallback');
+    expect(card.querySelector('.promo__subtitle')?.textContent?.trim()).toBe('Fallback subtitle');
+    expect(card.querySelector('.promo__copy p:not(.promo__subtitle)')?.textContent?.trim()).toBe('Fallback description');
+    expect(card.querySelector('.promo__copy .btn')?.getAttribute('href')).toBe('/products');
+  });
+
+  it('shows promo loading and error states and can retry the independent request', async () => {
+    fixture.destroy();
+    fixture = TestBed.createComponent(Home);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.promo__state[role="status"]')?.textContent).toContain('Loading');
+
+    http.expectOne(PROMO_BANNERS_URL).flush('Server error', { status: 500, statusText: 'Server Error' });
+    await flushCategories([]);
+    await settle();
+    expect(root.querySelector('.promo__state[role="alert"]')?.textContent).toContain('Server error');
+
+    (root.querySelector('.promo__state button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    flushPromoBanners([]);
+    await settle();
+    expect(root.querySelector('.promo__state')?.textContent).toContain('No featured collections available.');
   });
 });

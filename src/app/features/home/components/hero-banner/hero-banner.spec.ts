@@ -1,12 +1,13 @@
-// CHANGED (new): the Home banner carousel (banner/active).
+// CHANGED (new): the Home hero_slider carousel (banner/get with a type filter).
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { API_BASE_URL } from '@core/config/api.config';
 import { HeroBanner } from './hero-banner';
 
-const ACTIVE_URL = '/api/banner/active';
+const HERO_BANNERS_URL = '/api/banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=hero_slider';
 
 @Component({ template: '' })
 class ProductsPage {}
@@ -21,6 +22,7 @@ function banner(id: number, overrides: Record<string, unknown> = {}): Record<str
     BUTTON_URL: '/products',
     DISPLAY_ORDER: id,
     STATUS: 1,
+    BANNER_TYPE: 'hero_slider',
     BANNER_IMAGE: `https://cdn.example.com/banner-${id}.png`,
     ...overrides,
   };
@@ -44,9 +46,9 @@ describe('HeroBanner', () => {
     fixture.detectChanges();
   }
 
-  /** banner/active's answer (synchronous change detection, so fake timers can be used). */
+  /** banner/get's answer (synchronous change detection, so fake timers can be used). */
   function respond(data: unknown[] | null, extra: Record<string, unknown> = {}): void {
-    http.expectOne(ACTIVE_URL).flush({ STATUS: 'SUCCESS', MESSAGE: 'Active banners', COUNT: data?.length ?? 0, DATA: data, ...extra });
+    http.expectOne(HERO_BANNERS_URL).flush({ STATUS: 'SUCCESS', MESSAGE: 'Active banners', COUNT: data?.length ?? 0, DATA: data, ...extra });
     fixture.detectChanges();
   }
 
@@ -54,7 +56,12 @@ describe('HeroBanner', () => {
     localStorage.clear();
     await TestBed.configureTestingModule({
       imports: [HeroBanner],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([{ path: 'products', component: ProductsPage }])],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([{ path: 'products', component: ProductsPage }]),
+        { provide: API_BASE_URL, useValue: '/api' },
+      ],
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
   });
@@ -64,10 +71,10 @@ describe('HeroBanner', () => {
     http.verify();
   });
 
-  it('loads the active banners without signing in, and shows each image alone and whole, in the order the API sends', () => {
+  it('loads only active hero_slider banners without signing in and orders them by DISPLAY_ORDER', () => {
     create();
     expect(root().querySelector('.hero--loading[role="status"]')).toBeTruthy();
-    const request = http.expectOne(ACTIVE_URL);
+    const request = http.expectOne(HERO_BANNERS_URL);
     expect(request.request.method).toBe('GET');
     // A guest has no token: the public API is read as it is.
     expect(request.request.headers.has('Authorization')).toBe(false);
@@ -75,11 +82,12 @@ describe('HeroBanner', () => {
       STATUS: 'SUCCESS',
       COUNT: 2,
       DATA: [
+        banner(2, { DISPLAY_ORDER: 2 }),
+        banner(9, { DISPLAY_ORDER: 0, BANNER_TYPE: 'promo_card' }),
         banner(5, {
           BANNER_TITLE: 'Everything You Need', BANNER_SUBTITLE: 'All in One Place',
           BANNER_DESCRIPTION: 'Fashion, Electronics, Home', DISPLAY_ORDER: 1,
         }),
-        banner(2, { DISPLAY_ORDER: 2 }),
       ],
     });
     fixture.detectChanges();
@@ -162,24 +170,39 @@ describe('HeroBanner', () => {
     expect(text(plain.querySelector('h2'))).toBe('Title 2');
   });
 
-  it('leaves the section out when there are no active banners, or they cannot be loaded', () => {
+  it('leaves an empty response out and shows a retryable error state when loading fails', () => {
     create();
-    // The dev server's answer when no banner is active.
+    // The API's answer when no banner is active.
     respond([], { MESSAGE: 'No active banners found' });
     expect(root().querySelector('.hero')).toBeNull();
 
     fixture.destroy();
     create();
-    http.expectOne(ACTIVE_URL).flush('Server error', { status: 500, statusText: 'Server Error' });
+    http.expectOne(HERO_BANNERS_URL).flush('Server error', { status: 500, statusText: 'Server Error' });
     fixture.detectChanges();
+    expect(root().querySelector('.hero--error[role="alert"]')?.textContent).toContain('could not be loaded');
+
+    (root().querySelector('.hero--error button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    respond([]);
     expect(root().querySelector('.hero')).toBeNull();
   });
 
   it('leaves out banners with nothing to show', () => {
     create();
-    respond([banner(1, { BANNER_TITLE: '', BANNER_SUBTITLE: '', BANNER_IMAGE: null }), banner(2)]);
-    expect(slides().length).toBe(1);
-    expect(shown()).toBe('2');
+    respond([
+      banner(1, {
+        BANNER_TITLE: '', BANNER_SUBTITLE: '', BANNER_DESCRIPTION: '', BUTTON_TEXT: '', BUTTON_URL: '',
+        BANNER_IMAGE: null, DISPLAY_ORDER: 0,
+      }),
+      banner(3, {
+        BANNER_TITLE: '', BANNER_SUBTITLE: '', BANNER_DESCRIPTION: 'Description only', BANNER_IMAGE: null, DISPLAY_ORDER: 1,
+      }),
+      banner(2),
+    ]);
+    expect(slides().length).toBe(2);
+    expect(slides()[0].querySelector('.hero__description')?.textContent?.trim()).toBe('Description only');
+    expect(slides()[1].querySelector('img')?.getAttribute('src')).toContain('banner-2.png');
   });
 
   it('moves between banners with the arrows, the dots and the arrow keys, wrapping around', () => {

@@ -48,26 +48,29 @@
 }
 
 @if (cards().length) {
-  <div class="variant-selector__group" role="radiogroup" aria-labelledby="variant-option-variant">
+  <div class="variant-selector__group">
     <p class="variant-selector__label" id="variant-option-variant">
       Variant: <strong>{{ chosenName() || '-' }}</strong><span class="variant-selector__count"> ({{ cards().length }} available)</span>
     </p>
-    <div class="variant-selector__cards" #cardStrip>
-      <!-- CHANGED (new): the main product's card first, in the same style; it selects the main product again. -->
-      @if (mainCard(); as main) {
+    <div class="variant-selector__cards" #cardStrip role="radiogroup" aria-labelledby="variant-option-variant">
+      @if (mainImage() && mainProduct()) {
         <button
           type="button"
           role="radio"
           class="variant-selector__card variant-selector__card--main"
-          [class.is-active]="main.selected"
-          [class.is-out]="!main.inStock"
-          [attr.aria-checked]="main.selected"
+          [class.is-active]="selectedId() === null"
+          [class.is-out]="mainProductStock()?.tone === 'danger'"
+          [attr.aria-checked]="selectedId() === null"
+          [attr.aria-label]="mainProduct()?.name"
+          [attr.title]="mainProduct()?.name"
           (click)="mainSelected.emit()"
         >
-          <img class="variant-selector__card-image" [src]="main.image" alt="" />
-          <span class="variant-selector__card-name">{{ main.name }}</span>
-          <span class="variant-selector__card-price">{{ main.price | currency: 'INR' : 'symbol' : '1.0-0' }}</span>
-          <span class="variant-selector__card-stock" [attr.data-tone]="main.stock.tone">{{ main.stock.label }}</span>
+          <img class="variant-selector__card-image" [src]="mainImage()" alt="" />
+          <span class="variant-selector__card-name">{{ mainProduct()?.name }}</span>
+          <span class="variant-selector__card-price">{{ mainProduct()?.price | currency: 'INR' : 'symbol' : '1.0-0' }}</span>
+          <span class="variant-selector__card-stock" [attr.data-tone]="mainProductStock()?.tone">
+            {{ mainProductStock()?.label }}
+          </span>
         </button>
       }
       @for (card of cards(); track card.variant.id) {
@@ -75,9 +78,9 @@
           type="button"
           role="radio"
           class="variant-selector__card"
-          [class.is-active]="card.variant.id === chosen()?.id"
+          [class.is-active]="card.selected"
           [class.is-out]="card.variant.stock <= 0"
-          [attr.aria-checked]="card.variant.id === chosen()?.id"
+          [attr.aria-checked]="card.selected"
           (click)="select(card.variant)"
         >
           <img class="variant-selector__card-image" [src]="card.image" alt="" (error)="hideImage(card.variant.id)" />

@@ -36,11 +36,19 @@ describe('ProductVariantSelector', () => {
   });
 
   // CHANGED: optional sizeChosen (the input defaults to true).
-  function render(variants: ProductVariant[], selectedId: string | null, sizeChosen = true): void {
+  function render(
+    variants: ProductVariant[],
+    selectedId: string | null,
+    sizeChosen = true,
+    mainImage = '',
+    mainProduct: { name: string; price: number; inStock: boolean; stockLeft?: number } | null = null,
+  ): void {
     fixture.componentRef.setInput('variants', variants);
     fixture.componentRef.setInput('selectedId', selectedId);
     fixture.componentRef.setInput('sizeChosen', sizeChosen);
     fixture.componentRef.setInput('fallbackImage', './images/product.svg');
+    fixture.componentRef.setInput('mainImage', mainImage);
+    fixture.componentRef.setInput('mainProduct', mainProduct);
     fixture.detectChanges();
   }
   /** [value, state classes] of each choice of a group ('' when available). */
@@ -51,6 +59,8 @@ describe('ProductVariantSelector', () => {
     ]);
   const cardButtons = (): HTMLButtonElement[] =>
     Array.from(fixture.nativeElement.querySelectorAll('.variant-selector__card'));
+  const mainImageCard = (): HTMLButtonElement | null =>
+    fixture.nativeElement.querySelector('.variant-selector__card--main');
 
   const labels = (): string[] =>
     Array.from(fixture.nativeElement.querySelectorAll('.variant-selector__label') as NodeListOf<HTMLElement>, (label) =>
@@ -226,64 +236,52 @@ describe('ProductVariantSelector', () => {
     expect(emitted).toEqual([{ id: '1', sizeChosen: true }, { id: '2', sizeChosen: true }]);
   });
 
-  // CHANGED (new): the main product's card, first among the cards, selects the main product again.
-  describe('main product card', () => {
-    const MAIN = { name: 'iPhone 17', image: 'https://cdn.example/iphone.png', price: 79900, inStock: true, stockLeft: 3 };
-    const mainCard = (): HTMLButtonElement | null => fixture.nativeElement.querySelector('.variant-selector__card--main');
-    const parts = (card: HTMLElement | null): (string | null | undefined)[] => [
-      card?.querySelector('img')?.getAttribute('src'),
-      ...['name', 'price', 'stock'].map((part) => card?.querySelector(`.variant-selector__card-${part}`)?.textContent?.trim()),
+  it('collapses visually identical variant records but keeps cards with different options, images, price or stock', () => {
+    const variants = [
+      variant('1', { name: 'Lenovo Laptop', imagePath: 'variants/laptop.png', price: 65000 }),
+      variant('2', { name: ' Lenovo   Laptop ', imagePath: 'variants/laptop.png', price: 65000 }),
+      variant('3', { name: 'Lenovo Laptop', imagePath: 'variants/laptop.png', sizeName: 'M', price: 65000 }),
+      variant('4', { name: 'Lenovo Laptop', imagePath: 'variants/laptop-red.png', price: 65000 }),
+      variant('5', { name: 'Lenovo Laptop', imagePath: 'variants/laptop.png', price: 70000 }),
+      variant('6', { name: 'Lenovo Laptop', imagePath: 'variants/laptop.png', price: 65000, stock: 2 }),
     ];
-    let mainClicks: number;
+    render(variants, '1');
 
-    beforeEach(() => {
-      mainClicks = 0;
-      fixture.componentInstance.mainSelected.subscribe(() => mainClicks++);
-    });
+    expect(labels()).toEqual(['Size: -', 'Variant: Lenovo Laptop (5 available)']);
+    expect(cardButtons()).toHaveLength(5);
+    expect(cardButtons()[0].classList.contains('is-active')).toBe(true);
+    expect(cardButtons().map((card) => card.querySelector('.variant-selector__card-price')?.textContent?.trim()))
+      .toEqual(['₹65,000', '₹65,000', '₹65,000', '₹70,000', '₹65,000']);
 
-    it('comes first, in the cards\' style, selected while no variant is; clicking it emits mainSelected', () => {
-      fixture.componentRef.setInput('mainProduct', MAIN);
-      render([variant('1', { name: 'Purple' }), variant('2', { name: 'Black' })], null);
+    render(variants, '2');
+    expect(cardButtons()[0].getAttribute('aria-checked')).toBe('true');
+  });
 
-      expect(cardButtons()[0]).toBe(mainCard());
-      expect(cardButtons()).toHaveLength(3);
-      expect(parts(mainCard())).toEqual(['https://cdn.example/iphone.png', 'iPhone 17', '₹79,900', 'Only 3 left']);
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('true');
-      expect(mainCard()?.classList.contains('is-active')).toBe(true);
-      // "Variant:" names the main product; the count is the variants'.
-      expect(labels()).toEqual(['Variant: iPhone 17 (2 available)']);
+  it('shows the main product image and details once beside variants, and selects it when clicked', () => {
+    let mainSelected = 0;
+    fixture.componentInstance.mainSelected.subscribe(() => mainSelected++);
+    const variants = [variant('1', { name: 'Purple' }), variant('2', { name: 'Black' })];
 
-      mainCard()?.click();
-      expect(mainClicks).toBe(1);
-      expect(emitted).toEqual([]);
+    const mainProduct = { name: 'Main product', price: 999, inStock: true, stockLeft: 3 };
+    render(variants, null, true, '/images/main-product.png', mainProduct);
+    expect(labels()).toEqual(['Variant: - (2 available)']);
+    const mainCard = mainImageCard();
+    expect(mainCard).not.toBeNull();
+    expect(mainCard?.getAttribute('aria-checked')).toBe('true');
+    expect(mainCard?.querySelector('img')?.getAttribute('src')).toBe('/images/main-product.png');
+    expect(mainCard?.querySelector('.variant-selector__card-name')?.textContent?.trim()).toBe('Main product');
+    expect(mainCard?.querySelector('.variant-selector__card-price')?.textContent?.trim()).toBe('₹999');
+    expect(mainCard?.querySelector('.variant-selector__card-stock')?.textContent?.trim()).toBe('Only 3 left');
+    expect(cardButtons()).toHaveLength(3);
+    expect(cardButtons().filter((card) => !card.classList.contains('variant-selector__card--main'))
+      .map((card) => card.querySelector('.variant-selector__card-name')?.textContent?.trim()))
+      .toEqual(['Purple', 'Black']);
 
-      // A variant selected: the main card is not.
-      render([variant('1', { name: 'Purple' }), variant('2', { name: 'Black' })], '2');
-      expect(mainCard()?.getAttribute('aria-checked')).toBe('false');
-      expect(cardButtons()[2].getAttribute('aria-checked')).toBe('true');
-      expect(labels()).toEqual(['Variant: Black (2 available)']);
-      mainCard()?.click();
-      expect(mainClicks).toBe(2);
-    });
-
-    it('shows the main product\'s stock, and no main card without variant cards or a main product', () => {
-      fixture.componentRef.setInput('mainProduct', { ...MAIN, stockLeft: undefined });
-      render([variant('1')], null);
-      expect(parts(mainCard())[3]).toBe('In stock');
-
-      fixture.componentRef.setInput('mainProduct', { ...MAIN, inStock: false, stockLeft: 0 });
-      fixture.detectChanges();
-      expect(parts(mainCard())[3]).toBe('Out of stock');
-      expect(mainCard()?.classList.contains('is-out')).toBe(true);
-
-      render([], null);
-      expect(mainCard()).toBeNull();
-
-      fixture.componentRef.setInput('mainProduct', null);
-      render([variant('1')], null);
-      expect(mainCard()).toBeNull();
-      expect(labels()).toEqual(['Variant: - (1 available)']);
-    });
+    render(variants, '2', true, '/images/main-product.png', mainProduct);
+    expect(labels()).toEqual(['Variant: Black (2 available)']);
+    expect(mainImageCard()?.getAttribute('aria-checked')).toBe('false');
+    mainImageCard()?.click();
+    expect(mainSelected).toBe(1);
   });
 
   // CHANGED: colour and material (it used size, which is now chosen within the colour; see 'sizes' below).

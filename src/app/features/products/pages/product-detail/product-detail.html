@@ -50,9 +50,10 @@
       <!-- CHANGED: whether the size was chosen, and "Please select a size." under the sizes. -->
       <!-- CHANGED: clothing always shows Size (with "No sizes available" when it has none); other products never do. -->
       <!-- CHANGED: a colour saved without sizes offers the active sizes of Size Management (sizeOptions). -->
-      <!-- CHANGED: the main product's card first (mainOption), which selects the main product again. -->
       <app-product-variant-selector [variants]="variants()" [selectedId]="selectedVariantId()"
-        [mainProduct]="mainOption()" (mainSelected)="selectMainProduct()"
+        (mainSelected)="selectMainProduct()"
+        [mainImage]="productImage() ?? ''"
+        [mainProduct]="product()"
         [sizeChosen]="!sizeNeeded()" [sizeError]="sizeMissing() ? selectionError() : ''"
         [sizeRequired]="clothing() === true" [sizeOptions]="sizeOptions()" [chosenSizeId]="chosenSizeId()"
         [sizeNote]="sizeNote()" (sizeIdChange)="selectListedSize($event)"

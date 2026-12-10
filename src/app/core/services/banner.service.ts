@@ -7,7 +7,7 @@ import type { ProductImageSource } from './product-image-display.service';
 import { isS3ImageKey } from './s3-image.service';
 
 // CHANGED (new): Home screen banners — Admin Banner Management (banner/get, insert, update, delete) and the Home
-// carousel (banner/active).
+// hero and promo sections (banner/get with active type filters).
 
 /** STATUS: 1 shows the banner on the Home screen, 0 hides it. */
 export type BannerStatus = 0 | 1;
@@ -282,6 +282,12 @@ function mapBannerList(response: unknown, fallback: string): { banners: Banner[]
   return { banners: [...byId.values()], count: count !== null && count >= 0 ? count : null };
 }
 
+function compareDisplayOrder(a: Banner, b: Banner): number {
+  if (a.displayOrder === null) return b.displayOrder === null ? a.id - b.id : 1;
+  if (b.displayOrder === null) return -1;
+  return a.displayOrder - b.displayOrder || a.id - b.id;
+}
+
 /**
  * One banner/get page. More rows than LIMIT: the API does not page (the whole list). A short page is the last one,
  * which gives the total. A full page has a total only when COUNT can only be one: more than the rows sent (a COUNT of
@@ -377,6 +383,20 @@ export class BannerService {
       .pipe(
         map((response) =>
           mapBannerList(response, 'Banners could not be loaded.').banners.filter((banner) => banner.status !== 0),
+        ),
+      );
+  }
+
+  /** The Home screen's active banners of one type: GET banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=…. */
+  loadActiveByType(type: BannerType): Observable<Banner[]> {
+    if (!isBannerType(type)) return throwError(() => new RangeError('Banner type must be hero_slider or promo_card.'));
+    return this.api
+      .get<unknown>(API_ENDPOINTS.bannerManagement.get, { BANNER_ID: ALL_BANNERS, STATUS: 1, BANNER_TYPE: type })
+      .pipe(
+        map((response) =>
+          mapBannerList(response, 'Banners could not be loaded.')
+            .banners.filter((banner) => banner.status !== 0 && banner.type === type)
+            .sort(compareDisplayOrder),
         ),
       );
   }
