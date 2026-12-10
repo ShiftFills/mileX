@@ -17,6 +17,8 @@ function clearStorage(): void {
   localStorage.removeItem(STORAGE_KEYS.wishlist);
   localStorage.removeItem(STORAGE_KEYS.user);
   localStorage.removeItem(STORAGE_KEYS.accessToken);
+  sessionStorage.removeItem(STORAGE_KEYS.user);
+  sessionStorage.removeItem(STORAGE_KEYS.accessToken);
 }
 
 const PRODUCTS_RESPONSE = {

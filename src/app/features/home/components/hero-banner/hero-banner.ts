@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, UrlTree } from '@angular/router';
 import { Banner, BannerService, bannerHasImage, bannerLinkTarget } from '@core/services/banner.service';
@@ -58,7 +58,6 @@ function prefersReducedMotion(): boolean {
 export class HeroBanner {
   private readonly bannerService = inject(BannerService);
   private readonly router = inject(Router);
-  private readonly destroyRef = inject(DestroyRef);
   protected readonly images = inject(ProductImageDisplayService);
 
   protected readonly status = signal<'loading' | 'success' | 'error'>('loading');
@@ -82,7 +81,19 @@ export class HeroBanner {
   private swipeStartX: number | null = null;
 
   constructor() {
-    this.loadBanners();
+    this.bannerService
+      .loadActiveByType('hero_slider')
+      .pipe(takeUntilDestroyed())
+      .subscribe({
+        next: (banners) => {
+          const slides = banners.flatMap((banner) => this.toSlide(banner) ?? []);
+          this.slides.set(slides);
+          this.images.show(slides.map((slide) => slide.banner));
+          this.status.set('success');
+        },
+        // The banner is not essential: Home goes on without it.
+        error: () => this.status.set('error'),
+      });
 
     // The next banner after AUTOPLAY_MS; any change of banner (or pause) starts the wait again.
     effect((onCleanup) => {
@@ -105,10 +116,6 @@ export class HeroBanner {
 
   protected next(): void {
     this.show(this.index() + 1);
-  }
-
-  protected retry(): void {
-    this.loadBanners();
   }
 
   /** The first banner's image loaded: the banners take its proportions (kept to a wide strip). */
@@ -162,7 +169,7 @@ export class HeroBanner {
   /** A banner as a slide; null when it has nothing to show (no image and no text). */
   private toSlide(banner: Banner): HeroSlide | null {
     const { title, subtitle, description, buttonText } = banner;
-    if (!bannerHasImage(banner) && !title && !subtitle && !description && !buttonText) return null;
+    if (!bannerHasImage(banner) && !title && !subtitle) return null;
     // CHANGED: the link no longer needs button text (an image banner links as a whole); the text layout still
     // shows its button only with text.
     const target = bannerLinkTarget(banner.buttonUrl);
@@ -183,22 +190,5 @@ export class HeroBanner {
       label,
       linkLabel: buttonText ? `${label} – ${buttonText}` : label,
     };
-  }
-
-  private loadBanners(): void {
-    this.status.set('loading');
-    this.bannerService
-      .loadActiveByType('hero_slider')
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (banners) => {
-          const slides = banners.flatMap((banner) => this.toSlide(banner) ?? []);
-          this.slides.set(slides);
-          this.images.show(slides.map((slide) => slide.banner));
-          this.status.set('success');
-        },
-        // The banner is not essential: Home goes on without it.
-        error: () => this.status.set('error'),
-      });
   }
 }

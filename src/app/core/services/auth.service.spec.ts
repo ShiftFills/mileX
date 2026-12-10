@@ -66,6 +66,7 @@ describe('AuthService', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     configure();
   });
 
@@ -108,8 +109,8 @@ describe('AuthService', () => {
     });
     expect(service.userId()).toBe(8);
     expect(service.token()).toBe(tokenFor(8));
-    expect(localStorage.getItem(STORAGE_KEYS.user)).toContain('"id":"8"');
-    expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBe(
+    expect(sessionStorage.getItem(STORAGE_KEYS.user)).toContain('"id":"8"');
+    expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(
       JSON.stringify(tokenFor(8)),
     );
   });
@@ -138,8 +139,8 @@ describe('AuthService', () => {
     expect(service.userId()).toBe(60);
     expect(service.token()).toBe(tokenFor(60));
     expect(service.isAuthenticated()).toBe(true);
-    expect(localStorage.getItem(STORAGE_KEYS.user)).toContain('"id":"60"');
-    expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(tokenFor(60)));
+    expect(sessionStorage.getItem(STORAGE_KEYS.user)).toContain('"id":"60"');
+    expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(tokenFor(60)));
   });
 
   describe('role-specific IDs', () => {
@@ -324,7 +325,7 @@ describe('AuthService', () => {
       expect(service.isAuthenticated()).toBe(false);
       expect(service.user()).toBeNull();
       expect(service.token()).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
     });
 
     it('rejects a login whose body USER_ID, SELLER_ID or ADMIN_ID disagrees with the token', () => {
@@ -486,8 +487,8 @@ describe('AuthService', () => {
       expect(service.adminId()).toBeUndefined();
       expect(service.userType()).toBeUndefined();
       expect(service.userTypeId()).toBeUndefined();
-      expect(localStorage.getItem(STORAGE_KEYS.user)).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.user)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
       expect(personalDataKeys()).toEqual(['[{"product":{"id":"1"}}]', null, null, null]);
       expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBe('[{"product":{"id":"2"}}]');
       expect(localStorage.getItem(STORAGE_KEYS.buyNow)).toBeNull();
@@ -550,8 +551,8 @@ describe('AuthService', () => {
       expect(failure).toBeInstanceOf(HttpErrorResponse);
       expect(service.isAuthenticated()).toBe(false);
       expect(service.user()).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.user)).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.user)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
       // CHANGED: the cart stays on this device, as at logout.
       expect(localStorage.getItem(STORAGE_KEYS.cart)).toBe('[]');
     });
@@ -611,7 +612,7 @@ describe('AuthService', () => {
 
       expect(outcome).toEqual({ body: { status: 'SUCCESS', data: [] } });
       expect(service.token()).toBe(NEW_TOKEN);
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(NEW_TOKEN));
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(NEW_TOKEN));
       // The signed-in user, role and IDs are kept.
       expect(service.user()).toEqual(SELLER);
       expect(service.userId()).toBe(60);
@@ -665,7 +666,7 @@ describe('AuthService', () => {
       expect(outcome.error).toBeInstanceOf(HttpErrorResponse);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.isAuthenticated()).toBe(false);
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
       expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/admin/products/all' } });
     });
 
@@ -689,7 +690,7 @@ describe('AuthService', () => {
       http.expectNone(`${API}/products/get`);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.isAuthenticated()).toBe(false);
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
     });
 
     it('keeps the session when the refresh request cannot reach the server, and refreshes on a later 401', () => {
@@ -720,7 +721,7 @@ describe('AuthService', () => {
       http.expectNone(`${API}/products/get`);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.token()).toBeNull();
-      expect(localStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
     });
 
     it('never refreshes after logout, for a guest request, or for a failed login', () => {

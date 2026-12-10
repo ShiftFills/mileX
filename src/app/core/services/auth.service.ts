@@ -244,9 +244,9 @@ export class AuthService {
   private readonly storage = inject(StorageService);
   private readonly api = inject(ApiService);
 
-  private readonly _user = signal<User | null>(this.storage.get<User>(STORAGE_KEYS.user));
+  private readonly _user = signal<User | null>(this.storage.getSession<User>(STORAGE_KEYS.user));
   private readonly _token = signal<string | null>(
-    this.storage.get<string>(STORAGE_KEYS.accessToken),
+    this.storage.getSession<string>(STORAGE_KEYS.accessToken),
   );
   /** The access token's claims, decoded once per token. The single source of every ID below. */
   private readonly claims = computed(() => claimsFromToken(this._token()));
@@ -322,7 +322,7 @@ export class AuthService {
             throw new Error('The refreshed access token does not belong to the signed-in user.');
           }
           this._token.set(token);
-          this.storage.set(STORAGE_KEYS.accessToken, token);
+          this.storage.setSession(STORAGE_KEYS.accessToken, token);
           return token;
         }),
         finalize(() => (this.refreshRequest = null)),
@@ -379,16 +379,16 @@ export class AuthService {
 
     this._user.set(user);
     this._token.set(token);
-    this.storage.set(STORAGE_KEYS.user, user);
-    this.storage.set(STORAGE_KEYS.accessToken, token);
+    this.storage.setSession(STORAGE_KEYS.user, user);
+    this.storage.setSession(STORAGE_KEYS.accessToken, token);
   }
 
   // CHANGED: the cart stays on this device (KEPT_AT_SIGN_OUT).
   clearSession(): void {
     this._user.set(null);
     this._token.set(null);
-    this.storage.remove(STORAGE_KEYS.user);
-    this.storage.remove(STORAGE_KEYS.accessToken);
+    this.storage.removeSession(STORAGE_KEYS.user);
+    this.storage.removeSession(STORAGE_KEYS.accessToken);
     this.clearUserData(KEPT_AT_SIGN_OUT);
   }
 
