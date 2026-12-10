@@ -104,26 +104,12 @@
     object-fit: cover;
   }
 
-  // CHANGED (new): the living-room photo as the design shows it: mirrored (the plant on the right, the wall behind
-  // the text), its x 2–67 % and y 12–97 % filling the panel, and the photo with a #FFE8BA 40 % tint at 80 % over white
-  // (the same as the photo at 71 % under a 32 % tint).
-  &__feature--home {
-    background-color: var(--color-surface);
-
-    .category-shelf__art {
-      object-position: left;
-      opacity: 0.71;
-      transform: scale(-1.18, 1.18);
-      transform-origin: 46% 80%;
-    }
-
-    &::after {
-      position: absolute;
-      z-index: -1;
-      inset: 0;
-      background: rgb(255 232 186 / 32%);
-      content: '';
-    }
+  &__art-loading {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    background: var(--color-bg);
+    opacity: 0.65;
   }
 
   // CHANGED: the design's 20 px title.

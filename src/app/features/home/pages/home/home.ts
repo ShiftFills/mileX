@@ -32,10 +32,12 @@ export class Home {
   protected readonly promoBanners = signal<Banner[]>([]);
   protected readonly promoBannersStatus = signal<'loading' | 'success' | 'error'>('loading');
   protected readonly promoBannersError = signal<string | null>(null);
+  protected readonly categoryBanners = signal<Banner[]>([]);
 
   constructor() {
     this.loadCategories();
     this.loadPromoBanners();
+    this.loadCategoryBanners();
   }
 
   protected retryCategories(): void {
@@ -87,6 +89,17 @@ export class Home {
         this.promoBannersStatus.set('error');
         return EMPTY;
       }),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe();
+  }
+
+  private loadCategoryBanners(): void {
+    this.bannerService.loadActiveByType('category').pipe(
+      tap((banners) => {
+        this.categoryBanners.set(banners);
+        this.categoryImages.show(banners);
+      }),
+      catchError(() => EMPTY),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe();
   }

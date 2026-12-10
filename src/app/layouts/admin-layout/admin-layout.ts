@@ -1,10 +1,9 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, RouterOutlet } from '@angular/router';
-import { Subject, map, tap } from 'rxjs';
+import { Subject, map } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
-import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import {
   MIN_SEARCH_LENGTH, SearchModule, SearchRecord, SearchResults, SearchService, moduleRecords,
 } from '@core/services/search.service';
@@ -62,8 +61,6 @@ function resultKey({ record }: HeaderSearchResult): string {
   templateUrl: './admin-layout.html',
   styleUrl: './admin-layout.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  // CHANGED (new): product and variant thumbnails in the search dropdown (signed S3 URLs).
-  providers: [ProductImageDisplayService],
 })
 export class AdminLayout {
   // CHANGED (new): AuthService is injected so the sidebar menu can depend on the user's role.
@@ -71,7 +68,6 @@ export class AdminLayout {
   private readonly router = inject(Router);
   // CHANGED (new)
   private readonly searchService = inject(SearchService);
-  private readonly productImages = inject(ProductImageDisplayService);
   private readonly destroyRef = inject(DestroyRef);
 
   // CHANGED (new): toolbar account details come from the signed-in user (was hard-coded "Sujan Saha / Admin").
@@ -222,7 +218,6 @@ export class AdminLayout {
         map((term) => (term.trim().length >= MIN_SEARCH_LENGTH ? term : '')),
         searchState((term) => this.searchService.search(term).pipe(
           map((results) => this.headerResults(results)),
-          tap((results) => this.productImages.show(results.map(({ record }) => record))),
         ), { refresh: this.searchRetries }),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -261,14 +256,14 @@ export class AdminLayout {
 
   private suggestion(result: HeaderSearchResult): SearchSuggestion {
     const { record } = result;
+    const nameOnly = record.module === 'PRODUCTS' || record.module === 'VARIANTS';
     const detail = [record.brandName, record.categoryName].filter(Boolean).join(' · ');
-    const showsImage = record.module === 'PRODUCTS' || record.module === 'VARIANTS';
     return {
       id: resultKey(result),
       label: record.title,
-      ...(detail ? { detail } : {}),
-      ...(record.sku ? { caption: `SKU: ${record.sku}` } : {}),
-      imageSrc: showsImage ? this.productImages.src(record) : null,
+      ...(!nameOnly && detail ? { detail } : {}),
+      ...(!nameOnly && record.sku ? { caption: `SKU: ${record.sku}` } : {}),
+      ...(nameOnly ? { showImage: false } : { imageSrc: null }),
     };
   }
 

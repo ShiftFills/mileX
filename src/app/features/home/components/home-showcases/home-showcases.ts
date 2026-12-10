@@ -4,6 +4,7 @@ import { RouterLink } from '@angular/router';
 import { EMPTY, catchError, forkJoin, map, of, switchMap, tap } from 'rxjs';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { Banner } from '@core/services/banner.service';
 import {
   ProductCatalogService,
   ProductListingFilters,
@@ -42,38 +43,12 @@ const SHELF_PRODUCTS = 8;
 /** Categories are checked in order; empty ones are skipped, so look at a few more than SHELF_COUNT. */
 const SHELF_CANDIDATES = 4;
 
-/**
- * The shelves' artwork: the design's static images, not from the API. `home` is the living-room photo (the styles
- * mirror, zoom and tint it as in the design), `electronics` the design's own SVG.
- */
-// CHANGED (new): replaces the "Section - HeroPromoBanner.svg" background, which the browser dropped (spaces in an
-// unquoted CSS url()), so the shelves showed no image.
-const SHELF_ART = {
-  home: './images/home-outdoor.jpg',
-  electronics: './images/consumer-electronics.svg',
-} as const;
-type ShelfArt = keyof typeof SHELF_ART;
-/** Category names that get the electronics artwork. */
-const ELECTRONICS_CATEGORY = /electronic|gadget|mobile|phone|laptop|computer|camera|audio/i;
-
 interface CategoryShelf {
   title: string;
-  // CHANGED: the shelf's artwork (it was an image URL).
-  art: ShelfArt;
+  banner: Banner | null;
   category: string;
   categoryId: string;
   products: Product[];
-}
-
-/**
- * One artwork per shelf, as in the design: the electronics one goes to the first electronics category (with none, to
- * the second shelf, its place in the design), the home one to the other shelf.
- */
-// CHANGED (new)
-function withArt(shelves: readonly Omit<CategoryShelf, 'art'>[]): CategoryShelf[] {
-  const match = shelves.findIndex((shelf) => ELECTRONICS_CATEGORY.test(shelf.title));
-  const electronicsAt = match >= 0 ? match : 1;
-  return shelves.map((shelf, index) => ({ ...shelf, art: index === electronicsAt ? 'electronics' : 'home' }));
 }
 
 @Component({
@@ -87,8 +62,8 @@ function withArt(shelves: readonly Omit<CategoryShelf, 'art'>[]): CategoryShelf[
 })
 export class HomeShowcases {
   protected readonly routes = APP_ROUTES;
-  protected readonly shelfArt = SHELF_ART;
   readonly categories = input<readonly ProductLookupOption[]>([]);
+  readonly categoryBanners = input<readonly Banner[]>([]);
   // CHANGED: no wishlist heart on the Home page cards, so WishlistService is no longer used here.
   // CHANGED (new): the image of each product card and shelf item (signed S3 URL from its PRODUCT_IMAGE).
   protected readonly productImages = inject(ProductImageDisplayService);
@@ -173,9 +148,9 @@ export class HomeShowcases {
 
     // CHANGED: each shelf sends the Home products request (HOME_PRODUCT_FILTERS) with its own CATEGORY_ID
     // instead of loadPage(1, 8, categoryId); empty categories are skipped.
-    toObservable(this.categories)
+    toObservable(computed(() => ({ categories: this.categories(), banners: this.categoryBanners() })))
       .pipe(
-        switchMap((categories) => {
+        switchMap(({ categories, banners }) => {
           const candidates = categories.slice(0, SHELF_CANDIDATES);
           if (!candidates.length) return of<CategoryShelf[]>([]);
           return forkJoin(
@@ -185,8 +160,9 @@ export class HomeShowcases {
                 .loadListingPage({ ...HOME_PRODUCT_FILTERS, categoryId: Number(category.id) }, 1, SHELF_PRODUCTS)
                 .pipe(
                   map(
-                    (page): Omit<CategoryShelf, 'art'> => ({
+                    (page): CategoryShelf => ({
                       title: category.label,
+                      banner: null,
                       category: `category-${category.id}`,
                       categoryId: category.id,
                       products: activeProducts(page.items, SHELF_PRODUCTS),
@@ -197,13 +173,17 @@ export class HomeShowcases {
                 ),
             ),
           ).pipe(
-            // CHANGED: then each shelf gets its artwork.
             map((shelves) =>
-              withArt(
-                shelves
-                  .filter((shelf): shelf is Omit<CategoryShelf, 'art'> => shelf !== null && shelf.products.length > 0)
-                  .slice(0, SHELF_COUNT),
-              ),
+              shelves
+                .filter((shelf): shelf is CategoryShelf => shelf !== null && shelf.products.length > 0)
+                .slice(0, SHELF_COUNT)
+                .map((shelf, index) => ({
+                  ...shelf,
+                  banner:
+                    banners.find((banner) => banner.title.trim().toLowerCase() === shelf.title.trim().toLowerCase()) ??
+                    banners[index] ??
+                    null,
+                })),
             ),
           );
         }),
@@ -214,7 +194,13 @@ export class HomeShowcases {
     // CHANGED: the images of the products on screen (the current page, Recommended Items and the shelves), again
     // whenever another page is opened. One URL request per distinct image key (keys already loaded make none).
     effect(() => {
-      const visible = [...this.bestDeals(), ...this.recommended(), ...this.shelves().flatMap((shelf) => shelf.products)];
+      const shelves = this.shelves();
+      const visible = [
+        ...this.bestDeals(),
+        ...this.recommended(),
+        ...shelves.flatMap((shelf) => shelf.products),
+        ...shelves.flatMap((shelf) => shelf.banner ? [shelf.banner] : []),
+      ];
       untracked(() => this.productImages.show(visible));
     });
   }

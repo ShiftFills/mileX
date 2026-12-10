@@ -45,13 +45,15 @@
                 <div class="search-box__option" role="option" [id]="optionId(option.index)"
                   [class.is-active]="option.index === activeIndex()" [attr.aria-selected]="option.index === activeIndex()"
                   (click)="select(option.item)" (mouseenter)="activeIndex.set(option.index)">
-                  <span class="search-box__thumb" aria-hidden="true">
-                    @if (option.item.imageSrc && !brokenImages().has(option.item.imageSrc)) {
-                      <img [src]="option.item.imageSrc" alt="" loading="lazy" (error)="imageFailed(option.item.imageSrc)" />
-                    } @else {
-                      <svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12l-1 13H7zM9 7a3 3 0 0 1 6 0" /></svg>
-                    }
-                  </span>
+                  @if (option.item.showImage !== false) {
+                    <span class="search-box__thumb" aria-hidden="true">
+                      @if (option.item.imageSrc && !brokenImages().has(option.item.imageSrc)) {
+                        <img [src]="option.item.imageSrc" alt="" loading="lazy" (error)="imageFailed(option.item.imageSrc)" />
+                      } @else {
+                        <svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12l-1 13H7zM9 7a3 3 0 0 1 6 0" /></svg>
+                      }
+                    </span>
+                  }
                   <span class="search-box__text">
                     <span class="search-box__label">{{ option.item.label }}</span>
                     @if (option.item.detail) {

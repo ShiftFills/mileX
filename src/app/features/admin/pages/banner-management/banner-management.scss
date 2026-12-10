@@ -343,11 +343,11 @@
   }
 }
 
-// The preview has the Home banner's proportions and crop.
+// The empty preview uses the usual wide banner proportions; a selected image sets its own aspect ratio.
 .banner-upload {
   display: grid;
   min-height: 4.5rem;
-  aspect-ratio: 1408 / 288;
+  max-height: 12rem;
   place-items: center;
   overflow: hidden;
   border: 1px dashed var(--color-border);

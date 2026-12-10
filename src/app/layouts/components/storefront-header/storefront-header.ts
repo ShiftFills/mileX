@@ -78,9 +78,9 @@ interface AccountLink {
   templateUrl: './storefront-header.html',
   styleUrl: './storefront-header.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  // CHANGED (new): the search results' product images (signed S3 URLs).
   // CHANGED: and the brand logo's, when the active logo only has an S3 key.
   // CHANGED: the brand logo through BrandLogoDisplay, shared with the footer.
+  // BrandLogoDisplay uses ProductImageDisplayService to resolve the active logo's S3 fallback image.
   providers: [ProductImageDisplayService, BrandLogoDisplay],
 })
 export class StorefrontHeader {
@@ -91,7 +91,6 @@ export class StorefrontHeader {
   private readonly router = inject(Router);
   // CHANGED (new)
   private readonly searchService = inject(SearchService);
-  private readonly productImages = inject(ProductImageDisplayService);
   private readonly locale = inject(LOCALE_ID);
   protected readonly routes = APP_ROUTES;
   protected readonly sellerLoginQuery = SELLER_LOGIN_QUERY;
@@ -207,7 +206,6 @@ export class StorefrontHeader {
           (term) =>
             this.searchService.search(term).pipe(
               map(shownRecords),
-              tap((records) => this.productImages.show(records)),
             ),
           { refresh: this.searchRetries },
         ),
@@ -221,17 +219,18 @@ export class StorefrontHeader {
     return term.length >= MIN_SEARCH_LENGTH && this.searchSuggestionsEnabled();
   }
 
-  /** A record as a dropdown row: image, title, brand · category, SKU and selling price. */
+  /** Product and variant suggestions show only their name; other search modules keep their available details. */
   // CHANGED (new)
   private searchSuggestion(record: SearchRecord): SearchSuggestion {
+    const nameOnly = record.module === 'PRODUCTS' || record.module === 'VARIANTS';
     const detail = [record.brandName, record.categoryName].filter(Boolean).join(' · ');
     return {
       id: searchRecordKey(record),
       label: record.title,
-      ...(detail ? { detail } : {}),
-      ...(record.sku ? { caption: `SKU: ${record.sku}` } : {}),
-      ...(record.price !== null ? { meta: formatCurrency(record.price, this.locale, '₹', 'INR', '1.0-0') } : {}),
-      imageSrc: this.productImages.src(record),
+      ...(!nameOnly && detail ? { detail } : {}),
+      ...(!nameOnly && record.sku ? { caption: `SKU: ${record.sku}` } : {}),
+      ...(!nameOnly && record.price !== null ? { meta: formatCurrency(record.price, this.locale, '₹', 'INR', '1.0-0') } : {}),
+      ...(nameOnly ? { showImage: false } : { imageSrc: null }),
     };
   }
 

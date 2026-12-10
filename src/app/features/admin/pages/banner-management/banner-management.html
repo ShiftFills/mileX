@@ -122,12 +122,14 @@
             Banner image @if (mode === 'add') { <b aria-hidden="true">*</b> }
           </span>
           <div class="banner-upload" role="group" aria-labelledby="banner-image-label"
-            [class.is-invalid]="submitted() && imageRequiredError()">
+            [class.is-invalid]="submitted() && imageRequiredError()"
+            [style.aspect-ratio]="previewAspectRatio() || '1408 / 288'"
+            [style.width]="previewWidth() || '100%'">
             @if (imagePreview(); as preview) {
-              <img [src]="preview" alt="Preview of the new banner image" (error)="previewFailed()" />
+              <img [src]="preview" alt="Preview of the new banner image" (load)="previewLoaded($event)" (error)="previewFailed()" />
             } @else if (currentImage(); as current) {
               @if (images.src(current); as src) {
-                <img [src]="src" alt="Current banner image" (error)="images.failed(current, src)" />
+                <img [src]="src" alt="Current banner image" (load)="previewLoaded($event)" (error)="images.failed(current, src)" />
               } @else {
                 <span class="banner-upload__placeholder" [class.is-loading]="images.loading(current)">
                   {{ images.loading(current) ? 'Loading image…' : 'Current image unavailable' }}

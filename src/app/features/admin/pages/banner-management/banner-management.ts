@@ -85,6 +85,8 @@ const BUTTON_URL_MAX_LENGTH = 500;
 const DISPLAY_ORDER_MAX = 9999;
 /** The size limit of every image upload in the app (product, variant, category and brand images too). */
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+/** Width scale for the preview's 12rem maximum height at the default 16px root size. */
+const BANNER_PREVIEW_MAX_HEIGHT_PX = 192;
 // CHANGED: SVG and .jpeg are accepted too (was PNG, JPG and WEBP by MIME type only). A file is told by its extension;
 // it is sent with the type of that extension, so an SVG goes as image/svg+xml, never converted.
 const IMAGE_FORMATS: Readonly<Record<string, string>> = {
@@ -236,6 +238,8 @@ export class BannerManagement {
   /** The new image file (Add: required; Edit: replaces the current image). */
   protected readonly selectedImage = signal<File | null>(null);
   protected readonly imagePreview = signal<string | null>(null);
+  protected readonly previewAspectRatio = signal<string | null>(null);
+  protected readonly previewWidth = signal<string | null>(null);
   protected readonly imageError = signal('');
 
   // ---- Delete dialog ----
@@ -379,6 +383,15 @@ export class BannerManagement {
   protected previewFailed(): void {
     this.setSelectedImage(null);
     this.imageError.set(`This file could not be read as an image. Choose another ${IMAGE_FORMATS_TEXT} file.`);
+  }
+
+  /** Fits the upload box to the actual image proportions, including the current image in Edit. */
+  protected previewLoaded(event: Event): void {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || !image.naturalWidth || !image.naturalHeight) return;
+    this.previewAspectRatio.set(`${image.naturalWidth} / ${image.naturalHeight}`);
+    const widthAtMaxHeight = Math.round(BANNER_PREVIEW_MAX_HEIGHT_PX * image.naturalWidth / image.naturalHeight);
+    this.previewWidth.set(`min(100%, ${widthAtMaxHeight}px)`);
   }
 
   /** Drops the newly chosen image (Edit: the current image stays). */
@@ -572,6 +585,8 @@ export class BannerManagement {
     const previous = this.imagePreview();
     if (previous) URL.revokeObjectURL(previous);
     this.imagePreview.set(file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null);
+    this.previewAspectRatio.set(null);
+    this.previewWidth.set(null);
     this.selectedImage.set(file);
   }
 

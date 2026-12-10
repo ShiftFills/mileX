@@ -31,6 +31,8 @@ export interface SearchSuggestion {
   meta?: string;
   /** Thumbnail URL; without one the row shows a placeholder icon. */
   imageSrc?: string | null;
+  /** Hide the thumbnail when a result should show only its name. Defaults to showing it. */
+  showImage?: boolean;
 }
 
 /** A section of the dropdown (e.g. Products); its heading is shown when there is more than one section. */

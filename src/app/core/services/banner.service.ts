@@ -14,13 +14,14 @@ export type BannerStatus = 0 | 1;
 
 /** BANNER_TYPE: the kinds of banner the API takes (insert and update send one; banner/get sends it back). */
 // CHANGED (new)
-export type BannerType = 'hero_slider' | 'promo_card';
+export type BannerType = 'hero_slider' | 'promo_card' | 'category';
 
 /** Every banner type with its name on screen, in the order the Add / Edit form offers them. */
 // CHANGED (new)
 export const BANNER_TYPES: readonly { value: BannerType; label: string }[] = [
   { value: 'hero_slider', label: 'Hero Slider' },
   { value: 'promo_card', label: 'Promo Card' },
+  { value: 'category', label: 'Category' },
 ];
 
 /** True for a BANNER_TYPE the API takes ('hero_slider' / 'promo_card', as sent: lower case). */
@@ -362,7 +363,7 @@ function validationError(value: BannerFormValue): RangeError | null {
   }
   if (value.status !== 0 && value.status !== 1) return new RangeError('Banner status must be 1 or 0.');
   // CHANGED (new)
-  if (!isBannerType(value.type)) return new RangeError('Banner type must be hero_slider or promo_card.');
+  if (!isBannerType(value.type)) return new RangeError('Banner type must be hero_slider, promo_card or category.');
   return null;
 }
 
@@ -389,9 +390,10 @@ export class BannerService {
 
   /** The Home screen's active banners of one type: GET banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=…. */
   loadActiveByType(type: BannerType): Observable<Banner[]> {
-    if (!isBannerType(type)) return throwError(() => new RangeError('Banner type must be hero_slider or promo_card.'));
+    if (!isBannerType(type)) return throwError(() => new RangeError('Banner type must be hero_slider, promo_card or category.'));
+    const query = { BANNER_ID: ALL_BANNERS, STATUS: 1, ...(type === 'category' ? { LIMIT: 10, OFFSET: 0 } : {}), BANNER_TYPE: type };
     return this.api
-      .get<unknown>(API_ENDPOINTS.bannerManagement.get, { BANNER_ID: ALL_BANNERS, STATUS: 1, BANNER_TYPE: type })
+      .get<unknown>(API_ENDPOINTS.bannerManagement.get, query)
       .pipe(
         map((response) =>
           mapBannerList(response, 'Banners could not be loaded.')
