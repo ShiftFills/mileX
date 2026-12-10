@@ -886,40 +886,110 @@ describe('ProductCatalogService', () => {
   });
 
   // CHANGED (new): Admin Edit Product replaces and deletes a product's own images and videos.
-  // CHANGED: no insert route (products/images/insert is a 404 on dev): media is added only with products/insert.
+  // CHANGED: and never adds any: there is no products/images|videos/insert (a 404 on dev; removed 2026-12-10).
   describe('product image and video writes', () => {
     const image = (name: string) => new File([name], name, { type: 'image/png' });
     const video = (name: string) => new File([name], name, { type: 'video/mp4' });
     const formEntries = (body: FormData) =>
       [...body.entries()].map(([key, value]) => [key, value instanceof File ? `file:${value.name}` : value]);
 
-    it('has no request that adds media to a saved product', () => {
-      expect('insertProductMedia' in catalog).toBe(false);
+    // CHANGED (new)
+    it('has only update and delete routes for a saved product\'s images and videos (no insert)', () => {
       expect(API_ENDPOINTS.products.images).toEqual({ update: 'products/images/update', delete: 'products/images/delete' });
       expect(API_ENDPOINTS.products.videos).toEqual({ update: 'products/videos/update', delete: 'products/videos/delete' });
+      expect('addProductMedia' in catalog).toBe(false);
     });
 
-    it('PUTs a replacement image with PRODUCT_IMAGE_ID, and a replacement video with PRODUCT_VIDEO_ID', () => {
+    // CHANGED: an image's ID goes in PRODUCT_IMAGE_IDS, a JSON array (it was PRODUCT_IMAGE_ID).
+    it('PUTs a replacement image with PRODUCT_IMAGE_IDS, and a replacement video with PRODUCT_VIDEO_ID', () => {
       let message: string | undefined;
-      catalog.replaceProductMedia('image', 4, 10, image('new.png')).subscribe((value) => (message = value));
+      catalog.replaceProductMedia('image', 4, [{ mediaId: 10, file: image('new.png') }]).subscribe((value) => (message = value));
       const imageRequest = http.expectOne('/api/products/images/update');
       expect(imageRequest.request.method).toBe('PUT');
       expect(imageRequest.request.body).toBeInstanceOf(FormData);
       // No Content-Type is set: the browser adds the multipart boundary.
       expect(imageRequest.request.headers.has('Content-Type')).toBe(false);
       expect(formEntries(imageRequest.request.body as FormData)).toEqual([
-        ['PRODUCT_ID', '4'], ['PRODUCT_IMAGE_ID', '10'], ['images', 'file:new.png'],
+        ['PRODUCT_ID', '4'], ['PRODUCT_IMAGE_IDS', '[10]'], ['images', 'file:new.png'],
       ]);
       imageRequest.flush({ status: true, message: 'SUCCESS' });
       expect(message).toBe('The product image was replaced successfully.');
 
-      catalog.replaceProductMedia('video', 4, 5, video('new.mp4')).subscribe();
+      catalog.replaceProductMedia('video', 4, [{ mediaId: 5, file: video('new.mp4') }]).subscribe();
       const videoRequest = http.expectOne('/api/products/videos/update');
       expect(videoRequest.request.method).toBe('PUT');
       expect(formEntries(videoRequest.request.body as FormData)).toEqual([
         ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_ID', '5'], ['videos', 'file:new.mp4'],
       ]);
       videoRequest.flush({ status: true });
+    });
+
+    // CHANGED (new): several images (or videos) in one request, the Nth file for the Nth ID.
+    // CHANGED: the image IDs as one PRODUCT_IMAGE_IDS JSON array; the video IDs still repeat PRODUCT_VIDEO_ID.
+    it('PUTs several replacements in one request: PRODUCT_ID once, then every ID and every file in the same order', () => {
+      let message: string | undefined;
+      catalog.replaceProductMedia('image', 4, [
+        { mediaId: 12, file: image('c.png') },
+        { mediaId: 10, file: image('a.png') },
+        { mediaId: 11, file: image('b.png') },
+      ]).subscribe((value) => (message = value));
+      const imageRequest = http.expectOne('/api/products/images/update');
+      expect(formEntries(imageRequest.request.body as FormData)).toEqual([
+        ['PRODUCT_ID', '4'],
+        ['PRODUCT_IMAGE_IDS', '[12,10,11]'],
+        ['images', 'file:c.png'], ['images', 'file:a.png'], ['images', 'file:b.png'],
+      ]);
+      imageRequest.flush({ status: true });
+      expect(message).toBe('The product images were replaced successfully.');
+
+      const errors: string[] = [];
+      catalog.replaceProductMedia('video', 4, [{ mediaId: 5, file: video('a.mp4') }, { mediaId: 6, file: video('b.mp4') }])
+        .subscribe({ error: (error: Error) => errors.push(error.message) });
+      const videoRequest = http.expectOne('/api/products/videos/update');
+      expect(formEntries(videoRequest.request.body as FormData)).toEqual([
+        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_ID', '5'], ['PRODUCT_VIDEO_ID', '6'],
+        ['videos', 'file:a.mp4'], ['videos', 'file:b.mp4'],
+      ]);
+      videoRequest.flush({ status: false });
+      expect(errors).toEqual(['The product videos could not be replaced.']);
+    });
+
+    // CHANGED (new): the request and the answer of the user's Postman call on dev (2026-12-10), as they are.
+    it('matches the dev images/update call: PRODUCT_ID 14, PRODUCT_IMAGE_IDS [3,4], two images, and reads its answer', () => {
+      const invalidate = vi.spyOn(catalog, 'invalidatePageCache');
+      let message: string | undefined;
+      catalog.replaceProductMedia('image', 14, [
+        { mediaId: 3, file: image('banner.jpeg') },
+        { mediaId: 4, file: image('broswe.jpeg') },
+      ]).subscribe((value) => (message = value));
+      const request = http.expectOne('/api/products/images/update');
+      expect(request.request.method).toBe('PUT');
+      expect(formEntries(request.request.body as FormData)).toEqual([
+        ['PRODUCT_ID', '14'], ['PRODUCT_IMAGE_IDS', '[3,4]'], ['images', 'file:banner.jpeg'], ['images', 'file:broswe.jpeg'],
+      ]);
+      request.flush({
+        status: true,
+        message: 'Product images updated successfully',
+        data: {
+          PRODUCT_ID: 14,
+          updatedImages: [
+            {
+              PRODUCT_IMAGE_ID: 3,
+              IMAGE_PATH: 'products/14/images/0b52b5f5-0231-4ae2-80c4-18999d5b081c.jpeg',
+              IMAGE_URL: 'https://shiftfills.s3.ap-south-1.amazonaws.com/products/14/images/0b52b5f5-0231-4ae2-80c4-18999d5b081c.jpeg',
+            },
+            {
+              PRODUCT_IMAGE_ID: 4,
+              IMAGE_PATH: 'products/14/images/28ed33f0-6aed-4840-a2d7-f0f0356da078.jpeg',
+              IMAGE_URL: 'https://shiftfills.s3.ap-south-1.amazonaws.com/products/14/images/28ed33f0-6aed-4840-a2d7-f0f0356da078.jpeg',
+            },
+          ],
+          mainProductImage: 'products/14/images/0b52b5f5-0231-4ae2-80c4-18999d5b081c.jpeg',
+          mainProductImageURL: 'https://shiftfills.s3.ap-south-1.amazonaws.com/products/14/images/0b52b5f5-0231-4ae2-80c4-18999d5b081c.jpeg',
+        },
+      });
+      expect(message).toBe('Product images updated successfully');
+      expect(invalidate).toHaveBeenCalled();
     });
 
     it('DELETEs one image or one video with a JSON body', () => {
@@ -943,7 +1013,8 @@ describe('ProductCatalogService', () => {
       const errors: string[] = [];
       catalog.deleteProductMedia('image', 4, 10).subscribe({ error: (error: Error) => errors.push(error.message) });
       http.expectOne('/api/products/images/delete').flush(JSON.stringify({ status: 'FAILURE', message: 'Image not found' }));
-      catalog.replaceProductMedia('video', 4, 5, video('v.mp4')).subscribe({ error: (error: Error) => errors.push(error.message) });
+      catalog.replaceProductMedia('video', 4, [{ mediaId: 5, file: video('v.mp4') }])
+        .subscribe({ error: (error: Error) => errors.push(error.message) });
       http.expectOne('/api/products/videos/update').flush({ status: false });
       catalog.deleteProductMedia('image', 4, 11).subscribe({ error: (error: Error) => errors.push(error.message) });
       http.expectOne('/api/products/images/delete').flush({});
@@ -958,8 +1029,9 @@ describe('ProductCatalogService', () => {
     it('sends nothing without a valid product or media ID', () => {
       const errors: string[] = [];
       const fail = { error: (error: Error) => errors.push(error.message) };
-      catalog.replaceProductMedia('video', 0, 5, video('v.mp4')).subscribe(fail);
-      catalog.replaceProductMedia('image', 4, 0, image('a.png')).subscribe(fail);
+      catalog.replaceProductMedia('video', 0, [{ mediaId: 5, file: video('v.mp4') }]).subscribe(fail);
+      catalog.replaceProductMedia('image', 4, [{ mediaId: 10, file: image('a.png') }, { mediaId: 0, file: image('b.png') }])
+        .subscribe(fail);
       catalog.deleteProductMedia('video', 4, 2.5).subscribe(fail);
 
       http.expectNone(() => true);
@@ -967,6 +1039,21 @@ describe('ProductCatalogService', () => {
         'Product ID must be a positive whole number.',
         "The image's ID must be a positive whole number.",
         "The video's ID must be a positive whole number.",
+      ]);
+    });
+
+    // CHANGED (new)
+    it('sends nothing for an empty list or the same ID twice', () => {
+      const errors: string[] = [];
+      const fail = { error: (error: Error) => errors.push(error.message) };
+      catalog.replaceProductMedia('image', 4, []).subscribe(fail);
+      catalog.replaceProductMedia('video', 4, [{ mediaId: 5, file: video('a.mp4') }, { mediaId: 5, file: video('b.mp4') }])
+        .subscribe(fail);
+
+      http.expectNone(() => true);
+      expect(errors).toEqual([
+        'Choose at least one new image file.',
+        'The same video cannot be replaced twice in one request.',
       ]);
     });
   });

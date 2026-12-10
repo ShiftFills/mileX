@@ -1329,6 +1329,50 @@ describe('AllProducts', () => {
     });
   });
 
+  // CHANGED (new): Edit selected opens Edit Products with the ticked products (several products at once).
+  describe('Edit selected', () => {
+    const editSelected = () => [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('.products-heading__actions button')]
+      .find((button) => button.textContent?.includes('Edit selected'));
+    const tick = (name: string) => {
+      const box = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(`input[aria-label="Select ${name}"]`);
+      box!.click();
+      fixture.detectChanges();
+    };
+
+    it('appears once products are ticked, and opens Edit Products with their IDs and names', () => {
+      loadFirstPage();
+      expect(editSelected()).toBeUndefined();
+      tick('Wireless Mouse');
+      tick('Samsung Galaxy S25');
+      expect(editSelected()?.textContent?.trim()).toBe('Edit selected (2)');
+      expect(editSelected()?.getAttribute('aria-label')).toBe('Edit the 2 selected products');
+
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      editSelected()!.click();
+      expect(navigate).toHaveBeenCalledWith(['/admin/products/edit'], {
+        queryParams: { ids: '4,3' },
+        state: { productNames: { '4': 'Wireless Mouse', '3': 'Samsung Galaxy S25' } },
+      });
+
+      tick('Wireless Mouse');
+      tick('Samsung Galaxy S25');
+      expect(editSelected()).toBeUndefined();
+    });
+
+    it('opens at most 10 products at once', () => {
+      loadFirstPage();
+      const showError = vi.spyOn(TestBed.inject(ToastService), 'showError');
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      const listing = component as unknown as { toggleSelected(id: number, checked: boolean): void };
+      for (let id = 1; id <= 11; id++) listing.toggleSelected(id, true);
+      fixture.detectChanges();
+      editSelected()!.click();
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(showError).toHaveBeenCalledWith('Select up to 10 products to edit at once (11 are selected).');
+    });
+  });
+
   // CHANGED: products whose PRODUCT_IMAGE is an S3 key ("<folder>/<file name>") show their own image from
   // s3/images/<image key>; rows without a usable image show a neutral placeholder, not the catalog's stock photo.
   describe('S3 product images', () => {

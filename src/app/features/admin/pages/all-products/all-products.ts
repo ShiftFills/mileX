@@ -42,6 +42,10 @@ import {
 import { PaginatedResponse, Product } from '@shared/models';
 import { AdminProductRow } from '../../data/admin-products';
 import { ProductVariant, ProductVariantService } from '../../services/product-variant.service';
+// CHANGED (new): Edit selected.
+import {
+  EDIT_PRODUCTS_IDS_PARAM, EditProductsNavigationState, MAX_PRODUCTS_PER_EDIT,
+} from '../edit-products/edit-products.model';
 
 interface ProductEditForm {
   name: string;
@@ -705,6 +709,33 @@ export class AllProducts {
   protected editProduct(product: AdminProductRow): void {
     this.openActionMenuId.set(null);
     void this.router.navigate(['/admin/products', product.id, 'edit']);
+  }
+
+  /**
+   * Edit selected: opens Edit Products with the ticked products (their IDs in the URL, their names for the tabs), at
+   * most MAX_PRODUCTS_PER_EDIT at once. Each product is then updated with its own requests.
+   */
+  // CHANGED (new)
+  protected editSelected(): void {
+    const ids = [...this.selectedIds()];
+    if (!ids.length) return;
+    if (ids.length > MAX_PRODUCTS_PER_EDIT) {
+      this.toast.showError(
+        `Select up to ${MAX_PRODUCTS_PER_EDIT} products to edit at once (${ids.length} are selected).`,
+      );
+      return;
+    }
+    const rows = [...this.products(), ...this.searchRows()];
+    const productNames: Record<string, string> = {};
+    for (const id of ids) {
+      const name = rows.find((row) => row.id === id)?.name;
+      if (name) productNames[String(id)] = name;
+    }
+    const state: EditProductsNavigationState = { productNames };
+    void this.router.navigate(['/admin/products/edit'], {
+      queryParams: { [EDIT_PRODUCTS_IDS_PARAM]: ids.join(',') },
+      state,
+    });
   }
 
   /** The Variants management page ("Manage Variants" in the Variants dialog). */

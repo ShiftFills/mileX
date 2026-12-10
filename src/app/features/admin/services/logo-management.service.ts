@@ -206,6 +206,8 @@ function logoTimestamp(logo: OrganizationLogo): number {
  * The logo the storefront shows out of the active ones: the most recently updated or uploaded, and the highest
  * ORG_LOGO_ID when the dates tie or are missing. Null when no logo is active.
  */
+
+
 export function pickActiveLogo(logos: readonly OrganizationLogo[]): OrganizationLogo | null {
   return logos
     .filter(isActiveLogo)

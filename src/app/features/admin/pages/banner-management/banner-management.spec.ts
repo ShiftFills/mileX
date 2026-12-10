@@ -3,6 +3,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { API_BASE_URL } from '@core/config/api.config';
 import { ToastService } from '@core/services/toast.service';
 import { BannerManagement } from './banner-management';
 
@@ -19,6 +20,7 @@ function banner(id: number, overrides: Record<string, unknown> = {}): Record<str
     BUTTON_URL: '',
     DISPLAY_ORDER: id,
     STATUS: 1,
+    BANNER_TYPE: 'hero_slider',
     BANNER_IMAGE: `https://cdn.example.com/banner-${id}.png`,
     ...overrides,
   };
@@ -32,7 +34,10 @@ const SUMMER = banner(1, {
   BUTTON_URL: '/products',
   DISPLAY_ORDER: 1,
 });
-const WINTER = banner(2, { BANNER_TITLE: 'Winter Deals', STATUS: 0, DISPLAY_ORDER: 2, BANNER_IMAGE: 'banners/winter.png' });
+const WINTER = banner(2, {
+  BANNER_TITLE: 'Winter Deals', STATUS: 0, DISPLAY_ORDER: 2, BANNER_IMAGE: 'banners/winter.png',
+  BANNER_TYPE: 'promo_card',
+});
 
 /** A FormData body as [key, value] pairs, a file as "file:<name>". */
 function entries(request: TestRequest): [string, string][] {
@@ -139,7 +144,12 @@ describe('BannerManagement', () => {
     createObjectURL.mockClear();
     await TestBed.configureTestingModule({
       imports: [BannerManagement],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: API_BASE_URL, useValue: '/api' },
+      ],
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
     toast = TestBed.inject(ToastService);
@@ -160,7 +170,7 @@ describe('BannerManagement', () => {
       await settle();
 
       expect(text(root().querySelector('h1'))).toContain('Banner Management');
-      expect(headers()).toEqual(['Image', 'Banner', 'Button', 'Order', 'Status', 'Actions']);
+      expect(headers()).toEqual(['Image', 'Banner', 'Button', 'Type', 'Order', 'Status', 'Actions']);
       expect(titles()).toEqual(['Everything You Need', 'Winter Deals']);
       const [summer, winter] = rows();
       expect(text(summer)).toContain('All in One Place');
@@ -168,16 +178,26 @@ describe('BannerManagement', () => {
       expect(text(summer)).toContain('ID 1');
       expect(text(summer.querySelector('.banner-button__text'))).toBe('Shop Now');
       expect(text(summer.querySelector('.banner-button__url'))).toBe('/products');
-      expect(text(summer.querySelectorAll('td')[3])).toBe('1');
+      expect(text(summer.querySelector('.banner-type'))).toBe('Hero Slider');
+      expect(text(summer.querySelectorAll('td')[4])).toBe('1');
       expect(text(summer.querySelector('app-badge'))).toBe('Active');
       expect(summer.querySelector('img.banner-thumb')?.getAttribute('src')).toBe('https://cdn.example.com/banner-1.png');
       // An S3 key is shown through its signed URL.
       expect(winter.querySelector('img.banner-thumb')?.getAttribute('src')).toBe('https://signed.example/banners/winter.png');
       expect(text(winter.querySelector('.banner-muted'))).toBe('No button');
+      expect(text(winter.querySelector('.banner-type'))).toBe('Promo Card');
       expect(text(winter.querySelector('app-badge'))).toBe('Inactive');
       expect(actionButton('Winter Deals', 'Edit')).toBeTruthy();
       expect(actionButton('Winter Deals', 'Delete')).toBeTruthy();
       expect(pagination()).toContain('Showing 1–2 of 2 banners');
+    });
+
+    it('shows a dash for a missing or null BANNER_TYPE', async () => {
+      await open([
+        banner(3, { BANNER_TYPE: null }),
+        banner(4, { BANNER_TYPE: undefined }),
+      ]);
+      expect(rows().map((row) => text(row.querySelector('.banner-type')))).toEqual(['—', '—']);
     });
 
     it('pages with LIMIT / OFFSET, taking the total from COUNT', async () => {
@@ -350,6 +370,9 @@ describe('BannerManagement', () => {
       const showSuccess = vi.spyOn(toast, 'showSuccess');
       await open();
       await click(root().querySelector('.banner-add button') as HTMLButtonElement);
+      expect(field<HTMLSelectElement>('banner-type').value).toBe('hero_slider');
+      expect([...field<HTMLSelectElement>('banner-type').options].map((option) => [option.value, option.text]))
+        .toEqual([['', 'Select banner type'], ['hero_slider', 'Hero Slider'], ['promo_card', 'Promo Card']]);
       await pickImage(image);
       expect(dialog()?.querySelector('.banner-upload img')?.getAttribute('src')).toBe('blob:sale.png');
 
@@ -359,6 +382,7 @@ describe('BannerManagement', () => {
       await type('banner-button-text', 'Shop Now');
       await type('banner-button-url', '/products');
       await type('banner-display-order', '1');
+      await choose('banner-type', 'hero_slider');
       await submit();
       // A second Save while the first is sent sends nothing.
       await submit();
@@ -374,6 +398,7 @@ describe('BannerManagement', () => {
         ['BUTTON_URL', '/products'],
         ['DISPLAY_ORDER', '1'],
         ['STATUS', '1'],
+        ['BANNER_TYPE', 'hero_slider'],
         ['image', 'file:sale.png'],
       ]);
       expect(text(buttonIn(dialog(), 'Uploading'))).toContain('Uploading…');
@@ -420,12 +445,14 @@ describe('BannerManagement', () => {
       expect(field('banner-button-url').value).toBe('/products');
       expect(field('banner-display-order').value).toBe('1');
       expect(field<HTMLSelectElement>('banner-status').value).toBe('1');
+      expect(field<HTMLSelectElement>('banner-type').value).toBe('hero_slider');
       expect(dialog()?.querySelector('.banner-upload img')?.getAttribute('src')).toBe('https://cdn.example.com/banner-1.png');
 
       // Disable it and move it down.
       await type('banner-subtitle', 'New Collection');
       await choose('banner-status', '0');
       await type('banner-display-order', '4');
+      await choose('banner-type', 'promo_card');
       await submit();
 
       const request = http.expectOne('/api/banner/update');
@@ -439,6 +466,7 @@ describe('BannerManagement', () => {
         ['BUTTON_URL', '/products'],
         ['DISPLAY_ORDER', '4'],
         ['STATUS', '0'],
+        ['BANNER_TYPE', 'promo_card'],
       ]);
       request.flush({ STATUS: 'SUCCESS', MESSAGE: 'Banner updated successfully' });
       await settle();
@@ -448,12 +476,29 @@ describe('BannerManagement', () => {
       expect(titles()).toEqual(['Winter Deals', 'Everything You Need']);
     });
 
+    it('lets a banner with no BANNER_TYPE choose one before updating', async () => {
+      await open([banner(3, { BANNER_TYPE: null })]);
+      await click(actionButton('Banner 3', 'Edit'));
+      expect(field<HTMLSelectElement>('banner-type').value).toBe('');
+
+      await choose('banner-type', 'promo_card');
+      await submit();
+      const request = http.expectOne('/api/banner/update');
+      expect(entries(request)).toContainEqual(['BANNER_TYPE', 'promo_card']);
+      request.flush({ STATUS: 'SUCCESS' });
+      await settle();
+      await flushPage([banner(3, { BANNER_TYPE: 'promo_card' })]);
+      flushSignedUrls();
+      expect(text(rows()[0].querySelector('.banner-type'))).toBe('Promo Card');
+    });
+
     // CHANGED: checks every field and the selected File, and that the listing then shows the stored new image.
     it('replaces the image: PUTs `image` with the new file, and can go back to the current one first', async () => {
       const showSuccess = vi.spyOn(toast, 'showSuccess');
       await open();
       await click(actionButton('Winter Deals', 'Edit'));
       expect(field<HTMLSelectElement>('banner-status').value).toBe('0');
+      expect(field<HTMLSelectElement>('banner-type').value).toBe('promo_card');
       expect(dialog()?.querySelector('.banner-upload img')?.getAttribute('src')).toBe('https://signed.example/banners/winter.png');
 
       await pickImage(new File(['x'], 'first.png', { type: 'image/png' }));
@@ -475,6 +520,7 @@ describe('BannerManagement', () => {
         ['BUTTON_URL', ''],
         ['DISPLAY_ORDER', '2'],
         ['STATUS', '0'],
+        ['BANNER_TYPE', 'promo_card'],
         ['image', 'file:sale.png'],
       ]);
       // The picked file's bytes, as a File (not a name or a key).
@@ -517,6 +563,7 @@ describe('BannerManagement', () => {
         ['BUTTON_URL', '/products'],
         ['DISPLAY_ORDER', '1'],
         ['STATUS', '1'],
+        ['BANNER_TYPE', 'hero_slider'],
         ['image', 'file:sale.png'],
       ]);
       request.flush({ STATUS: 'SUCCESS', MESSAGE: 'Banner updated successfully' });

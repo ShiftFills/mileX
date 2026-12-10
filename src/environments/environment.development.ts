@@ -1,6 +1,8 @@
 export const environment = {
   production: false,
-  apiUrl: '/api',
+  // The backend allows localhost:4200 CORS. Bypass the Angular dev proxy for normal API calls because the proxy
+  // returns 502 for authenticated multipart PUT requests; the S3 API remains proxied below.
+  apiUrl: 'http://13.204.86.56:81/api',
   // CHANGED (new): AWS S3 file API (upload, image URL, list, delete), reached through the dev-server proxy. That
   // server sends no CORS headers, so the browser cannot call it directly from the app's origin.
   // CHANGED: "/api" (was "/s3-api"), so the upload is "/api/s3/upload". proxy.conf.json sends "/api/s3/**" to the

@@ -12,6 +12,33 @@ import { isS3ImageKey } from './s3-image.service';
 /** STATUS: 1 shows the banner on the Home screen, 0 hides it. */
 export type BannerStatus = 0 | 1;
 
+/** BANNER_TYPE: the kinds of banner the API takes (insert and update send one; banner/get sends it back). */
+// CHANGED (new)
+export type BannerType = 'hero_slider' | 'promo_card';
+
+/** Every banner type with its name on screen, in the order the Add / Edit form offers them. */
+// CHANGED (new)
+export const BANNER_TYPES: readonly { value: BannerType; label: string }[] = [
+  { value: 'hero_slider', label: 'Hero Slider' },
+  { value: 'promo_card', label: 'Promo Card' },
+];
+
+/** True for a BANNER_TYPE the API takes ('hero_slider' / 'promo_card', as sent: lower case). */
+// CHANGED (new)
+export function isBannerType(value: unknown): value is BannerType {
+  return BANNER_TYPES.some((type) => type.value === value);
+}
+
+/**
+ * A banner's BANNER_TYPE on screen: "Hero Slider" / "Promo Card" for the known types (whatever their case), any other
+ * value as the API sent it, and "—" when it sent none (a banner saved before the type existed).
+ */
+// CHANGED (new)
+export function bannerTypeLabel(type: string): string {
+  const value = type.trim();
+  return BANNER_TYPES.find((known) => known.value === value.toLowerCase())?.label ?? (value || '—');
+}
+
 /**
  * One banner. The text fields are the contract's (the same names insert and update send). The image is read from the
  * record's image field (see `imageSource`) as an S3 key, a URL or a path, the way ProductImageDisplayService shows it.
@@ -27,6 +54,12 @@ export interface Banner extends ProductImageSource {
   displayOrder: number | null;
   /** STATUS; null when the API sends none. */
   status: BannerStatus | null;
+  /**
+   * BANNER_TYPE as the API sends it (trimmed; a known one in lower case, e.g. "hero_slider"); '' when it sends none.
+   * See bannerTypeLabel / isBannerType.
+   */
+  // CHANGED (new)
+  type: string;
 }
 
 /** The Add / Edit form's values, as insert and update send them. */
@@ -38,6 +71,8 @@ export interface BannerFormValue {
   buttonUrl: string;
   displayOrder: number;
   status: BannerStatus;
+  // CHANGED (new): BANNER_TYPE.
+  type: BannerType;
 }
 
 /** The Admin listing's STATUS filter: -1 every banner (the backend's "all", as BANNER_ID=-1), 1 active, 0 inactive. */
@@ -70,6 +105,8 @@ const FIELD = {
   buttonUrl: 'BUTTON_URL',
   displayOrder: 'DISPLAY_ORDER',
   status: 'STATUS',
+  // CHANGED (new)
+  type: 'BANNER_TYPE',
 } as const;
 
 /** banner/get's "every banner" ID. */
@@ -127,6 +164,13 @@ function positiveId(value: unknown): number | null {
 
 function isPositiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/** A BANNER_TYPE as read: a known type in lower case (the API's own spelling), any other text as it is, else ''. */
+// CHANGED (new)
+function typeValue(value: unknown): string {
+  const type = text(value);
+  return isBannerType(type.toLowerCase()) ? type.toLowerCase() : type;
 }
 
 function statusValue(value: unknown): BannerStatus | null {
@@ -205,6 +249,8 @@ function mapBanner(value: unknown): Banner {
     buttonUrl: text(value[FIELD.buttonUrl]),
     displayOrder: wholeNumber(value[FIELD.displayOrder]),
     status: statusValue(value[FIELD.status]),
+    // CHANGED (new)
+    type: typeValue(value[FIELD.type]),
     ...imageSource(value),
   };
 }
@@ -278,14 +324,16 @@ function cleanValue(value: BannerFormValue): BannerFormValue {
     buttonUrl: value.buttonUrl.trim(),
     displayOrder: value.displayOrder,
     status: value.status,
+    type: value.type,
   };
 }
 
 /**
  * The multipart body of insert / update: BANNER_ID (update), the text fields (every key, '' for an empty optional
- * one, so clearing a field clears it), then the image file in `image` (insert; update only when it is replaced). The
- * text fields come first, so a backend reading them while it stores the file already has them.
+ * one, so clearing a field clears it) and BANNER_TYPE, then the image file in `image` (insert; update only when it is
+ * replaced). The text fields come first, so a backend reading them while it stores the file already has them.
  */
+// CHANGED: BANNER_TYPE after STATUS (the user's Postman insert, 2026-12-10).
 function bannerFormData(value: BannerFormValue, image: File | null, bannerId?: number): FormData {
   const body = new FormData();
   if (bannerId !== undefined) body.append(FIELD.id, String(bannerId));
@@ -296,6 +344,7 @@ function bannerFormData(value: BannerFormValue, image: File | null, bannerId?: n
   body.append(FIELD.buttonUrl, value.buttonUrl);
   body.append(FIELD.displayOrder, String(value.displayOrder));
   body.append(FIELD.status, String(value.status));
+  body.append(FIELD.type, value.type);
   if (image) body.append(FIELD.image, image, image.name);
   return body;
 }
@@ -306,6 +355,8 @@ function validationError(value: BannerFormValue): RangeError | null {
     return new RangeError('Display order must be a whole number of 1 or more.');
   }
   if (value.status !== 0 && value.status !== 1) return new RangeError('Banner status must be 1 or 0.');
+  // CHANGED (new)
+  if (!isBannerType(value.type)) return new RangeError('Banner type must be hero_slider or promo_card.');
   return null;
 }
 
@@ -341,7 +392,7 @@ export class BannerService {
       .pipe(map((response) => mapBannerPage(response, query)));
   }
 
-  /** POST banner/insert (multipart): the text fields and the image file (required). */
+  /** POST banner/insert (multipart): the text fields, BANNER_TYPE and the image file (required). */
   insertBanner(value: BannerFormValue, image: File | null): Observable<string> {
     const banner = cleanValue(value);
     const invalid = validationError(banner);
@@ -352,7 +403,10 @@ export class BannerService {
       .pipe(map((response) => mapMutationResponse(response, 'Banner added successfully.', 'The banner could not be added.')));
   }
 
-  /** PUT banner/update (multipart): BANNER_ID, the text fields, and `image` only when a new image replaces the current one. */
+  /**
+   * PUT banner/update (multipart): BANNER_ID, the text fields, BANNER_TYPE, and `image` only when a new image replaces
+   * the current one (without it the backend keeps the image).
+   */
   updateBanner(bannerId: number, value: BannerFormValue, newImage: File | null = null): Observable<string> {
     if (!isPositiveId(bannerId)) return throwError(() => new RangeError('Banner ID must be a positive safe integer.'));
     const banner = cleanValue(value);

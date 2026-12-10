@@ -16,14 +16,18 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, finalize } from 'rxjs';
 import {
+  BANNER_TYPES,
   Banner,
   BannerFormValue,
   BannerPage,
   BannerService,
   BannerStatus,
   BannerStatusFilter,
+  BannerType,
   bannerHasImage,
   bannerLinkTarget,
+  bannerTypeLabel,
+  isBannerType,
 } from '@core/services/banner.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
@@ -53,6 +57,9 @@ interface BannerRow {
   title: string;
   hasButton: boolean;
   statusLabel: string;
+  /** "Hero Slider" / "Promo Card" from the banner's own BANNER_TYPE (see bannerTypeLabel). */
+  // CHANGED (new)
+  typeLabel: string;
 }
 
 /** The Add / Edit form as typed (display order and status are the field values). */
@@ -64,6 +71,9 @@ interface BannerForm {
   buttonUrl: string;
   displayOrder: string;
   status: '1' | '0';
+  /** BANNER_TYPE; '' only for a banner saved without one (or with another value), until a type is chosen. */
+  // CHANGED (new)
+  type: BannerType | '';
 }
 
 const PAGE_SIZE = 5;
@@ -92,8 +102,10 @@ const IMAGE_ACCEPT = [
 const IMAGE_FORMATS_TEXT = 'SVG, PNG, JPG, JPEG or WEBP';
 const STATUS_FILTERS: Readonly<Record<StatusFilter, BannerStatusFilter>> = { all: -1, active: 1, inactive: 0 };
 const EMPTY_PAGE: BannerPage = { banners: [], total: 0, unpaged: false };
+// CHANGED: a new banner starts as a Hero Slider (the Home carousel's kind, as every banner was before BANNER_TYPE).
 const EMPTY_FORM: BannerForm = {
   title: '', subtitle: '', description: '', buttonText: '', buttonUrl: '', displayOrder: '1', status: '1',
+  type: 'hero_slider',
 };
 
 function statusLabel(status: BannerStatus | null): string {
@@ -147,6 +159,8 @@ export class BannerManagement {
   protected readonly imageAccept = IMAGE_ACCEPT;
   protected readonly imageFormatsText = IMAGE_FORMATS_TEXT;
   protected readonly hasImage = bannerHasImage;
+  // CHANGED (new): the Banner type options (Hero Slider, Promo Card).
+  protected readonly bannerTypes = BANNER_TYPES;
 
   // ---- The listing (one banner/get page) ----
   protected readonly listing = signal<BannerPage>(EMPTY_PAGE);
@@ -182,6 +196,7 @@ export class BannerManagement {
       title: banner.title || `Banner #${banner.id}`,
       hasButton: !!(banner.buttonText || banner.buttonUrl),
       statusLabel: statusLabel(banner.status),
+      typeLabel: bannerTypeLabel(banner.type),
     })),
   );
   protected readonly emptyMessage = computed(() => {
@@ -192,17 +207,21 @@ export class BannerManagement {
   private readonly imageCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('imageCell');
   private readonly bannerCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('bannerCell');
   private readonly buttonCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('buttonCell');
+  // CHANGED (new)
+  private readonly typeCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('typeCell');
   private readonly orderCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('orderCell');
   private readonly statusCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('statusCell');
   private readonly actionsCell = viewChild<TemplateRef<TableCellContext<BannerRow>>>('actionsCell');
 
+  // CHANGED: a Type column (each banner's own BANNER_TYPE); the other columns are a little narrower.
   protected readonly tableColumns = computed<readonly TableColumn<BannerRow>[]>(() => [
-    { key: 'image', label: 'Image', width: '15%', cellTemplate: this.imageCell() },
-    { key: 'banner', label: 'Banner', width: '33%', cellTemplate: this.bannerCell() },
-    { key: 'button', label: 'Button', width: '19%', cellTemplate: this.buttonCell() },
+    { key: 'image', label: 'Image', width: '14%', cellTemplate: this.imageCell() },
+    { key: 'banner', label: 'Banner', width: '27%', cellTemplate: this.bannerCell() },
+    { key: 'button', label: 'Button', width: '17%', cellTemplate: this.buttonCell() },
+    { key: 'type', label: 'Type', width: '12%', cellTemplate: this.typeCell() },
     { key: 'displayOrder', label: 'Order', width: '8%', align: 'center', cellTemplate: this.orderCell() },
-    { key: 'status', label: 'Status', width: '11%', cellTemplate: this.statusCell() },
-    { key: 'actions', label: 'Actions', width: '14%', align: 'center', cellTemplate: this.actionsCell() },
+    { key: 'status', label: 'Status', width: '10%', cellTemplate: this.statusCell() },
+    { key: 'actions', label: 'Actions', width: '12%', align: 'center', cellTemplate: this.actionsCell() },
   ]);
 
   // ---- Add / Edit dialog ----
@@ -259,8 +278,12 @@ export class BannerManagement {
   protected readonly imageRequiredError = computed(() =>
     this.dialogMode() === 'add' && !this.selectedImage() ? 'Choose a banner image.' : '',
   );
+  /** A type is required: a banner opened without one (saved before BANNER_TYPE) gets one before it is saved. */
+  // CHANGED (new)
+  protected readonly typeError = computed(() => (this.form().type ? '' : 'Choose a banner type.'));
   protected readonly formValid = computed(
     () =>
+      !this.typeError() &&
       !this.titleError() &&
       !this.subtitleError() &&
       !this.descriptionError() &&
@@ -327,9 +350,10 @@ export class BannerManagement {
 
   protected setField(field: keyof BannerForm, event: Event): void {
     const value = eventValue(event) ?? '';
+    // CHANGED: the type is one of the API's types, or none.
     this.form.update((form) => ({
       ...form,
-      [field]: field === 'status' ? (value === '0' ? '0' : '1') : value,
+      [field]: field === 'status' ? (value === '0' ? '0' : '1') : field === 'type' ? (isBannerType(value) ? value : '') : value,
     }));
     this.saveError.set('');
   }
@@ -373,9 +397,9 @@ export class BannerManagement {
     this.submitted.set(true);
     const mode = this.dialogMode();
     const editing = this.editing();
-    if (!mode || !this.formValid() || (mode === 'edit' && !editing)) return;
-
     const form = this.form();
+    if (!mode || !this.formValid() || !form.type || (mode === 'edit' && !editing)) return;
+
     const value: BannerFormValue = {
       title: form.title,
       subtitle: form.subtitle,
@@ -384,6 +408,8 @@ export class BannerManagement {
       buttonUrl: form.buttonUrl,
       displayOrder: Number(form.displayOrder.trim()),
       status: form.status === '0' ? 0 : 1,
+      // CHANGED (new)
+      type: form.type,
     };
     const image = this.selectedImage();
     this.saving.set(true);
@@ -527,6 +553,8 @@ export class BannerManagement {
             buttonUrl: banner.buttonUrl,
             displayOrder: banner.displayOrder === null ? '' : String(banner.displayOrder),
             status: banner.status === 0 ? '0' : '1',
+            // CHANGED (new): the banner's saved type; none ('') when it has none the form offers.
+            type: isBannerType(banner.type) ? banner.type : '',
           }
         : this.newBannerForm(),
     );

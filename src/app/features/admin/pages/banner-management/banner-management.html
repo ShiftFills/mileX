@@ -55,6 +55,9 @@
         <span class="banner-muted">No button</span>
       }
     </ng-template>
+    <ng-template #typeCell let-row>
+      <span class="banner-type">{{ row.typeLabel }}</span>
+    </ng-template>
     <ng-template #orderCell let-row>{{ row.banner.displayOrder ?? '—' }}</ng-template>
     <ng-template #statusCell let-row>
       <app-badge [tone]="row.banner.status === 1 ? 'success' : 'neutral'" size="compact">{{ row.statusLabel }}</app-badge>
@@ -249,6 +252,21 @@
             </app-select>
             <p id="banner-status-hint" class="banner-field__hint">Only active banners show on the Home screen.</p>
           </div>
+        </div>
+
+        <div class="banner-field">
+          <label class="banner-field__label" for="banner-type">Banner Type <b aria-hidden="true">*</b></label>
+          <app-select inputId="banner-type" name="bannerType" size="compact" [value]="form().type"
+            [disabled]="saving()" [ariaInvalid]="submitted() && typeError() ? true : null"
+            ariaDescribedBy="banner-type-error" (valueChange)="setField('type', $event)">
+            <option value="" disabled>Select banner type</option>
+            @for (type of bannerTypes; track type.value) {
+              <option [value]="type.value">{{ type.label }}</option>
+            }
+          </app-select>
+          @if (submitted() && typeError()) {
+            <p id="banner-type-error" class="banner-field__error" role="alert">{{ typeError() }}</p>
+          }
         </div>
 
         @if (saveError()) {

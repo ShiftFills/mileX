@@ -181,6 +181,8 @@ describe('roleMatchGuard', () => {
       '/admin/products/new',
       '/admin/products/variants',
       '/admin/products/42/edit',
+      // CHANGED (new): Edit Products (several products at once).
+      '/admin/products/edit',
       'products/all',
       'products/new',
     ]) {
@@ -229,6 +231,7 @@ describe('roleMatchGuard', () => {
       '/admin/sellers/42',
       '/admin/my-orders',
       '/admin/products/new/extra',
+      '/admin/products/edit/extra',
       // CHANGED (new): Category Management is Admin only.
       '/admin/categories',
       // CHANGED (new): Brand Management is Admin only.

@@ -1,0 +1,251 @@
+// CHANGED (new): Edit Products. The page heading and spacing follow Edit Product; the tabs follow All Products' tabs.
+.admin-content.edit-products {
+  padding: 1.25rem clamp(1rem, 2.5vw, 1.75rem) 0;
+}
+
+.edit-products__heading {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+
+  h1 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: var(--weight-bold);
+    line-height: 1.2;
+  }
+
+  p {
+    margin: 0.12rem 0 0;
+    color: #91a0b5;
+    font-size: 0.65rem;
+  }
+}
+
+.edit-products__back {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  margin-top: 0.1rem;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+
+  svg {
+    width: 0.8rem;
+    height: 0.8rem;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.edit-products__empty {
+  padding: var(--space-4);
+
+  h2 {
+    margin: 0 0 var(--space-2);
+    font-size: 0.9rem;
+    font-weight: var(--weight-bold);
+  }
+
+  p {
+    margin: 0 0 var(--space-3);
+    color: var(--color-text-muted);
+    font-size: 0.7rem;
+  }
+}
+
+.edit-products__note {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 0.62rem;
+}
+
+.edit-products__tabs {
+  display: flex;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+  overflow-x: auto;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.edit-products__tab {
+  position: relative;
+  display: inline-flex;
+  max-width: 14rem;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.62rem;
+  cursor: pointer;
+
+  &.is-active {
+    color: var(--color-text);
+    font-weight: var(--weight-bold);
+  }
+
+  &.is-active::after {
+    position: absolute;
+    right: 0;
+    bottom: -1px;
+    left: 0;
+    height: 2px;
+    background: var(--color-accent);
+    content: '';
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.edit-products__tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-products__status {
+  flex: none;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  font-size: 0.5rem;
+  font-weight: var(--weight-bold);
+  line-height: 1.4;
+
+  &--info {
+    background: color-mix(in srgb, var(--color-file-link) 12%, white);
+    color: var(--color-file-link);
+  }
+
+  &--success {
+    background: color-mix(in srgb, var(--color-success) 14%, white);
+    color: var(--color-success);
+  }
+
+  &--danger {
+    background: color-mix(in srgb, var(--color-danger) 12%, white);
+    color: var(--color-danger);
+  }
+
+  &--neutral {
+    background: #f1f3f6;
+    color: var(--color-text-muted);
+  }
+}
+
+// Each selected product's result after an Update all that left one not updated.
+.edit-products__results {
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+
+  h2 {
+    margin: 0;
+    font-size: 0.8rem;
+    font-weight: var(--weight-bold);
+  }
+}
+
+.edit-products__results-summary {
+  margin: 0.15rem 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 0.62rem;
+}
+
+.edit-products__result-list {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.edit-products__result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.45rem;
+  font-size: 0.62rem;
+}
+
+.edit-products__result-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-weight: var(--weight-bold);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.edit-products__result-id {
+  color: var(--color-text-muted);
+}
+
+.edit-products__result-message {
+  flex: 1 1 14rem;
+  color: var(--color-text-muted);
+}
+
+// Update all stays in reach under the long forms.
+.edit-products__actions {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin: var(--space-4) calc(-1 * clamp(1rem, 2.5vw, 1.75rem)) 0;
+  padding: var(--space-3) clamp(1rem, 2.5vw, 1.75rem);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+  box-shadow: 0 -4px 12px rgb(15 23 42 / 6%);
+}
+
+.edit-products__summary {
+  margin: 0 auto 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.62rem;
+}
+
+@media (max-width: 575.98px) {
+  .admin-content.edit-products {
+    padding: 1rem 0.25rem 0;
+  }
+
+  .edit-products__actions {
+    margin-right: -0.25rem;
+    margin-left: -0.25rem;
+    padding-right: var(--space-2);
+    padding-left: var(--space-2);
+  }
+
+  .edit-products__summary {
+    flex-basis: 100%;
+  }
+}

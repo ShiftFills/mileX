@@ -109,155 +109,16 @@
   text-align: center;
 }
 
-// CHANGED: the gallery thumbnail strip was removed (one image now); these tiles remain.
-.media-thumb {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  width: 2rem;
-  height: 2rem;
-  place-items: center;
-  padding: 0.15rem;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-
-  img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    object-position: center;
-  }
-}
-
-// CHANGED (new): shown in the image tile while the saved image loads, or when it cannot be displayed.
-.media-thumb__placeholder {
-  color: var(--color-placeholder);
-  font-size: var(--text-xs);
-}
-
-.gallery-add {
-  position: relative;
-  display: grid;
-  width: 2.5rem;
-  height: 2.5rem;
-  place-items: center;
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
-  color: var(--color-text-muted);
-  font-size: 0.9rem;
-  cursor: pointer;
-
-  input {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-  }
-
-  &:focus-within {
-    outline: 2px solid var(--color-focus-ring);
-    outline-offset: 1px;
-  }
-}
+// CHANGED: the Seller's single image and video tiles (.media-thumb, .gallery-add, .video-row, .video-actions,
+// .existing-video-preview) were removed: both logins now use the saved images and videos list below.
 
 // ---- Media card ----
-.media-thumb__remove {
-  position: absolute;
-  top: -0.3rem;
-  right: -0.3rem;
-  display: grid;
-  width: 0.9rem;
-  height: 0.9rem;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--color-danger);
-  color: #fff;
-  font-size: 0.6rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.media-thumb--video {
-  background: #0f172a;
-}
-
-.media-thumb__play {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: 0;
-  height: 0;
-  border-block: 0.25rem solid transparent;
-  border-left: 0.4rem solid #fff;
-}
-
-// Also used by the product image row (same change/remove controls as the video).
-.video-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
 // CHANGED (new)
 .media-hint {
   display: block;
   margin-top: var(--space-1);
   color: var(--color-text-muted);
   font-size: 0.6rem;
-}
-
-.existing-video-preview {
-  display: block;
-  width: min(100%, 13rem);
-  max-height: 8rem;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm);
-  background: #0f172a;
-}
-
-.video-actions {
-  display: grid;
-  gap: 0.125rem;
-  font-size: var(--text-xs);
-
-  &__change {
-    color: var(--color-file-link);
-    cursor: pointer;
-
-    input {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-    }
-
-    &:focus-within {
-      outline: 2px solid var(--color-focus-ring);
-      outline-offset: 2px;
-    }
-  }
-
-  &__remove {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--color-document-not-verified);
-    font-size: inherit;
-    text-align: left;
-    cursor: pointer;
-
-    // CHANGED (new): the image controls are disabled while the product is saved.
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-  }
 }
 
 // ---- Footer controls ----
@@ -298,12 +159,6 @@
   .product-label {
     margin-bottom: var(--space-1);
   }
-}
-
-.media-thumb,
-.gallery-add--sm {
-  width: 2.25rem;
-  height: 2.875rem;
 }
 
 // ---- CHANGED (new): an Admin's saved and new images and videos ----
@@ -462,6 +317,81 @@
   color: var(--color-text-muted);
   font-size: 0.54rem;
   cursor: help;
+}
+
+// CHANGED (new): a new file picked with Replace ("New"), sent with Update Product, or one it could not send.
+.saved-grid__item.is-pending .saved-grid__preview,
+.saved-videos__item.is-pending {
+  border-color: var(--color-file-link);
+}
+
+.saved-grid__badge {
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 999px;
+  background: var(--color-file-link);
+  color: #fff;
+  font-size: 0.5rem;
+  font-weight: var(--weight-bold);
+  line-height: 1.4;
+
+  &--inline {
+    position: static;
+    display: inline-block;
+    margin-right: 0.25rem;
+  }
+
+  &--error {
+    background: var(--color-danger);
+  }
+}
+
+.saved-grid__item:has(.saved-grid__badge--error) .saved-grid__preview,
+.saved-videos__item:has(.saved-grid__badge--error) {
+  border-color: var(--color-danger);
+}
+
+// CHANGED (new): the tick of an image or video for "Replace selected", and the ticked ones.
+.saved-grid__select,
+.saved-videos__select {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--color-file-link);
+  cursor: pointer;
+
+  &:disabled {
+    cursor: not-allowed;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.saved-grid__select {
+  position: absolute;
+  top: 0.2rem;
+  right: 0.2rem;
+}
+
+.saved-grid__item.is-selected .saved-grid__preview,
+.saved-videos__item.is-selected {
+  outline: 2px solid var(--color-file-link);
+  outline-offset: -1px;
+}
+
+// CHANGED (new): "Replace selected (N)" and "Clear selection" under the images or videos.
+.edit-media__bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem var(--space-3);
+  font-size: 0.6rem;
 }
 
 .saved-videos {
@@ -648,19 +578,6 @@
 
   .media-panel {
     padding: var(--space-3);
-
-    .row > div {
-      width: 50%;
-    }
-  }
-
-  .video-row {
-    gap: var(--space-2);
-  }
-
-  .video-actions {
-    gap: 0.125rem;
-    font-size: 0.68rem;
   }
 
   .edit-dimensions-panel .row > div {
@@ -680,13 +597,18 @@
     min-height: 1.75rem;
   }
 
-  .saved-videos__player {
-    width: 100%;
+  // CHANGED (new)
+  .edit-media__bulk {
+    font-size: 0.68rem;
   }
-}
 
-@media (max-width: 359.98px) {
-  .media-panel .row > div {
+  .saved-grid__select,
+  .saved-videos__select {
+    width: 1.1rem;
+    height: 1.1rem;
+  }
+
+  .saved-videos__player {
     width: 100%;
   }
 }

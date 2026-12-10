@@ -2,6 +2,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { API_BASE_URL } from '../config/api.config';
 import { Banner, BannerFormValue, BannerPage, BannerService, bannerHasImage, bannerLinkTarget } from './banner.service';
 
 const ACTIVE_URL = '/api/banner/active';
@@ -33,6 +34,7 @@ const FORM: BannerFormValue = {
   buttonUrl: ' /products ',
   displayOrder: 1,
   status: 1,
+  type: 'hero_slider',
 };
 
 /** A FormData body as [key, value] pairs, a file as "file:<name>". */
@@ -58,7 +60,9 @@ describe('BannerService', () => {
   const image = new File(['png-bytes'], 'summer-sale.png', { type: 'image/png' });
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+    });
     service = TestBed.inject(BannerService);
     http = TestBed.inject(HttpTestingController);
   });
@@ -80,24 +84,36 @@ describe('BannerService', () => {
       service.loadActive().subscribe((value) => (banners = value));
       http.expectOne(ACTIVE_URL).flush({
         STATUS: 'SUCCESS',
-        COUNT: 3,
+        COUNT: 5,
         DATA: [
           record(2, {
             BANNER_TITLE: ' Everything You Need ', BANNER_SUBTITLE: 'All in One Place',
             BANNER_DESCRIPTION: 'Fashion, Electronics, Home', BUTTON_TEXT: 'Shop Now', BUTTON_URL: '/products',
-            DISPLAY_ORDER: '1', STATUS: '1',
+            DISPLAY_ORDER: '1', STATUS: '1', BANNER_TYPE: 'Hero_Slider',
           }),
           record(9, { STATUS: 0 }),
-          record(1, { DISPLAY_ORDER: 2 }),
+          record(1, { DISPLAY_ORDER: 2, BANNER_TYPE: 'promo_card' }),
+          record(3, { BANNER_TYPE: null }),
+          record(4, { BANNER_TYPE: undefined }),
         ],
       });
       expect(banners).toEqual([
         {
           id: 2, title: 'Everything You Need', subtitle: 'All in One Place', description: 'Fashion, Electronics, Home',
           buttonText: 'Shop Now', buttonUrl: '/products', displayOrder: 1, status: 1,
+          type: 'hero_slider',
         },
         {
           id: 1, title: 'Title 1', subtitle: '', description: '', buttonText: '', buttonUrl: '', displayOrder: 2, status: 1,
+          type: 'promo_card',
+        },
+        {
+          id: 3, title: 'Title 3', subtitle: '', description: '', buttonText: '', buttonUrl: '', displayOrder: 3, status: 1,
+          type: '',
+        },
+        {
+          id: 4, title: 'Title 4', subtitle: '', description: '', buttonText: '', buttonUrl: '', displayOrder: 4, status: 1,
+          type: '',
         },
       ]);
     });
@@ -211,6 +227,7 @@ describe('BannerService', () => {
         ['BUTTON_URL', '/products'],
         ['DISPLAY_ORDER', '1'],
         ['STATUS', '1'],
+        ['BANNER_TYPE', 'hero_slider'],
         ['image', 'file:summer-sale.png'],
       ]);
       const sent = (request.request.body as FormData).get('image') as File;
@@ -222,7 +239,9 @@ describe('BannerService', () => {
     // CHANGED: also checks the replaced image's whole body and that it is the selected File (not a name or S3 key).
     it('PUTs banner/update without `image` when the image is kept, and with the File when it is replaced', () => {
       const messages: string[] = [];
-      const value: BannerFormValue = { ...FORM, buttonText: '', buttonUrl: '', displayOrder: 3, status: 0 };
+      const value: BannerFormValue = {
+        ...FORM, buttonText: '', buttonUrl: '', displayOrder: 3, status: 0, type: 'promo_card',
+      };
       service.updateBanner(4, value).subscribe((message) => messages.push(message));
       const kept = http.expectOne('/api/banner/update');
       expect(kept.request.method).toBe('PUT');
@@ -237,6 +256,7 @@ describe('BannerService', () => {
         ['BUTTON_URL', ''],
         ['DISPLAY_ORDER', '3'],
         ['STATUS', '0'],
+        ['BANNER_TYPE', 'promo_card'],
       ]);
       kept.flush({ STATUS: 'SUCCESS' });
 
@@ -253,6 +273,7 @@ describe('BannerService', () => {
         ['BUTTON_URL', '/products'],
         ['DISPLAY_ORDER', '1'],
         ['STATUS', '1'],
+        ['BANNER_TYPE', 'hero_slider'],
         ['image', 'file:summer-sale.png'],
       ]);
       const sentImage = (replaced.request.body as FormData).get('image');

@@ -28,6 +28,12 @@ export const ADMIN_ROUTES: Routes = [
         title: 'Edit Product',
         loadComponent: () => import('./pages/edit-product/edit-product').then((m) => m.EditProduct),
       },
+      // CHANGED (new): several products at once (`?ids=4,7,12`, the products ticked on All Products). Admin and Seller.
+      {
+        path: 'products/edit',
+        title: 'Edit Products',
+        loadComponent: () => import('./pages/edit-products/edit-products').then((m) => m.EditProducts),
+      },
       {
         path: 'products/variants',
         title: 'Variants',

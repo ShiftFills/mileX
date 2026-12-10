@@ -10,7 +10,8 @@ import { AuthService } from '../services/auth.service';
  */
 // CHANGED: Sellers may open the product pages (list, add, edit, variants), Order Management and
 // Return Request under /admin. Everything else stays Admin-only, Seller Verification (`sellers`) included.
-const SELLER_ADMIN_PATH = /^(products(\/(all|new|variants|[^/]+\/edit))?|orders|returns)$/;
+// CHANGED: also Edit Products (`products/edit`, several products at once).
+const SELLER_ADMIN_PATH = /^(products(\/(all|new|variants|edit|[^/]+\/edit))?|orders|returns)$/;
 
 function defaultRouteFor(userType: string | undefined): string {
   switch (userType?.trim().toUpperCase()) {

@@ -1,0 +1,79 @@
+<!-- CHANGED (new): Edit Products. Each ticked product is its own Edit Product form (one tab each); Update all sends each edited product with its own requests. -->
+<main class="admin-content edit-products">
+  <header class="edit-products__heading">
+    <a class="edit-products__back" routerLink="/admin/products/all" aria-label="Back to all products">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8H3m4.5-4.5L3 8l4.5 4.5" /></svg>
+    </a>
+    <div>
+      <h1>Edit Products</h1>
+      <p>Edit several products. Update all sends each edited product on its own: its details, then its images, then its videos.</p>
+    </div>
+  </header>
+
+  @if (!productIds().length) {
+    <section appCard class="edit-products__empty" role="alert">
+      <h2>No products selected</h2>
+      <p>Tick the products to edit on All Products, then choose Edit selected.</p>
+      <a class="btn btn-sm" routerLink="/admin/products/all">Back to all products</a>
+    </section>
+  } @else {
+    @if (droppedCount(); as dropped) {
+      <p class="edit-products__note" role="status">Only the first {{ maxProducts }} selected products are open here ({{ dropped }} more {{ dropped === 1 ? 'was' : 'were' }} left out). Edit them in another round.</p>
+    }
+
+    <!-- Each selected product's result after an Update all that left one not updated (all updated: All Products is shown). -->
+    @if (resultRows(); as rows) {
+      <section appCard class="edit-products__results" aria-labelledby="edit-products-results-title">
+        <h2 id="edit-products-results-title">Update results</h2>
+        <p class="edit-products__results-summary">{{ resultsSummary() }}</p>
+        <ul class="edit-products__result-list">
+          @for (row of rows; track row.id) {
+            <li class="edit-products__result">
+              <span [class]="'edit-products__status edit-products__status--' + row.tone">{{ row.label }}</span>
+              <button type="button" class="edit-products__result-name" [attr.aria-label]="'Show ' + row.name" (click)="open(row.id)">{{ row.name }}</button>
+              <span class="edit-products__result-id">#{{ row.id }}</span>
+              <span class="edit-products__result-message">{{ row.message }}</span>
+            </li>
+          }
+        </ul>
+      </section>
+    }
+
+    <div class="edit-products__tabs" role="tablist" aria-label="Products to edit" (keydown)="tabKeydown($event)">
+      @for (id of productIds(); track id) {
+        @let status = tabStatus(id);
+        <button
+          type="button"
+          role="tab"
+          class="edit-products__tab"
+          [id]="'edit-products-tab-' + id"
+          [class.is-active]="id === currentId()"
+          [attr.aria-selected]="id === currentId()"
+          [attr.aria-controls]="'edit-products-panel-' + id"
+          [attr.tabindex]="id === currentId() ? 0 : -1"
+          (click)="open(id)"
+        >
+          <span class="edit-products__tab-name">{{ tabLabel(id) }}</span>
+          @if (status) {
+            <span class="edit-products__status" [class]="'edit-products__status edit-products__status--' + status.tone">{{ status.label }}</span>
+          }
+        </button>
+      }
+    </div>
+
+    <!-- Every opened product's form stays (hidden when another tab is shown), so its edits are kept until Update all. -->
+    <div class="edit-products__panels" [attr.inert]="updating() ? '' : null" [attr.aria-busy]="updating()">
+      @for (id of openedIds(); track id) {
+        <section class="edit-products__panel" role="tabpanel" [id]="'edit-products-panel-' + id" [attr.aria-labelledby]="'edit-products-tab-' + id" [hidden]="id !== currentId()">
+          <app-edit-product [id]="id.toString()" embedded />
+        </section>
+      }
+    </div>
+
+    <footer class="edit-products__actions">
+      <p class="edit-products__summary" role="status">{{ summary() }}</p>
+      <app-button variant="outline" size="small" [disabled]="updating()" (clicked)="cancel()">Cancel</app-button>
+      <app-button variant="accent" size="small" [loading]="updating()" [disabled]="updating() || !changedIds().length" (clicked)="updateAll()">{{ updateLabel() }}</app-button>
+    </footer>
+  }
+</main>

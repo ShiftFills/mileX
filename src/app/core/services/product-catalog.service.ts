@@ -139,6 +139,13 @@ export interface ProductVideoRecord {
 // CHANGED (new)
 export type ProductMediaKind = 'image' | 'video';
 
+/** One stored image or video (its PRODUCT_IMAGE_ID / PRODUCT_VIDEO_ID) and the new file that replaces it. */
+// CHANGED (new)
+export interface ProductMediaReplacement {
+  mediaId: number;
+  file: File;
+}
+
 /**
  * The answer to a multipart products/insert: the success toast's text, the new product's ID and SKU, and the image
  * and video records the API stored, each with its URL.
@@ -940,10 +947,12 @@ interface ProductMediaTexts {
 }
 
 // CHANGED (new)
-function productMediaTexts(kind: ProductMediaKind, action: 'replaced' | 'deleted'): ProductMediaTexts {
+// CHANGED: `count`, for one request that replaces several images or videos ("The product images were replaced…").
+function productMediaTexts(kind: ProductMediaKind, action: 'replaced' | 'deleted', count = 1): ProductMediaTexts {
+  const subject = count === 1 ? `The product ${kind}` : `The product ${kind}s`;
   return {
-    succeeded: `The product ${kind} was ${action} successfully.`,
-    failed: `The product ${kind} could not be ${action}.`,
+    succeeded: `${subject} ${count === 1 ? 'was' : 'were'} ${action} successfully.`,
+    failed: `${subject} could not be ${action}.`,
   };
 }
 
@@ -1405,24 +1414,39 @@ export class ProductCatalogService {
       );
   }
 
-  // CHANGED: insertProductMedia (POST products/images|videos/insert) was removed: dev has no such route (404 "Cannot
-  // POST", 2026-12-09). Media is added only when a product is created (insertProductWithMedia, products/insert).
-
   /**
-   * Replaces one stored image or video of a product with `file`: PUT products/images/update (PRODUCT_ID,
-   * PRODUCT_IMAGE_ID, the file under `images`) or products/videos/update (PRODUCT_ID, PRODUCT_VIDEO_ID, the file under
-   * `videos`), as multipart/form-data. Nothing is sent without a valid ID.
+   * Replaces stored images (or videos) of a product in ONE request: PUT products/images/update (products/videos/update)
+   * as multipart/form-data with PRODUCT_ID once, then the IDs of the replaced items, then each new file under the
+   * repeated `images` (`videos`) key, in the same order: the Nth file replaces the Nth ID (the user's choice,
+   * 2026-12-10). Images send their IDs as ONE `PRODUCT_IMAGE_IDS` field holding a JSON array ("[10,12]"; the user
+   * confirmed the backend reads it, 2026-12-10); videos repeat `PRODUCT_VIDEO_ID`. The text fields come before the
+   * files. Nothing is sent without a file, with an invalid ID, or with the same ID twice.
    */
   // CHANGED (new)
-  replaceProductMedia(kind: ProductMediaKind, productId: number, mediaId: number, file: File): Observable<string> {
-    const invalid = invalidMediaIds({ 'Product ID': productId, [`The ${kind}'s ID`]: mediaId });
+  // CHANGED: several replacements in one request (it took one ID and one file).
+  // CHANGED: images send PRODUCT_IMAGE_IDS (a JSON array) instead of a repeated PRODUCT_IMAGE_ID.
+  replaceProductMedia(
+    kind: ProductMediaKind,
+    productId: number,
+    replacements: readonly ProductMediaReplacement[],
+  ): Observable<string> {
+    if (!replacements.length) return throwError(() => new RangeError(`Choose at least one new ${kind} file.`));
+    const invalid = invalidMediaIds({ 'Product ID': productId }) ??
+      replacements.map(({ mediaId }) => invalidMediaIds({ [`The ${kind}'s ID`]: mediaId })).find((reason) => reason);
     if (invalid) return throwError(() => new RangeError(invalid));
+    const ids = replacements.map(({ mediaId }) => mediaId);
+    if (new Set(ids).size !== ids.length) {
+      return throwError(() => new RangeError(`The same ${kind} cannot be replaced twice in one request.`));
+    }
     const body = new FormData();
     body.append('PRODUCT_ID', String(productId));
-    body.append(kind === 'image' ? 'PRODUCT_IMAGE_ID' : 'PRODUCT_VIDEO_ID', String(mediaId));
-    body.append(kind === 'image' ? PRODUCT_IMAGES_FIELD : PRODUCT_VIDEOS_FIELD, file, file.name);
+    if (kind === 'image') body.append('PRODUCT_IMAGE_IDS', JSON.stringify(ids));
+    else for (const id of ids) body.append('PRODUCT_VIDEO_ID', String(id));
+    for (const { file } of replacements) {
+      body.append(kind === 'image' ? PRODUCT_IMAGES_FIELD : PRODUCT_VIDEOS_FIELD, file, file.name);
+    }
     return this.api.put<unknown>(this.mediaEndpoints(kind).update, body).pipe(
-      map((response) => productMediaMessage(response, productMediaTexts(kind, 'replaced'))),
+      map((response) => productMediaMessage(response, productMediaTexts(kind, 'replaced', replacements.length))),
       tap(() => this.invalidatePageCache()),
     );
   }

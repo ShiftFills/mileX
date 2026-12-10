@@ -4,7 +4,13 @@
       <h1>All Products</h1>
       <p>Manage your product inventory, add new products and update details.</p>
     </div>
-    <app-button variant="accent" size="small" (clicked)="addProduct()">Add Product</app-button>
+    <!-- CHANGED: Edit selected (new) opens Edit Products with the ticked products, each updated with its own requests. -->
+    <div class="products-heading__actions">
+      @if (selectedIds().size; as count) {
+        <app-button variant="outline" size="small" [ariaLabel]="'Edit the ' + count + ' selected ' + (count === 1 ? 'product' : 'products')" (clicked)="editSelected()">Edit selected ({{ count }})</app-button>
+      }
+      <app-button variant="accent" size="small" (clicked)="addProduct()">Add Product</app-button>
+    </div>
   </header>
 
   <section appCard class="products-panel" aria-label="Product inventory">

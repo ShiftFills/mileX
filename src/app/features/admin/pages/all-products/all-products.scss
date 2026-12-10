@@ -18,6 +18,14 @@
   gap: var(--space-3);
   margin-bottom: var(--space-3);
 
+  // CHANGED (new): Edit selected beside Add Product.
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
   h1 {
     margin: 0;
     color: var(--color-text);

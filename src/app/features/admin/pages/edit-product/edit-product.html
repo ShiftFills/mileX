@@ -1,14 +1,22 @@
-<main class="admin-content edit-product">
-  <header class="edit-heading">
-    <a class="edit-heading__back" routerLink="/admin/products/all" aria-label="Back to all products">
-      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8H3m4.5-4.5L3 8l4.5 4.5" /></svg>
-    </a>
-    <div class="admin-page-heading">
-      <h1>Edit Product</h1>
-      <p>Edit the products, pricing and images.</p>
-    </div>
-  </header>
+<!-- CHANGED (new): inside Edit Products (one of several products) the same form, without the page heading, Cancel and Update Product. -->
+@if (embedded()) {
+  <div class="edit-product edit-product--embedded"><ng-container [ngTemplateOutlet]="editContent" /></div>
+} @else {
+  <main class="admin-content edit-product">
+    <header class="edit-heading">
+      <a class="edit-heading__back" routerLink="/admin/products/all" aria-label="Back to all products">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8H3m4.5-4.5L3 8l4.5 4.5" /></svg>
+      </a>
+      <div class="admin-page-heading">
+        <h1>Edit Product</h1>
+        <p>Edit the products, pricing and images.</p>
+      </div>
+    </header>
+    <ng-container [ngTemplateOutlet]="editContent" />
+  </main>
+}
 
+<ng-template #editContent>
   @if (productDetailsStatus() === 'loading') {
     <div class="edit-product__state" role="status"><app-loading-spinner /> Loading product details…</div>
   } @else if (product()) {
@@ -17,11 +25,11 @@
         <!-- Gallery -->
         <div class="col-12 col-md-4 col-xl-3">
           <!-- CHANGED: one image (the saved one, or the new pick that replaces it), with loading and error states. -->
-          <!-- CHANGED: an Admin sees the first saved image here (the others are listed under Media). -->
+          <!-- CHANGED: the first saved image, or the new file picked for it (the others are listed under Media), for both logins. -->
           <section appCard class="product-panel gallery-panel" aria-label="Product image">
             <div class="gallery-main" [attr.aria-busy]="galleryUploading()">
               @if (activeImage(); as image) {
-                <img [src]="image.src" [alt]="image.alt" [class.is-uploading]="!!image.file && galleryUploading()" (error)="galleryImageFailed(image)" />
+                <img [src]="image.src" [alt]="image.alt" [class.is-uploading]="image.isNew && galleryUploading()" (error)="galleryImageFailed(image)" />
               } @else if (galleryStatus() === 'loading') {
                 <span class="gallery-main__empty"><app-loading-spinner /> Loading image…</span>
               } @else if (galleryStatus() === 'error') {
@@ -30,7 +38,7 @@
                 <span class="gallery-main__empty">No image</span>
               }
             </div>
-            @if (activeImage()?.file) {
+            @if (activeImage()?.isNew) {
               <p class="gallery-caption">{{ galleryUploading() ? 'Uploading new image…' : 'New image. It is uploaded when you update the product.' }}</p>
             }
           </section>
@@ -42,13 +50,13 @@
             <h2>Basic Information</h2>
             <div class="row g-2">
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-name">Product Name <b>*</b></label>
-                <app-input class="product-control" inputId="product-name" name="productName" placeholder="Enter product name" size="compact" [value]="valueFor('productName')" [ariaInvalid]="!!fieldError('productName')" (valueInput)="updateValue('productName', $event)" />
+                <label class="product-label" [for]="fieldId('product-name')">Product Name <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-name')" name="productName" placeholder="Enter product name" size="compact" [value]="valueFor('productName')" [ariaInvalid]="!!fieldError('productName')" (valueInput)="updateValue('productName', $event)" />
                 @if (fieldError('productName'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-sku">Product Code / SKU <b>*</b></label>
-                <app-select class="product-control" inputId="product-sku" name="sku" size="compact" [value]="valueFor('sku')" [disabled]="productCodeLookup().status !== 'success' || !productCodeLookup().options.length" [ariaInvalid]="!!fieldError('sku')" (valueChange)="updateValue('sku', $event)">
+                <label class="product-label" [for]="fieldId('product-sku')">Product Code / SKU <b>*</b></label>
+                <app-select class="product-control" [inputId]="fieldId('product-sku')" name="sku" size="compact" [value]="valueFor('sku')" [disabled]="productCodeLookup().status !== 'success' || !productCodeLookup().options.length" [ariaInvalid]="!!fieldError('sku')" (valueChange)="updateValue('sku', $event)">
                   <option value="" disabled>{{ productCodeLookup().status === 'loading' ? 'Loading product codes…' : 'Select product code' }}</option>
                   @for (productCode of productCodeLookup().options; track productCode.id) { <option [value]="productCode.id">{{ productCode.label }}</option> }
                 </app-select>
@@ -58,8 +66,8 @@
                 @if (productCodeDetailError()) { <span class="product-error" role="status">Could not load this product's saved code. Select a code from the list.</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-category">Category <b>*</b></label>
-                <app-select class="product-control" inputId="product-category" name="category" size="compact" [value]="valueFor('category')" [disabled]="lookupDisabled(categoryLookup())" [ariaInvalid]="!!fieldError('category')" (valueChange)="updateCategory($event)">
+                <label class="product-label" [for]="fieldId('product-category')">Category <b>*</b></label>
+                <app-select class="product-control" [inputId]="fieldId('product-category')" name="category" size="compact" [value]="valueFor('category')" [disabled]="lookupDisabled(categoryLookup())" [ariaInvalid]="!!fieldError('category')" (valueChange)="updateCategory($event)">
                   <option value="" disabled>{{ categoryLookup().status === 'loading' ? 'Loading categories…' : 'Select category' }}</option>
                   @for (category of categoryLookup().options; track category.id) { <option [value]="category.id">{{ category.label }}</option> }
                 </app-select>
@@ -68,8 +76,8 @@
                 @else if (categoryLookup().status === 'success' && !categoryLookup().options.length) { <span class="product-error" role="status">No categories available.</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-subcategory">Sub Category <b>*</b></label>
-                <app-select class="product-control" inputId="product-subcategory" name="subcategory" size="compact" [value]="valueFor('subcategory')" [disabled]="!valueFor('category') || lookupDisabled(subcategoryLookup())" [ariaInvalid]="!!fieldError('subcategory')" (valueChange)="updateSubcategory($event)">
+                <label class="product-label" [for]="fieldId('product-subcategory')">Sub Category <b>*</b></label>
+                <app-select class="product-control" [inputId]="fieldId('product-subcategory')" name="subcategory" size="compact" [value]="valueFor('subcategory')" [disabled]="!valueFor('category') || lookupDisabled(subcategoryLookup())" [ariaInvalid]="!!fieldError('subcategory')" (valueChange)="updateSubcategory($event)">
                   <option value="" disabled>{{ !valueFor('category') ? 'Select category first' : subcategoryLookup().status === 'loading' ? 'Loading subcategories…' : 'Select sub category' }}</option>
                   @for (subcategory of subcategoryLookup().options; track subcategory.id) { <option [value]="subcategory.id">{{ subcategory.label }}</option> }
                 </app-select>
@@ -78,8 +86,8 @@
                 @else if (subcategoryLookup().status === 'success' && valueFor('category') && !subcategoryLookup().options.length) { <span class="product-error" role="status">No subcategories available for this category.</span> }
               </div>
               <div class="col-12">
-                <label class="product-label" for="product-brand">Brand <b>*</b></label>
-                <app-select class="product-control" inputId="product-brand" name="brand" size="compact" [value]="valueFor('brand')" [disabled]="!valueFor('subcategory') || lookupDisabled(brandLookup())" [ariaInvalid]="!!fieldError('brand')" (valueChange)="updateValue('brand', $event)">
+                <label class="product-label" [for]="fieldId('product-brand')">Brand <b>*</b></label>
+                <app-select class="product-control" [inputId]="fieldId('product-brand')" name="brand" size="compact" [value]="valueFor('brand')" [disabled]="!valueFor('subcategory') || lookupDisabled(brandLookup())" [ariaInvalid]="!!fieldError('brand')" (valueChange)="updateValue('brand', $event)">
                   <option value="" disabled>{{ !valueFor('subcategory') ? 'Select subcategory first' : brandLookup().status === 'loading' ? 'Loading brands…' : 'Select brand' }}</option>
                   @for (brand of brandLookup().options; track brand.id) { <option [value]="brand.id">{{ brand.label }}</option> }
                 </app-select>
@@ -88,8 +96,8 @@
                 @else if (brandLookup().status === 'success' && valueFor('subcategory') && !brandLookup().options.length) { <span class="product-error" role="status">No brands available for this subcategory.</span> }
               </div>
               <div class="col-12">
-                <label class="product-label" for="product-description">Product Description <b>*</b></label>
-                <app-textarea class="product-control" inputId="product-description" name="description" placeholder="Enter product description" [rows]="3" [value]="valueFor('description')" [ariaInvalid]="!!fieldError('description')" (valueInput)="updateValue('description', $event)" />
+                <label class="product-label" [for]="fieldId('product-description')">Product Description <b>*</b></label>
+                <app-textarea class="product-control" [inputId]="fieldId('product-description')" name="description" placeholder="Enter product description" [rows]="3" [value]="valueFor('description')" [ariaInvalid]="!!fieldError('description')" (valueInput)="updateValue('description', $event)" />
                 @if (fieldError('description'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
             </div>
@@ -102,40 +110,65 @@
               Only the product's own media (never a variant's images).
               CHANGED: no "Add images / Add videos": the backend has no route that adds media to a saved product
               (products/images/insert is a 404), and Update Product sends the details only.
+              CHANGED: for an Admin and a Seller login. Replace picks a new file for one saved image or video (shown in its
+              place with "New", Undo drops it); Update Product uploads every picked file with its own record ID. Delete
+              stays the Admin's, at once after its confirmation. A Seller's PRODUCT_IMAGE without an image record can
+              still be replaced (it goes to S3 and products/update, as before).
+              CHANGED: a tick on each image and video, and "Replace selected" picks the files of all the ticked ones at
+              once (one file each, matched in file-name order). Update Product sends all picked images in one request and
+              all picked videos in another. The PRODUCT_IMAGE without an image record is replaced for an Admin too (S3 +
+              products/update); it has no Delete.
+              CHANGED: still no Add images / Add videos (they were back for a while, on products/images|videos/insert,
+              which the backend does not have: a 404). Edit replaces and deletes saved media only.
             -->
-            @if (multipleMedia()) {
             <div class="edit-media" [attr.aria-busy]="mediaRefresh() === 'loading'">
               @if (mediaRefresh() === 'loading') {
                 <p class="edit-media__status" role="status"><app-loading-spinner /> Refreshing images and videos…</p>
               } @else if (mediaRefresh() === 'error') {
                 <p class="product-error edit-media__status" role="alert">The images and videos could not be refreshed. <button type="button" class="product-lookup-retry" (click)="refreshMedia()">Retry</button></p>
               }
+              <!-- CHANGED: the alert gives the server's reason (status and its own words); it was only in a toast. -->
+              @if (failedReplacementCount(); as failed) {
+                <p class="product-error edit-media__status" role="alert">{{ failed === 1 ? '1 new file was' : failed + ' new files were' }} not uploaded (marked “Not replaced”). {{ failedReplacementReasons() }} Update the product again to retry, or use Undo to keep the saved file.</p>
+              }
 
-              <div class="edit-media__section" role="group" aria-labelledby="product-images-label">
+              <div class="edit-media__section" role="group" [attr.aria-labelledby]="fieldId('product-images-label')">
                 <div class="edit-media__head">
-                  <span class="product-label" id="product-images-label">Product Images <b>*</b></span>
-                  <small>{{ savedImages().length }} saved</small>
+                  <span class="product-label" [id]="fieldId('product-images-label')">Product Images <b>*</b></span>
+                  <small>{{ savedImages().length }} saved@if (imageReplacementCount(); as count) { · {{ count }} to replace}</small>
                 </div>
                 @if (savedImages().length) {
                   <ul class="saved-grid" aria-label="Saved product images">
                     @for (image of savedImages(); track mediaKey('image', image); let index = $index) {
-                      <li class="saved-grid__item" [class.is-busy]="busyMedia() === mediaKey('image', image)">
+                      @let key = mediaKey('image', image);
+                      @let replacement = replacementFor('image', image);
+                      <li class="saved-grid__item" [class.is-busy]="busyMedia().has(key)" [class.is-pending]="!!replacement" [class.is-selected]="isSelected('image', image)">
                         <span class="saved-grid__preview">
-                          @if (imageDisplay.src(image); as src) {
+                          @if (replacement) {
+                            <img [src]="replacement.preview" [alt]="'New file for product image ' + (index + 1)" (error)="replacementPreviewFailed('image', image)" />
+                            <span class="saved-grid__badge" [class.saved-grid__badge--error]="!!replacement.error" [title]="replacement.error ?? replacement.file.name">{{ replacement.error ? 'Not replaced' : 'New' }}</span>
+                          } @else if (imageDisplay.src(image); as src) {
                             <img [src]="src" [alt]="'Product image ' + (index + 1)" (error)="imageDisplay.failed(image, src)" />
                           } @else if (imageDisplay.loading(image)) {
                             <app-loading-spinner />
                           } @else {
                             <span class="saved-grid__missing">Not available</span>
                           }
-                          @if (busyMedia() === mediaKey('image', image)) {
-                            <span class="saved-grid__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Saving image {{ index + 1 }}…</span></span>
+                          @if (canReplace('image', image)) {
+                            <input type="checkbox" class="saved-grid__select" [checked]="isSelected('image', image)" [disabled]="mediaLocked()" [attr.aria-label]="'Select product image ' + (index + 1)" (change)="toggleSelected('image', image, $event)" />
+                          }
+                          @if (busyMedia().has(key)) {
+                            <span class="saved-grid__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Uploading image {{ index + 1 }}…</span></span>
                           }
                         </span>
-                        @if (image.id !== null) {
+                        @if (canReplace('image', image)) {
                           <span class="saved-grid__actions">
-                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="imageTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product image ' + (index + 1)" (change)="replaceSavedMedia('image', image, $event)" /></label>
-                            <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked() || !canDeleteImage()" [attr.aria-label]="'Delete product image ' + (index + 1)" [title]="canDeleteImage() ? '' : 'The only image cannot be deleted. Use Replace to change it.'" (click)="askDeleteMedia('image', image, index)">Delete</button>
+                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="imageTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product image ' + (index + 1)" (change)="pickReplacement('image', image, $event)" /></label>
+                            @if (replacement) {
+                              <button type="button" class="saved-grid__action" [disabled]="mediaLocked()" [attr.aria-label]="'Undo the new file for product image ' + (index + 1)" (click)="undoReplacement('image', image)">Undo</button>
+                            } @else if (canDeleteMedia() && image.id !== null) {
+                              <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked() || !canDeleteImage()" [attr.aria-label]="'Delete product image ' + (index + 1)" [title]="canDeleteImage() ? '' : 'The only image cannot be deleted. Use Replace to change it.'" (click)="askDeleteMedia('image', image, index)">Delete</button>
+                            }
                           </span>
                         } @else {
                           <span class="saved-grid__note" title="Saved before images had their own records, so it cannot be replaced or deleted here.">Main image</span>
@@ -146,30 +179,61 @@
                 } @else if (mediaRefresh() !== 'loading') {
                   <p class="edit-media__empty">No saved images.</p>
                 }
-                <small class="media-hint">Replace changes one image at once (PNG, JPG or WEBP, max 5 MB).@if (savedImages().length === 1 && savedImages()[0].id !== null) { The only image cannot be deleted.} New images cannot be added to a saved product yet.</small>
+                @if (savedImages().length) {
+                  <div class="edit-media__bulk">
+                    <label class="saved-grid__action" [class.is-disabled]="mediaLocked() || !selectedImageCount()">Replace selected ({{ selectedImageCount() }})<input type="file" multiple [accept]="imageTypes" [disabled]="mediaLocked() || !selectedImageCount()" [attr.aria-label]="'Choose new files for the ' + selectedImageCount() + ' selected images'" (change)="pickSelectedReplacements('image', $event)" /></label>
+                    @if (selectedImageCount()) {
+                      <button type="button" class="saved-grid__action" [disabled]="mediaLocked()" (click)="clearSelection('image')">Clear selection</button>
+                    }
+                  </div>
+                }
+                <!-- CHANGED: no Add images (no backend route adds images to a saved product). -->
+                <small class="media-hint">Replace changes one image. To change several at once, tick them, then Replace selected and choose one file for each (matched in file-name order). PNG, JPG or WEBP, max 5 MB each; uploaded when you update the product.@if (canDeleteMedia() && savedImages().length === 1 && savedImages()[0].id !== null) { The only image cannot be deleted.}</small>
+                @if (imageError()) { <span class="product-error" role="alert">{{ imageError() }}</span> }
               </div>
 
-              <div class="edit-media__section" role="group" aria-labelledby="product-videos-label">
+              <div class="edit-media__section" role="group" [attr.aria-labelledby]="fieldId('product-videos-label')">
                 <div class="edit-media__head">
-                  <span class="product-label" id="product-videos-label">Product Videos <span class="optional-label">(Optional)</span></span>
-                  <small>{{ savedVideos().length }} saved</small>
+                  <span class="product-label" [id]="fieldId('product-videos-label')">Product Videos <span class="optional-label">(Optional)</span></span>
+                  <small>{{ savedVideos().length }} saved@if (videoReplacementCount(); as count) { · {{ count }} to replace}</small>
                 </div>
                 @if (savedVideos().length) {
                   <ul class="saved-videos" aria-label="Saved product videos">
                     @for (video of savedVideos(); track mediaKey('video', video); let index = $index) {
-                      <li class="saved-videos__item" [class.is-busy]="busyMedia() === mediaKey('video', video)">
-                        @if (video.url) {
+                      @let key = mediaKey('video', video);
+                      @let replacement = replacementFor('video', video);
+                      <li class="saved-videos__item" [class.is-busy]="busyMedia().has(key)" [class.is-pending]="!!replacement" [class.is-selected]="isSelected('video', video)">
+                        @if (canReplace('video', video)) {
+                          <input type="checkbox" class="saved-videos__select" [checked]="isSelected('video', video)" [disabled]="mediaLocked()" [attr.aria-label]="'Select product video ' + (index + 1)" (change)="toggleSelected('video', video, $event)" />
+                        }
+                        @if (replacement) {
+                          @if (replacement.previewFailed) {
+                            <span class="saved-videos__player saved-videos__player--missing">No preview</span>
+                          } @else {
+                            <video class="saved-videos__player" [src]="replacement.preview" controls preload="metadata" [attr.aria-label]="'New file for product video ' + (index + 1)" (error)="replacementPreviewFailed('video', video)"></video>
+                          }
+                        } @else if (video.url) {
                           <video class="saved-videos__player" [src]="video.url" controls preload="metadata" [attr.aria-label]="'Product video ' + (index + 1)"></video>
                         } @else {
                           <span class="saved-videos__player saved-videos__player--missing">Not available</span>
                         }
-                        <span class="saved-videos__name" [title]="video.path">Video {{ index + 1 }}@if (video.path) {<small>{{ fileName(video.path) }}</small>}</span>
-                        @if (busyMedia() === mediaKey('video', video)) {
-                          <span class="saved-videos__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Saving video {{ index + 1 }}…</span></span>
-                        } @else if (video.id !== null) {
+                        <span class="saved-videos__name" [title]="replacement ? (replacement.error ?? replacement.file.name) : video.path">Video {{ index + 1 }}
+                          @if (replacement) {
+                            <small><span class="saved-grid__badge saved-grid__badge--inline" [class.saved-grid__badge--error]="!!replacement.error">{{ replacement.error ? 'Not replaced' : 'New' }}</span> {{ replacement.file.name }}</small>
+                          } @else if (video.path) {
+                            <small>{{ fileName(video.path) }}</small>
+                          }
+                        </span>
+                        @if (busyMedia().has(key)) {
+                          <span class="saved-videos__busy" role="status"><app-loading-spinner /><span class="visually-hidden">Uploading video {{ index + 1 }}…</span></span>
+                        } @else if (canReplace('video', video)) {
                           <span class="saved-grid__actions saved-videos__actions">
-                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="videoTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product video ' + (index + 1)" (change)="replaceSavedMedia('video', video, $event)" /></label>
-                            <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked()" [attr.aria-label]="'Delete product video ' + (index + 1)" (click)="askDeleteMedia('video', video, index)">Delete</button>
+                            <label class="saved-grid__action" [class.is-disabled]="mediaLocked()">Replace<input type="file" [accept]="videoTypes" [disabled]="mediaLocked()" [attr.aria-label]="'Replace product video ' + (index + 1)" (change)="pickReplacement('video', video, $event)" /></label>
+                            @if (replacement) {
+                              <button type="button" class="saved-grid__action" [disabled]="mediaLocked()" [attr.aria-label]="'Undo the new file for product video ' + (index + 1)" (click)="undoReplacement('video', video)">Undo</button>
+                            } @else if (canDeleteMedia()) {
+                              <button type="button" class="saved-grid__action saved-grid__action--danger" [disabled]="mediaLocked()" [attr.aria-label]="'Delete product video ' + (index + 1)" (click)="askDeleteMedia('video', video, index)">Delete</button>
+                            }
                           </span>
                         } @else {
                           <span class="saved-grid__note" title="Saved before videos had their own records, so it cannot be replaced or deleted here.">Main video</span>
@@ -180,62 +244,20 @@
                 } @else if (mediaRefresh() !== 'loading') {
                   <p class="edit-media__empty">No saved videos.</p>
                 }
-                <small class="media-hint">Replace changes one video at once (MP4 or MOV, max 20 MB). New videos cannot be added to a saved product yet.</small>
-              </div>
-            </div>
-            } @else {
-            <div class="row g-2">
-              <!-- CHANGED: change/remove one image, like the video controls next to it. -->
-              <div class="col-12 col-sm-6">
-                <span class="product-label">Product Image <b>*</b></span>
-                @if (hasProductImage()) {
-                  <div class="video-row">
-                    <span class="media-thumb">
-                      @if (activeImage(); as image) { <img [src]="image.src" alt="" /> }
-                      @else { <span class="media-thumb__placeholder" aria-hidden="true">{{ savedImage()?.status === 'loading' ? '…' : '!' }}</span> }
-                    </span>
-                    <span class="video-actions">
-                      @if (saveStage() === 'uploading') {
-                        <span role="status">Uploading image…</span>
-                      } @else {
-                        <label class="video-actions__change">Change image<input type="file" [accept]="imageTypes" [disabled]="isSubmitting()" (change)="onImagesPicked($event)" /></label>
-                        <button type="button" class="video-actions__remove" [disabled]="isSubmitting()" (click)="removeImage()">{{ selectedImage() ? 'Discard new image' : 'Remove' }}</button>
-                      }
-                    </span>
-                  </div>
-                } @else {
-                  <label class="gallery-add gallery-add--sm" aria-label="Add product image">
-                    <span aria-hidden="true">+</span>
-                    <input type="file" [accept]="imageTypes" [disabled]="isSubmitting()" (change)="onImagesPicked($event)" />
-                  </label>
-                }
-                <small class="media-hint">PNG, JPG or WEBP, max 5 MB.</small>
-                @if (attemptedSave() && !hasProductImage() && !imageError()) { <span class="product-error">Please upload a product image.</span> }
-                @if (imageError()) { <span class="product-error" role="alert">{{ imageError() }}</span> }
-              </div>
-              <div class="col-12 col-sm-6">
-                <span class="product-label">Product Video <span class="optional-label">(Optional)</span></span>
-                @if (hasVideo()) {
-                  <div class="video-row">
-                    @if (existingVideoUrl() && !videoRemoved() && !productVideo()) {
-                      <video class="existing-video-preview" [src]="existingVideoUrl()" controls [attr.aria-label]="'Product video: ' + videoLabel()"></video>
-                    } @else {
-                      <span class="media-thumb media-thumb--video" [title]="videoLabel()">
-                        <span class="media-thumb__play" aria-hidden="true"></span>
-                      </span>
+                @if (savedVideos().length) {
+                  <div class="edit-media__bulk">
+                    <label class="saved-grid__action" [class.is-disabled]="mediaLocked() || !selectedVideoCount()">Replace selected ({{ selectedVideoCount() }})<input type="file" multiple [accept]="videoTypes" [disabled]="mediaLocked() || !selectedVideoCount()" [attr.aria-label]="'Choose new files for the ' + selectedVideoCount() + ' selected videos'" (change)="pickSelectedReplacements('video', $event)" /></label>
+                    @if (selectedVideoCount()) {
+                      <button type="button" class="saved-grid__action" [disabled]="mediaLocked()" (click)="clearSelection('video')">Clear selection</button>
                     }
-                    <span class="video-actions">
-                      <label class="video-actions__change">Change video<input type="file" accept="video/mp4,video/quicktime" (change)="onVideoPicked($event)" /></label>
-                      <button type="button" class="video-actions__remove" (click)="removeVideo()">Remove</button>
-                    </span>
                   </div>
-                } @else {
-                  <app-file-upload inputId="product-video" name="productVideo" accept="video/mp4,video/quicktime" buttonLabel="Upload Video" appearance="accent-outline" (fileSelected)="setProductVideo($event)" />
                 }
-                @if (videoError()) { <span class="product-error">{{ videoError() }}</span> }
+                <!-- CHANGED: no Add videos (no backend route adds videos to a saved product). -->
+                <small class="media-hint">Replace changes one video. To change several at once, tick them, then Replace selected and choose one file for each (matched in file-name order). MP4 or MOV, max 20 MB each; uploaded when you update the product.</small>
+                <!-- CHANGED (new): why a picked video was refused. -->
+                @if (videoError()) { <span class="product-error" role="alert">{{ videoError() }}</span> }
               </div>
             </div>
-            }
           </section>
         </div>
 
@@ -245,13 +267,13 @@
             <h2>Pricing &amp; Inventory</h2>
             <div class="row g-2">
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-hsn">HSN Code <b>*</b></label>
-                <app-input class="product-control" inputId="product-hsn" name="hsnCode" placeholder="Enter HSN code" size="compact" [required]="true" [value]="valueFor('hsnCode')" [ariaInvalid]="!!fieldError('hsnCode')" (valueInput)="updateValue('hsnCode', $event)" />
+                <label class="product-label" [for]="fieldId('product-hsn')">HSN Code <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-hsn')" name="hsnCode" placeholder="Enter HSN code" size="compact" [required]="true" [value]="valueFor('hsnCode')" [ariaInvalid]="!!fieldError('hsnCode')" (valueInput)="updateValue('hsnCode', $event)" />
                 @if (fieldError('hsnCode'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-tax">Tax Rate <b>*</b></label>
-                <app-select class="product-control" inputId="product-tax" name="taxRate" size="compact" [required]="true" [value]="valueFor('taxRate')" [disabled]="lookupDisabled(taxRateLookup())" [ariaInvalid]="!!fieldError('taxRate')" (valueChange)="updateValue('taxRate', $event)">
+                <label class="product-label" [for]="fieldId('product-tax')">Tax Rate <b>*</b></label>
+                <app-select class="product-control" [inputId]="fieldId('product-tax')" name="taxRate" size="compact" [required]="true" [value]="valueFor('taxRate')" [disabled]="lookupDisabled(taxRateLookup())" [ariaInvalid]="!!fieldError('taxRate')" (valueChange)="updateValue('taxRate', $event)">
                   <option value="" disabled>{{ taxRateLookup().status === 'loading' ? 'Loading tax rates…' : 'Select tax rate' }}</option>
                   @for (rate of taxRateLookup().options; track rate.id) { <option [value]="rate.id">{{ rate.label }}</option> }
                 </app-select>
@@ -260,34 +282,34 @@
                 @else if (taxRateLookup().status === 'success' && !taxRateLookup().options.length) { <span class="product-error" role="status">No tax rates available.</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-price">Selling Price <b>*</b></label>
-                <app-input class="product-control" inputId="product-price" name="sellingPrice" type="number" min="0" placeholder="Enter selling price" size="compact" [required]="true" [value]="valueFor('sellingPrice')" [ariaInvalid]="!!fieldError('sellingPrice')" (valueInput)="updateValue('sellingPrice', $event)" />
+                <label class="product-label" [for]="fieldId('product-price')">Selling Price <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-price')" name="sellingPrice" type="number" min="0" placeholder="Enter selling price" size="compact" [required]="true" [value]="valueFor('sellingPrice')" [ariaInvalid]="!!fieldError('sellingPrice')" (valueInput)="updateValue('sellingPrice', $event)" />
                 @if (fieldError('sellingPrice'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-mrp">MRP <b>*</b></label>
-                <app-input class="product-control" inputId="product-mrp" name="mrp" type="number" min="0" placeholder="Enter MRP" size="compact" [required]="true" [value]="valueFor('mrp')" [ariaInvalid]="!!fieldError('mrp')" (valueInput)="updateValue('mrp', $event)" />
+                <label class="product-label" [for]="fieldId('product-mrp')">MRP <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-mrp')" name="mrp" type="number" min="0" placeholder="Enter MRP" size="compact" [required]="true" [value]="valueFor('mrp')" [ariaInvalid]="!!fieldError('mrp')" (valueInput)="updateValue('mrp', $event)" />
                 @if (fieldError('mrp'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
                 <!-- CHANGED: DISCOUNT is an amount (e.g. PRICE 2499, SELLING_PRICE 1799, DISCOUNT 700), as on Add Product; it said "%" (max 100). -->
-                <label class="product-label" for="product-discount">Discount Amount</label>
-                <app-input class="product-control" inputId="product-discount" name="discount" type="number" min="0" placeholder="Enter discount amount" size="compact" [value]="valueFor('discount')" [ariaInvalid]="!!fieldError('discount')" (valueInput)="updateValue('discount', $event)" />
+                <label class="product-label" [for]="fieldId('product-discount')">Discount Amount</label>
+                <app-input class="product-control" [inputId]="fieldId('product-discount')" name="discount" type="number" min="0" placeholder="Enter discount amount" size="compact" [value]="valueFor('discount')" [ariaInvalid]="!!fieldError('discount')" (valueInput)="updateValue('discount', $event)" />
                 @if (fieldError('discount'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-stock">Stock Quantity <b>*</b></label>
-                <app-input class="product-control" inputId="product-stock" name="stockQuantity" type="number" min="0" placeholder="Enter stock quantity" size="compact" [required]="true" [value]="valueFor('stockQuantity')" [ariaInvalid]="!!fieldError('stockQuantity')" (valueInput)="updateValue('stockQuantity', $event)" />
+                <label class="product-label" [for]="fieldId('product-stock')">Stock Quantity <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-stock')" name="stockQuantity" type="number" min="0" placeholder="Enter stock quantity" size="compact" [required]="true" [value]="valueFor('stockQuantity')" [ariaInvalid]="!!fieldError('stockQuantity')" (valueInput)="updateValue('stockQuantity', $event)" />
                 @if (fieldError('stockQuantity'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-min-order">Minimum Order Qty <b>*</b></label>
-                <app-input class="product-control" inputId="product-min-order" name="minimumOrderQuantity" type="number" min="1" placeholder="Enter min order qty" size="compact" [required]="true" [value]="valueFor('minimumOrderQuantity')" [ariaInvalid]="!!fieldError('minimumOrderQuantity')" (valueInput)="updateValue('minimumOrderQuantity', $event)" />
+                <label class="product-label" [for]="fieldId('product-min-order')">Minimum Order Qty <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-min-order')" name="minimumOrderQuantity" type="number" min="1" placeholder="Enter min order qty" size="compact" [required]="true" [value]="valueFor('minimumOrderQuantity')" [ariaInvalid]="!!fieldError('minimumOrderQuantity')" (valueInput)="updateValue('minimumOrderQuantity', $event)" />
                 @if (fieldError('minimumOrderQuantity'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
-                <label class="product-label" for="product-max-order">Maximum Order Qty <b>*</b></label>
-                <app-input class="product-control" inputId="product-max-order" name="maximumOrderQuantity" type="number" min="1" placeholder="Enter max order qty" size="compact" [required]="true" [value]="valueFor('maximumOrderQuantity')" [ariaInvalid]="!!fieldError('maximumOrderQuantity')" (valueInput)="updateValue('maximumOrderQuantity', $event)" />
+                <label class="product-label" [for]="fieldId('product-max-order')">Maximum Order Qty <b>*</b></label>
+                <app-input class="product-control" [inputId]="fieldId('product-max-order')" name="maximumOrderQuantity" type="number" min="1" placeholder="Enter max order qty" size="compact" [required]="true" [value]="valueFor('maximumOrderQuantity')" [ariaInvalid]="!!fieldError('maximumOrderQuantity')" (valueInput)="updateValue('maximumOrderQuantity', $event)" />
                 @if (fieldError('maximumOrderQuantity'); as error) { <span class="product-error">{{ error }}</span> }
               </div>
             </div>
@@ -298,11 +320,11 @@
             <div class="row g-2">
               @for (field of dimensionFields; track field) {
                 <div class="col-6 col-sm-3">
-                  <label class="product-label" [for]="'product-' + field">
+                  <label class="product-label" [for]="fieldId('product-' + field)">
                     {{ field === 'weight' ? 'Weight (kg)' : (field === 'length' ? 'Length (cm)' : (field === 'width' ? 'Width (cm)' : 'Height (cm)')) }}
                     @if (field === 'weight' || field === 'length') { <b>*</b> }
                   </label>
-                  <app-input class="product-control" [inputId]="'product-' + field" [name]="field" type="number" min="0" size="compact" [value]="valueFor(field)" [ariaInvalid]="!!fieldError(field)" (valueInput)="updateValue(field, $event)" />
+                  <app-input class="product-control" [inputId]="fieldId('product-' + field)" [name]="field" type="number" min="0" size="compact" [value]="valueFor(field)" [ariaInvalid]="!!fieldError(field)" (valueInput)="updateValue(field, $event)" />
                   @if (fieldError(field); as error) { <span class="product-error">{{ error }}</span> }
                 </div>
               }
@@ -315,12 +337,18 @@
           </label>
 
           @if (saved()) { <p class="save-message" role="status">Product updated successfully.</p> }
+          <!-- CHANGED: none inside Edit Products (its Update all sends this product). -->
+          @if (!embedded()) {
           <footer class="product-actions">
             <app-button class="edit-cancel-button" variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="cancel()">Cancel</app-button>
             <!-- CHANGED: says what the update waits for (the details, then an Admin's new images and videos). -->
             <!-- CHANGED: waits while an Admin's image or video is replaced, deleted or read again. -->
-            <app-button variant="accent" size="small" type="submit" [loading]="isSubmitting()" [disabled]="isSubmitting() || (multipleMedia() && mediaLocked())">{{ updateLabel() }}</app-button>
+            <!-- CHANGED: also sends the picked files, naming the request running ("Uploading 3 images…"); the same for both logins. -->
+            <app-button variant="accent" size="small" type="submit" [loading]="isSubmitting()" [disabled]="mediaLocked()">{{ updateLabel() }}</app-button>
           </footer>
+          } @else if (isSubmitting()) {
+            <p class="save-message" role="status">{{ updateLabel() }}</p>
+          }
         </div>
       </div>
     </form>
@@ -337,7 +365,7 @@
       <a class="btn btn-sm" routerLink="/admin/products/all">Back to all products</a>
     </section>
   }
-</main>
+</ng-template>
 
 <!-- CHANGED (new): confirmation before one saved image or video is deleted (laid out like Delete Product). Cancel, × and the backdrop send nothing. -->
 @if (mediaToDelete(); as target) {
@@ -348,7 +376,7 @@
           <h2 id="media-delete-title">Delete {{ target.kind === 'image' ? 'Image' : 'Video' }}</h2>
           <p id="media-delete-text">Delete {{ target.label }} of “{{ product()?.PRODUCT_NAME }}”?</p>
         </div>
-        <button type="button" class="media-delete-dialog__close" aria-label="Close" [disabled]="!!busyMedia()" (click)="cancelDeleteMedia()">×</button>
+        <button type="button" class="media-delete-dialog__close" aria-label="Close" [disabled]="mediaBusy()" (click)="cancelDeleteMedia()">×</button>
       </header>
       <p class="media-delete-dialog__warning">Only this {{ target.kind }} is deleted. The product, its other images and videos, and its variants' images are not changed. This cannot be undone.</p>
       <div class="media-delete-dialog__preview">
@@ -363,8 +391,8 @@
       </div>
       @if (mediaDeleteError()) { <p class="product-error" role="alert">{{ mediaDeleteError() }}</p> }
       <footer class="media-delete-dialog__actions">
-        <app-button variant="outline" size="small" [disabled]="!!busyMedia()" (clicked)="cancelDeleteMedia()">Cancel</app-button>
-        <app-button variant="danger" size="small" [loading]="!!busyMedia()" [disabled]="!!busyMedia()" (clicked)="confirmDeleteMedia()">{{ busyMedia() ? 'Deleting…' : 'Delete ' + (target.kind === 'image' ? 'Image' : 'Video') }}</app-button>
+        <app-button variant="outline" size="small" [disabled]="mediaBusy()" (clicked)="cancelDeleteMedia()">Cancel</app-button>
+        <app-button variant="danger" size="small" [loading]="mediaBusy()" [disabled]="mediaBusy()" (clicked)="confirmDeleteMedia()">{{ mediaBusy() ? 'Deleting…' : 'Delete ' + (target.kind === 'image' ? 'Image' : 'Video') }}</app-button>
       </footer>
     </section>
   </app-dialog>

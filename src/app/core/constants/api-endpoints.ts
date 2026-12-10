@@ -9,16 +9,21 @@ export const API_ENDPOINTS = {
     delete: 'products/delete',
     // CHANGED (new): a product's own images and videos (products/get IMAGES / VIDEOS), edited one by one on Admin Edit
     // Product. Never a variant's images (productVariants.images below).
-    // CHANGED: no insert route. products/images/insert answered 404 "Cannot POST" on dev (2026-12-09); the backend has
-    // no route that adds media to a saved product, so Edit Product only replaces and deletes.
+    // CHANGED: Edit Product replaces them for an Admin and a Seller login, all picked images in one request and all
+    // picked videos in another (each record ID with its file, in the same order); deleting stays the Admin's.
+    // CHANGED: no `insert`: the backend has no products/images|videos/insert (404 "Cannot POST"), so Edit never adds
+    // media (the user's decision, 2026-12-10).
     images: {
-      /** PUT multipart: PRODUCT_ID, PRODUCT_IMAGE_ID and the replacement file under `images`. */
+      /**
+       * PUT multipart: PRODUCT_ID once, then PRODUCT_IMAGE_IDS (one field, a JSON array such as "[10,12]") and the new
+       * files under the repeated `images` key, in the same order (the Nth file replaces the Nth ID).
+       */
       update: 'products/images/update',
       /** DELETE with JSON body `{ PRODUCT_ID, PRODUCT_IMAGE_ID }`. */
       delete: 'products/images/delete',
     },
     videos: {
-      /** PUT multipart: PRODUCT_ID, PRODUCT_VIDEO_ID and the replacement file under `videos`. */
+      /** PUT multipart: as images.update, with PRODUCT_VIDEO_ID repeated and the files under the repeated `videos` key. */
       update: 'products/videos/update',
       /** DELETE with JSON body `{ PRODUCT_ID, PRODUCT_VIDEO_ID }`. */
       delete: 'products/videos/delete',
