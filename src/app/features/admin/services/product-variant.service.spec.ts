@@ -147,6 +147,16 @@ describe('ProductVariantService.loadProductVariants', () => {
     ]);
   });
 
+  it('leaves the variant image empty when VARIANT_IMAGE and IMAGES are empty, ignoring generic IMAGE_URL fields', () => {
+    let variants: ProductVariant[] | undefined;
+    service.loadProductVariants(13).subscribe((result) => (variants = result));
+    http.expectOne(variantUrl(13, 0)).flush(success([
+      variantRow(23, { VARIANT_IMAGE: null, IMAGES: [], IMAGE_URL: 'products/other-product.jpg' }),
+    ]));
+
+    expect(variants?.[0]).toMatchObject({ imageUrl: '', imagePath: '', images: [] });
+  });
+
   // CHANGED (new): the size ID shopping_cart/insert sends as SIZE.
   it('reads the size ID from SIZE_ID, else a whole-number SIZE, and none from a size sent as text', () => {
     let variants: ProductVariant[] | undefined;

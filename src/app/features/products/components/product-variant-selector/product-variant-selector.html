@@ -47,13 +47,13 @@
   </div>
 }
 
-@if (cards().length) {
+@if (mainProduct() || cards().length) {
   <div class="variant-selector__group">
     <p class="variant-selector__label" id="variant-option-variant">
       Variant: <strong>{{ chosenName() || '-' }}</strong><span class="variant-selector__count"> ({{ cards().length }} available)</span>
     </p>
     <div class="variant-selector__cards" #cardStrip role="radiogroup" aria-labelledby="variant-option-variant">
-      @if (mainImage() && mainProduct()) {
+      @if (mainProduct()) {
         <button
           type="button"
           role="radio"
@@ -65,7 +65,11 @@
           [attr.title]="mainProduct()?.name"
           (click)="mainSelected.emit()"
         >
-          <img class="variant-selector__card-image" [src]="mainImage()" alt="" />
+          @if (mainImage()) {
+            <img class="variant-selector__card-image" [src]="mainImage()" alt="" />
+          } @else {
+            <span class="variant-selector__card-image" role="img" [attr.aria-label]="'No image for ' + (mainProduct()?.name ?? 'product')"></span>
+          }
           <span class="variant-selector__card-name">{{ mainProduct()?.name }}</span>
           <span class="variant-selector__card-price">{{ mainProduct()?.price | currency: 'INR' : 'symbol' : '1.0-0' }}</span>
           <span class="variant-selector__card-stock" [attr.data-tone]="mainProductStock()?.tone">
@@ -83,7 +87,11 @@
           [attr.aria-checked]="card.selected"
           (click)="select(card.variant)"
         >
-          <img class="variant-selector__card-image" [src]="card.image" alt="" (error)="hideImage(card.variant.id)" />
+          @if (card.image) {
+            <img class="variant-selector__card-image" [src]="card.image" alt="" (error)="hideImage(card.variant.id)" />
+          } @else {
+            <span class="variant-selector__card-image" role="img" [attr.aria-label]="'No image for ' + card.variant.name"></span>
+          }
           <span class="variant-selector__card-name">{{ card.variant.name }}</span>
           @if (card.options) { <span class="variant-selector__card-options" [title]="card.options">{{ card.options }}</span> }
           <span class="variant-selector__card-price">{{ card.variant.price | currency: 'INR' : 'symbol' : '1.0-0' }}</span>

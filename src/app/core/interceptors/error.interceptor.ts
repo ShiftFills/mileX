@@ -1,7 +1,7 @@
-import { HttpErrorResponse, HttpEvent, HttpInterceptorFn, HttpRequest } from '@angular/common/http';
+import { HttpErrorResponse, HttpEvent, HttpInterceptorFn, HttpRequest, HttpResponse } from '@angular/common/http';
 import { inject } from '@angular/core';
 import { Router } from '@angular/router';
-import { Observable, catchError, of, switchMap, throwError } from 'rxjs';
+import { Observable, catchError, mergeMap, of, switchMap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { APP_ROUTES } from '../constants/app-routes';
 import { API_BASE_URL, AUTH_API_BASE_URL } from '../config/api.config';
@@ -24,6 +24,14 @@ function sentAccessToken(req: HttpRequest<unknown>): string | undefined {
   return req.headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
 }
 
+/** Some API handlers report expired access tokens in a 200 response instead of HTTP 401. */
+function isExpiredAccessTokenResponse(event: HttpEvent<unknown>): event is HttpResponse<unknown> {
+  if (!(event instanceof HttpResponse) || typeof event.body !== 'object' || event.body === null) return false;
+  const body = event.body as Record<string, unknown>;
+  const message = body['message'] ?? body['MESSAGE'] ?? body['error'] ?? body['ERROR'];
+  return typeof message === 'string' && /access token.*(?:invalid|expired)|(?:invalid|expired).*access token/i.test(message);
+}
+
 /** Only a definite backend rejection of the refresh session may end the local session. */
 function isInvalidRefreshSession(error: unknown): boolean {
   if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) return true;
@@ -41,7 +49,7 @@ function isInvalidRefreshSession(error: unknown): boolean {
       })()
     : error instanceof Error ? error.message : '';
 
-  return /(?:refresh[\s_-]*token|session).*(?:expired|invalid|revoked|rejected)|(?:expired|invalid|revoked|rejected).*(?:refresh[\s_-]*token|session)/i
+  return /(?:refresh[\s_-]*token|session).*(?:expired|invalid|revoked|rejected)|(?:expired|invalid|revoked|rejected).*(?:refresh[\s_-]*token|session)|refreshed access token does not match the signed-in session/i
     .test(message);
 }
 
@@ -110,6 +118,8 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
     );
   };
 
+  // Tracks the one retry across both HTTP 401 responses and APIs that encode token expiry in a 200 body.
+  let retried = false;
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
       // The refresh request reports its own failure to the request that started it (above).
@@ -118,12 +128,28 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
       }
 
       const sentToken = sentAccessToken(req);
-      if (sentToken && auth.isAuthenticated()) return refreshAndRetry(error, sentToken);
+      if (sentToken && auth.isAuthenticated()) {
+        retried = true;
+        return refreshAndRetry(error, sentToken);
+      }
 
       // Requests intentionally sent without a bearer token (for example S3) cannot tell us that
       // the signed-in user's access token has expired.
       if (!auth.isAuthenticated()) redirectGuestFromProtectedPage();
       return throwError(() => error);
+    }),
+    mergeMap((event) => {
+      if (
+        retried || !isExpiredAccessTokenResponse(event) || loginUrls.has(req.url) || refreshUrls.has(req.url)
+      ) return of(event);
+
+      const sentToken = sentAccessToken(req);
+      if (!sentToken || !auth.isAuthenticated()) return of(event);
+      retried = true;
+      return refreshAndRetry(
+        new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', url: req.url, error: event.body }),
+        sentToken,
+      );
     }),
   );
 };

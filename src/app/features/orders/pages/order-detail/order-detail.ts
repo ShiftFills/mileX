@@ -89,12 +89,13 @@ function statusLabel(status: string): string {
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-/** CHANGED (new): the variant's own image when it has one, else the product's (S3 key or legacy URL). */
-function productImageSource(variant: ProductVariant | undefined, product: ProductDetails | null): ProductImageSource {
-  if (variant) {
-    const source = variantImageSource(variant);
-    if (source.imageKey || source.imageUrl) return source;
-  }
+/** A variant uses only its own image. A product-only order line uses PRODUCT_IMAGE. */
+function productImageSource(
+  variant: ProductVariant | undefined,
+  product: ProductDetails | null,
+  hasVariant: boolean,
+): ProductImageSource {
+  if (hasVariant) return variant ? variantImageSource(variant) : {};
   const productImage = product?.PRODUCT_IMAGE?.trim() ?? '';
   if (isS3ImageKey(productImage)) return { imageKey: productImage };
   const url = productImageUrl(productImage);
@@ -114,10 +115,10 @@ function orderItem(
     lineId: line.orderId,
     productId: line.productId,
     name: product?.PRODUCT_NAME.trim() || null,
-    // The variant's own image shows the colour/style that was ordered; else the product image.
+    // A variant line uses only its own image; product-only lines use the product image.
     // CHANGED: S3 keys (VARIANT_IMAGE / PRODUCT_IMAGE) are kept as keys and shown as signed URLs; before, an S3
     // PRODUCT_IMAGE became the broken relative URL "/products/<file>".
-    image: productImageSource(variant, product),
+    image: productImageSource(variant, product, line.productVariantId !== null && line.productVariantId !== undefined),
     variant: variant ? variantOptionsLabel(variant) || variantText(variant.name) : '',
     quantity: line.quantity,
     unitPrice: line.subtotal !== null && line.quantity > 0 ? Math.round((line.subtotal / line.quantity) * 100) / 100 : null,

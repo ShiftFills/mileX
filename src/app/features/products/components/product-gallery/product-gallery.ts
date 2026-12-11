@@ -55,8 +55,13 @@ export class ProductGallery {
   });
 
   /** The image shown in the big image area (null: the placeholder). */
-  // CHANGED (new)
-  protected readonly shownImage = computed(() => this.visibleImages()[this.index()] ?? null);
+  // Resolve the parent-selected URL against the current list directly. This keeps the main image in sync with a
+  // selected product thumbnail when product media arrives asynchronously or the gallery switches from variants.
+  protected readonly shownImage = computed(() => {
+    const images = this.visibleImages();
+    const active = this.activeImage();
+    return (active && images.includes(active) ? active : images[this.index()]) ?? null;
+  });
 
   // CHANGED: reports the image moved to (imagePick).
   protected step(delta: number): void {

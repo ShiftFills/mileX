@@ -208,18 +208,18 @@ describe('OrderList', () => {
       expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed('variants/white-shirt.png'));
     });
 
-    it('shows the product image when the ordered variant has none', async () => {
+    it('keeps the image empty when the ordered variant has none', async () => {
       await render(ordersResponse(1), productWithS3Image, variantsResponse(null));
 
-      await flushImage(PRODUCT_KEY);
-      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+      http.expectNone(`/api/s3/images/${PRODUCT_KEY}`);
+      expect(root.querySelector('.my-order__items img')).toBeNull();
     });
 
-    it('shows the product image, with the usual toast, when the variants cannot be read', async () => {
+    it('keeps the variant image empty, with the usual toast, when the variants cannot be read', async () => {
       await render(ordersResponse(1), productWithS3Image, { status: 'FAILED', message: 'Variants are unavailable.' });
 
-      await flushImage(PRODUCT_KEY);
-      expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+      http.expectNone(`/api/s3/images/${PRODUCT_KEY}`);
+      expect(root.querySelector('.my-order__items img')).toBeNull();
       expect(TestBed.inject(ToastService).current()?.message).toBe(
         'Some product details could not be loaded. Order totals are still available.',
       );

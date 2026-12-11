@@ -335,6 +335,9 @@ export const API_ENDPOINTS = {
     // (the access token identifies the customer); REASON_ID from return_reason/get.
     insert: 'return_request',
   },
+  returnRequestCounts: {
+    get: 'return_count/count',
+  },
   paymentMethod: {
     get: 'payment_method/get',
   },

@@ -72,15 +72,18 @@ function imageUrl(value: unknown): string {
 }
 
 /**
- * The image of a cart row: its variant's VARIANT_IMAGE when the variant has one, so the cart and checkout show the
- * option the customer chose; otherwise the product's PRODUCT_IMAGE. An S3 key is kept as `imageKey` (the page loads
- * its signed URL, `imageUrl` is then the stock image); anything else becomes its storefront URL.
+ * The image of a cart row: a variant uses only its own VARIANT_IMAGE; a main-product row uses PRODUCT_IMAGE. An S3 key
+ * is kept as `imageKey` (the page loads its signed URL, `imageUrl` is then the stock placeholder); otherwise it is a
+ * storefront URL. A variant without an image uses the placeholder rather than the product's image.
  */
 // CHANGED (new): the rows showed PRODUCT_IMAGE only, so every variant of a product showed the product's image.
-function rowImage(record: Record<string, unknown>): { imageKey?: string; imageUrl: string } {
+function rowImage(record: Record<string, unknown>, hasVariant: boolean): { imageKey?: string; imageUrl: string } {
   const variantImage = variantImageSource({ imagePath: text(record['VARIANT_IMAGE']) ?? '' });
-  if (variantImage.imageKey) return { imageKey: variantImage.imageKey, imageUrl: FALLBACK_IMAGE };
-  if (variantImage.imageUrl) return { imageUrl: variantImage.imageUrl };
+  if (hasVariant) {
+    if (variantImage.imageKey) return { imageKey: variantImage.imageKey, imageUrl: FALLBACK_IMAGE };
+    if (variantImage.imageUrl) return { imageUrl: variantImage.imageUrl };
+    return { imageUrl: FALLBACK_IMAGE };
+  }
   // CHANGED (new): an S3 key is kept as imageKey (the page loads its signed URL) instead of being turned into
   // the broken relative URL "/products/<file>". Legacy paths ("uploads/products/...") keep their URL as before.
   const productImage = text(record['PRODUCT_IMAGE']);
@@ -160,8 +163,8 @@ function mapCartItem(value: unknown): CartItem {
     variant?.material,
   ].filter(Boolean).join(' · ');
   const description = text(value['PRODUCT_DESCRIPTION']);
-  // CHANGED: the variant's image when it has one, else the product's (rowImage).
-  const { imageKey, imageUrl: rowImageUrl } = rowImage(value);
+  // A variant row shows only its variant image; a missing variant image stays an empty placeholder.
+  const { imageKey, imageUrl: rowImageUrl } = rowImage(value, variant !== undefined);
   const product: Product = {
     id: String(productId),
     name,

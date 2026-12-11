@@ -2,15 +2,22 @@
   <app-page-heading heading="Return Request" subtitle="View and manage all product return requests in one place.">
   <!-- CHANGED: the Seller return request API has no day/status/reason filters, so those controls are Admin-only. -->
   @if (!isSeller) {
-  <app-date-range-filter inputId="return-date-range" [value]="range()" (valueChange)="setRange($event)" />
+  <app-date-range-filter inputId="return-date-range" [options]="rangeOptions()" [value]="range()"
+    [disabled]="dateFilterLoadStatus() !== 'success'" (valueChange)="setRange($event)" />
   }
     <!-- CHANGED: an Admin's export calls the export API with the table's filters (spinner and "Exporting…" meanwhile);
          a Seller's is still the CSV of the requests shown. -->
     <app-export-button [label]="exporting() ? 'Exporting…' : 'Export'" [loading]="exporting()" (exported)="exportRequests()" />
   </app-page-heading>
+  @if (!isSeller && dateFilterLoadStatus() === 'error') {
+    <div class="admin-list-filter-error mb-3" role="alert">
+      <span>{{ dateFilterLoadError() }}</span>
+      <button type="button" class="btn btn-link btn-sm" (click)="retryDateFilters()">Retry date ranges</button>
+    </div>
+  }
 
   <section class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-2 g-md-3 mb-3" aria-label="Return request summary">
-    @for (stat of stats; track stat.label) {
+    @for (stat of stats(); track stat.label) {
       <div class="col">
         <app-stat-card
           [label]="stat.label" [value]="stat.value" [trend]="stat.trend"
@@ -19,6 +26,16 @@
       </div>
     }
   </section>
+  @if (!isSeller) {
+    @if (countLoadStatus() === 'loading') {
+      <div class="small text-muted mb-3" role="status">Loading return request counts…</div>
+    } @else if (countLoadStatus() === 'error') {
+      <div class="admin-list-filter-error mb-3" role="alert">
+        <span>{{ countLoadError() }}</span>
+        <button type="button" class="btn btn-link btn-sm" (click)="retryCounts()">Retry counts</button>
+      </div>
+    }
+  }
 
   <section appCard class="admin-list-panel" aria-label="Return requests">
     <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 gap-md-3 py-2">

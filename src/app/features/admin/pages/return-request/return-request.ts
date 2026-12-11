@@ -20,12 +20,13 @@ import { EMPTY, Observable, Subscription, catchError, defer, distinctUntilChange
 import { AuthService } from '@core/services/auth.service';
 import { SearchService, moduleRecordIds } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
-import { OrderService, isReturnType, shippingStatusLabel } from '@features/orders/services/order.service';
+import { OrderService, ReturnRequestCounts, isReturnType, shippingStatusLabel } from '@features/orders/services/order.service';
+import { DateFilterOption, SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { Badge, BadgeTone } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
-import { DateRangeFilter } from '@shared/components/date-range-filter/date-range-filter';
+import { DateRangeFilter, DateRangeOption } from '@shared/components/date-range-filter/date-range-filter';
 import { Dialog } from '@shared/components/dialog/dialog';
 import { ExportButton } from '@shared/components/export-button/export-button';
 import { Input } from '@shared/components/input/input';
@@ -156,6 +157,7 @@ function titleCase(value: string): string {
 export class ReturnRequest {
   private readonly orderService = inject(OrderService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
+  private readonly dateFilterService = inject(SellerVerificationService);
   // CHANGED (new): the global search (GET search, its RETURNS).
   private readonly searchService = inject(SearchService);
   private readonly toast = inject(ToastService);
@@ -168,7 +170,20 @@ export class ReturnRequest {
   // day/status/reason filters, so those controls are hidden for Sellers; Admins are unchanged.
   protected readonly isSeller = inject(AuthService).user()?.userType?.trim().toUpperCase() === 'SELLER';
   protected readonly pageSize = PAGE_SIZE;
-  protected readonly stats = STATS;
+  protected readonly rangeOptions = signal<readonly DateRangeOption[]>([]);
+  protected readonly dateFilterLoadStatus = signal<LoadStatus>('loading');
+  protected readonly dateFilterLoadError = signal('');
+  private readonly dateFilterRetry = signal(0);
+  private readonly returnCounts = signal<ReturnRequestCounts | null>(null);
+  protected readonly countLoadStatus = signal<LoadStatus>('loading');
+  protected readonly countLoadError = signal('');
+  protected readonly stats = computed(() => {
+    const counts = this.returnCounts();
+    const values = counts
+      ? [counts.totalRequests, counts.pending, counts.approved, counts.inTransit, counts.rejected]
+      : null;
+    return STATS.map((stat, index) => ({ ...stat, value: values ? String(values[index]) : '—' }));
+  });
 
   protected readonly tableRows = signal<readonly ReturnRequestRow[]>([]);
   protected readonly totalRecords = signal(0);
@@ -200,7 +215,7 @@ export class ReturnRequest {
   protected readonly query = signal('');
   protected readonly statusId = signal(ALL_FILTER);
   protected readonly reasonId = signal(ALL_FILTER);
-  protected readonly range = signal('30');
+  protected readonly range = signal('');
   protected readonly page = signal(1);
   /** CHANGED (new): the table's sort (null: the API's order). */
   protected readonly sort = signal<{ key: SortKey; direction: SortDirection } | null>(null);
@@ -209,6 +224,7 @@ export class ReturnRequest {
   });
   private readonly pageRequest = computed(() => ({
     days: Number(this.range()),
+    dateFiltersReady: this.isSeller || this.dateFilterLoadStatus() === 'success',
     statusId: this.statusId(),
     reasonId: this.reasonId(),
     page: this.page(),
@@ -259,13 +275,14 @@ export class ReturnRequest {
     this.query,
     (term) => {
       const days = Number(this.range());
+      if (!this.isSeller && this.dateFilterLoadStatus() !== 'success') return EMPTY;
       const statusId = this.statusId();
       const reasonId = this.reasonId();
       return this.searchService.search(term).pipe(
         switchMap((results) => this.findReturnRequests(moduleRecordIds(results, 'RETURNS'), days, statusId, reasonId)),
       );
     },
-    { refreshOn: computed(() => `${this.range()}:${this.statusId()}:${this.reasonId()}`) },
+    { refreshOn: computed(() => `${this.range()}:${this.statusId()}:${this.reasonId()}:${this.dateFilterLoadStatus()}`) },
   );
   // CHANGED (new)
   protected readonly searchError = computed(() => {
@@ -429,6 +446,31 @@ export class ReturnRequest {
   constructor() {
     // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
     applySearchFromUrl((text) => this.applyQuery(text));
+    this.loadReturnCounts();
+    if (!this.isSeller) {
+      toObservable(this.dateFilterRetry)
+        .pipe(
+          switchMap(() => {
+            this.dateFilterLoadStatus.set('loading');
+            this.dateFilterLoadError.set('');
+            return defer(() => this.dateFilterService.getDateFilters()).pipe(
+              tap((filters) => this.applyDateFilters(filters)),
+              catchError((error: unknown) => {
+                this.rangeOptions.set([]);
+                this.dateFilterLoadStatus.set('error');
+                this.dateFilterLoadError.set(this.dateFilterService.getDateFilterErrorMessage(error));
+                this.toast.showError(this.dateFilterLoadError());
+                return EMPTY;
+              }),
+            );
+          }),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe();
+    } else {
+      this.range.set('30');
+      this.dateFilterLoadStatus.set('success');
+    }
     toObservable(this.statusRetry)
       .pipe(
         switchMap(() => {
@@ -504,12 +546,14 @@ export class ReturnRequest {
         distinctUntilChanged(
           (previous, current) =>
             previous.days === current.days &&
+            previous.dateFiltersReady === current.dateFiltersReady &&
             previous.statusId === current.statusId &&
             previous.reasonId === current.reasonId &&
             previous.page === current.page &&
             previous.retry === current.retry,
         ),
-        switchMap(({ days, statusId, reasonId, page }) => {
+        switchMap(({ days, dateFiltersReady, statusId, reasonId, page }) => {
+          if (!dateFiltersReady) return EMPTY;
           // CHANGED: a quiet read (after a status update) keeps the table on screen while it loads.
           const quiet = this.quietListing;
           this.quietListing = false;
@@ -600,10 +644,28 @@ export class ReturnRequest {
   }
 
   protected setRange(value: string): void {
-    const days = Number(value);
-    if (!Number.isSafeInteger(days) || days < 1 || days === Number(this.range())) return;
-    this.range.set(String(days));
+    const option = this.rangeOptions().find((candidate) => candidate.value === value);
+    if (!option || option.value === this.range()) return;
+    this.range.set(option.value);
     this.page.set(1);
+  }
+
+  protected retryDateFilters(): void {
+    this.dateFilterRetry.update((retry) => retry + 1);
+  }
+
+  private applyDateFilters(filters: readonly DateFilterOption[]): void {
+    const options = filters.map((filter) => ({ label: filter.label, value: String(filter.days) }));
+    this.rangeOptions.set(options);
+    const selected = filters.find((filter) => String(filter.days) === this.range()) ??
+      filters.find((filter) => filter.days === 30) ?? filters[0];
+    this.range.set(selected ? String(selected.days) : '');
+    if (!selected) {
+      this.dateFilterLoadStatus.set('error');
+      this.dateFilterLoadError.set('The date filter API returned no date ranges.');
+      return;
+    }
+    this.dateFilterLoadStatus.set('success');
   }
 
   protected setFilter(filter: 'status' | 'reason', event: Event): void {
@@ -637,6 +699,30 @@ export class ReturnRequest {
 
   protected retryRequests(): void {
     this.listingRetry.update((retry) => retry + 1);
+  }
+
+  protected retryCounts(): void {
+    this.loadReturnCounts();
+  }
+
+  private loadReturnCounts(): void {
+    if (this.isSeller) return;
+    this.countLoadStatus.set('loading');
+    this.countLoadError.set('');
+    defer(() => this.orderService.getReturnRequestCounts())
+      .pipe(
+        tap((counts) => {
+          this.returnCounts.set(counts);
+          this.countLoadStatus.set('success');
+        }),
+        catchError((error: unknown) => {
+          this.countLoadStatus.set('error');
+          this.countLoadError.set(this.errorMessage(error, 'Return request counts could not be loaded.'));
+          return EMPTY;
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe();
   }
 
   protected retryStatuses(): void {
@@ -761,6 +847,7 @@ export class ReturnRequest {
           this.closeActions();
           this.quietListing = true;
           this.listingRetry.update((retry) => retry + 1);
+          this.loadReturnCounts();
           // CHANGED (new): a search shown reads its requests again (with the status the backend set).
           this.search.retry();
         },
@@ -883,6 +970,7 @@ export class ReturnRequest {
       this.exportVisibleRequests();
       return;
     }
+    if (this.dateFilterLoadStatus() !== 'success') return;
     if (this.exporting()) return;
     this.exporting.set(true);
     this.orderService

@@ -10,6 +10,7 @@ import {
 } from '@shared/models';
 import { SearchResults, SearchService } from '@core/services/search.service';
 import { OrderExportFile, OrderService } from '@features/orders/services/order.service';
+import { DateFilterOption, SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { Observable, Subject, of, throwError } from 'rxjs';
 import type { MockInstance } from 'vitest';
@@ -67,6 +68,13 @@ const returnReasons: ReturnReasonOption[] = [
   { REASON_ID: 19, REASON: 'Product is unsuitable for my needs' },
   { REASON_ID: 20, REASON: 'Other' },
 ];
+const dateFilters: DateFilterOption[] = [
+  { id: 1, label: '7 Days', days: 7 },
+  { id: 2, label: '30 Days', days: 30 },
+  { id: 3, label: '60 Days', days: 60 },
+  { id: 4, label: '90 Days', days: 90 },
+  { id: 5, label: '180 Days', days: 180 },
+];
 
 function makeReturnRequest(overrides: Partial<ReturnRequestRow> = {}): ReturnRequestRow {
   return {
@@ -105,6 +113,7 @@ describe('ReturnRequest', () => {
     getOrderStatuses: ReturnType<typeof vi.fn>;
     getReturnReasons: ReturnType<typeof vi.fn>;
     getReturnRequests: ReturnType<typeof vi.fn>;
+    getReturnRequestCounts: ReturnType<typeof vi.fn>;
     getSellerReturnRequests: ReturnType<typeof vi.fn>;
     // CHANGED (new)
     getShippingStatuses: ReturnType<typeof vi.fn>;
@@ -119,6 +128,10 @@ describe('ReturnRequest', () => {
   // CHANGED (new): the screen picks the Admin or Seller API from the logged-in role (Admin by default).
   let userType: string;
   let sellerOnboarding: { getCurrentSellerId: ReturnType<typeof vi.fn> };
+  let dateFilterService: {
+    getDateFilters: ReturnType<typeof vi.fn>;
+    getDateFilterErrorMessage: ReturnType<typeof vi.fn>;
+  };
   // CHANGED (new): the global search (GET search, its RETURNS).
   let searchApi: ReturnType<typeof vi.fn>;
   const returnsFound = (ids: number[]): SearchResults => ({
@@ -136,6 +149,7 @@ describe('ReturnRequest', () => {
       getOrderStatuses: vi.fn(() => of(orderStatuses)),
       getReturnReasons: vi.fn(() => of(returnReasons)),
       getReturnRequests: vi.fn(() => of(defaultPage)),
+      getReturnRequestCounts: vi.fn(() => of({ totalRequests: 3, pending: 0, inTransit: 0, approved: 3, rejected: 0 })),
       getSellerReturnRequests: vi.fn(() => of(defaultPage)),
       getShippingStatuses: vi.fn(() => of(shippingStatuses)),
       getShipmentTracking: vi.fn(() => of(shipment)),
@@ -149,6 +163,10 @@ describe('ReturnRequest', () => {
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
     userType = 'ADMIN';
     sellerOnboarding = { getCurrentSellerId: vi.fn(() => of(24)) };
+    dateFilterService = {
+      getDateFilters: vi.fn(() => of(dateFilters)),
+      getDateFilterErrorMessage: vi.fn(() => 'Date ranges could not be loaded.'),
+    };
     await TestBed.configureTestingModule({
       imports: [ReturnRequest],
       providers: [
@@ -156,6 +174,7 @@ describe('ReturnRequest', () => {
         { provide: ToastService, useValue: toast },
         { provide: AuthService, useValue: { user: () => ({ userType }) } },
         { provide: SellerOnboardingService, useValue: sellerOnboarding },
+        { provide: SellerVerificationService, useValue: dateFilterService },
         { provide: SearchService, useValue: { search: searchApi } },
       ],
     }).compileComponents();
@@ -237,7 +256,9 @@ describe('ReturnRequest', () => {
 
     expect(orderService.getOrderStatuses).toHaveBeenCalledOnce();
     expect(orderService.getOrderStatuses).toHaveBeenCalledWith(10, 0);
+    expect(dateFilterService.getDateFilters).toHaveBeenCalledOnce();
     expect(orderService.getReturnReasons).toHaveBeenCalledOnce();
+    expect(orderService.getReturnRequestCounts).toHaveBeenCalledOnce();
     expect(orderService.getReturnRequests).toHaveBeenCalledOnce();
     expect(orderService.getReturnRequests).toHaveBeenCalledWith({
       DAYS: 30,
@@ -250,6 +271,8 @@ describe('ReturnRequest', () => {
     expect(sellerOnboarding.getCurrentSellerId).not.toHaveBeenCalled();
     expect(root.querySelector('h1')?.textContent).toContain('Return Request');
     expect(root.querySelectorAll('app-stat-card').length).toBe(5);
+    expect(Array.from(root.querySelectorAll<HTMLSelectElement>('#return-date-range option'), (option) => [option.value, option.textContent?.trim()]))
+      .toEqual([['7', '7 Days'], ['30', '30 Days'], ['60', '60 Days'], ['90', '90 Days'], ['180', '180 Days']]);
     expect(root.querySelectorAll('tbody tr').length).toBe(1);
     expect(root.querySelector('tbody')?.textContent).toContain(
       'ORDF0F7C67DDF4611F197100AFFFC1C7849',
@@ -636,6 +659,7 @@ describe('ReturnRequest', () => {
     // The dialog closes and the table is read again (it stays on screen meanwhile).
     expect(dialog()).toBeNull();
     expect(orderService.getReturnRequests).toHaveBeenCalledTimes(2);
+    expect(orderService.getReturnRequestCounts).toHaveBeenCalledTimes(2);
     expect(root.querySelector('tbody tr')?.textContent).toContain('Approved');
 
     // Approved now: not approved again.

@@ -100,7 +100,10 @@ export class CartImageChoiceService {
     const choices = this.read();
     if (!Object.keys(choices).length) return items;
     return items.map((item) => {
-      const choice = choices[lineKey(customerId, cartItemLine(item))];
+      const line = cartItemLine(item);
+      const choice = choices[lineKey(customerId, line)];
+      // Do not replay an older cached product-image fallback on a variant whose API row has no variant image.
+      if (line.variantId !== null && line.variantId !== undefined && !cartImageChoice(item.product)) return item;
       return choice ? { ...item, product: withCartImage(item.product, choice) } : item;
     });
   }

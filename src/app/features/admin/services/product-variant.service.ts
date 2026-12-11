@@ -340,12 +340,14 @@ function mapVariant(value: unknown): ProductVariant {
     throw new Error('The product variants API returned a variant with missing required fields.');
   }
 
+  const variantImage = textValue(value, ['VARIANT_IMAGE'], '');
   return {
     id: String(rawId),
     productId: numericValue(value, ['PRODUCT_ID']) ?? null,
     name,
-    imageUrl: textValue(value, ['VARIANT_IMAGE_URL', 'VARIANT_IMAGE', 'IMAGE_URL'], './images/latest-gadgets.svg'),
-    imagePath: textValue(value, ['VARIANT_IMAGE', 'VARIANT_IMAGE_URL', 'IMAGE_URL'], ''),
+    // Use only the variant's own image field. Generic IMAGE_URL fields can be joined product/other media.
+    imageUrl: variantImage,
+    imagePath: variantImage,
     sku: textValue(value, ['VARIANT_SKU', 'PRODUCT_CODE_SKU', 'SKU']),
     barcode: optionalTextValue(value, ['VARIANT_BARCODE', 'BARCODE', 'BAR_CODE']),
     color: optionalTextValue(value, ['VARIANT_COLOR', 'COLOR', 'COLOUR']),
@@ -736,16 +738,18 @@ export class ProductVariantService {
           .pipe(
             map((response) => {
               const page = mapVariantPage(response, PRODUCT_VARIANT_PAGE_SIZE, offset);
-              const added = page.items.filter((variant) => !seenIds.has(variant.id));
-              for (const variant of added) seenIds.add(variant.id);
-              return { pageIndex, hasNext: page.hasNext, added };
+              const newVariants = page.items.filter((variant) => !seenIds.has(variant.id));
+              for (const variant of newVariants) seenIds.add(variant.id);
+              // The endpoint is requested for one product, but ignore any explicitly foreign rows if it returns them.
+              const added = newVariants.filter((variant) => variant.productId === productId);
+              return { pageIndex, hasNext: page.hasNext, hasNew: newVariants.length > 0, added };
             }),
           );
       };
 
       return loadVariantPage(0).pipe(
-        expand(({ pageIndex, hasNext, added }) =>
-          hasNext && added.length > 0 && pageIndex + 1 < MAX_PRODUCT_VARIANT_PAGES
+        expand(({ pageIndex, hasNext, hasNew }) =>
+          hasNext && hasNew && pageIndex + 1 < MAX_PRODUCT_VARIANT_PAGES
             ? loadVariantPage(pageIndex + 1)
             : EMPTY,
         ),

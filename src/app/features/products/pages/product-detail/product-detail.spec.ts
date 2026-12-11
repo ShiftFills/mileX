@@ -453,7 +453,7 @@ describe('ProductDetail', () => {
       expect(priceParts()).toEqual(MAIN_PRICE);
       expect(detailsImage()).toBeUndefined();
       expect(cards().map((card) => card.querySelector('img')?.getAttribute('src')))
-        .toEqual([SIGNED('variants/blue.png'), SIGNED('products/9210.png'), SIGNED('variants/red.png')]);
+        .toEqual([SIGNED('variants/blue.png'), undefined, SIGNED('variants/red.png')]);
       expect(mainImageChoice()?.querySelector('img')?.getAttribute('src')).toBe(SIGNED('products/9210.png'));
       expect(mainImageChoice()?.querySelector('.variant-selector__card-name')?.textContent?.trim()).toBe('iPhone 16 Pro');
       expect(mainImageChoice()?.querySelector('.variant-selector__card-price')?.textContent?.trim()).toBe('₹75,000');
@@ -2022,9 +2022,7 @@ describe('ProductDetail', () => {
       expect(text('.product-detail__quantity app-badge')).toBe('Out of stock');
       expect(actionButtons().map((button) => button.disabled)).toEqual([true, true]);
 
-      // A variant image missing on the server falls back to the product image.
-      // CHANGED: product 5 has no image, so the gallery shows its placeholder (it used to show the stock image).
-      // CHANGED: a variant's gallery never shows the product's images: its placeholder.
+      // A variant image missing on the server shows the empty-gallery placeholder, never the product image.
       (fixture.nativeElement.querySelector('app-product-gallery .gallery__main img') as HTMLImageElement)
         .dispatchEvent(new Event('error'));
       fixture.detectChanges();
@@ -2218,7 +2216,7 @@ describe('ProductDetail', () => {
       expect(fixture.nativeElement.querySelector('app-product-variant-details')).toBeNull();
       chooseOption('size', 'M');
       const facts = (): string[] => texts('app-product-variant-details .variant-details__facts dt, app-product-variant-details .variant-details__facts dd');
-      const detailsImage = (): HTMLImageElement => fixture.nativeElement.querySelector('app-product-variant-details img');
+      const detailsImage = (): HTMLImageElement | null => fixture.nativeElement.querySelector('app-product-variant-details img');
       const cardImages = (): (string | null)[] =>
         cards().map((card) => card.querySelector('img')?.getAttribute('src') ?? null);
 
@@ -2227,12 +2225,14 @@ describe('ProductDetail', () => {
       expect(text('app-product-variant-details .variant-details__price')).toBe('₹899');
       expect(text('app-product-variant-details app-badge')).toBe('Only 3 left');
       expect(facts()).toEqual(['SKU', 'SKU00032', 'Barcode', '8901234', 'Weight', '0.25', 'Sold by', 'Arun Kumar']);
-      // Brown has no VARIANT_IMAGE, so the product image is shown.
-      expect(detailsImage().getAttribute('src')).toBe('./images/latest-gadgets.svg');
+      // Brown has no VARIANT_IMAGE, so its image area is empty.
+      expect(detailsImage()).toBeNull();
+      expect(fixture.nativeElement.querySelector('app-product-variant-details .variant-details__image[role="img"]')
+        ?.getAttribute('aria-label')).toBe('No image for Brown');
       expect(cardImages()).toEqual([
         '/uploads/Screenshot%202026-10-21%20151737.png',
-        './images/latest-gadgets.svg',
-        './images/latest-gadgets.svg',
+        null,
+        null,
       ]);
 
       cards()[2].click();
@@ -2240,15 +2240,15 @@ describe('ProductDetail', () => {
       expect(facts()).toEqual(['SKU', 'SKU00033', 'Barcode', '-', 'Weight', '-', 'Sold by', '-']);
       expect(text('app-product-variant-details app-badge')).toBe('In stock');
 
-      // A variant image missing on the server falls back to the product image (details card and variant card).
+      // A failed variant image leaves both variant image areas empty.
       cards()[0].click();
       fixture.detectChanges();
-      expect(detailsImage().getAttribute('src')).toBe('/uploads/Screenshot%202026-10-21%20151737.png');
-      detailsImage().dispatchEvent(new Event('error'));
+      expect(detailsImage()?.getAttribute('src')).toBe('/uploads/Screenshot%202026-10-21%20151737.png');
+      detailsImage()?.dispatchEvent(new Event('error'));
       cards()[0].querySelector('img')?.dispatchEvent(new Event('error'));
       fixture.detectChanges();
-      expect(detailsImage().getAttribute('src')).toBe('./images/latest-gadgets.svg');
-      expect(cardImages()[0]).toBe('./images/latest-gadgets.svg');
+      expect(detailsImage()).toBeNull();
+      expect(cardImages()[0]).toBeNull();
     });
 
     it('shows the product facts and the selected variant in Specifications', () => {

@@ -105,6 +105,15 @@ export interface OrderManagementCounts {
   deliveredOrders: number;
 }
 
+/** Summary counts shown on the Admin Return Request screen. */
+export interface ReturnRequestCounts {
+  totalRequests: number;
+  pending: number;
+  inTransit: number;
+  approved: number;
+  rejected: number;
+}
+
 /** One API page of orders with its `total_records` and the `dashboard` summary counts. */
 // CHANGED (new): Seller response shape (dashboard + total_records + data).
 export interface OrderManagementPage {
@@ -126,6 +135,30 @@ function readNumber(value: unknown): number | null {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function mapReturnRequestCountsResponse(response: unknown): ReturnRequestCounts {
+  if (!isRecord(response)) throw new Error('The return request counts API returned an invalid response.');
+  const data = response['data'] ?? response['DATA'];
+  const success = response['success'] ?? response['SUCCESS'];
+  const message = response['message'] ?? response['MESSAGE'];
+  if (success === false || success === 0 || success === 'false' || !isRecord(data)) {
+    throw new Error(typeof message === 'string' && message.trim() ? message.trim() : 'Return request counts could not be loaded.');
+  }
+  const readCount = (key: string): number => {
+    const value = readNumber(data[key]);
+    if (value === null || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`The return request counts API returned an invalid ${key} value.`);
+    }
+    return value;
+  };
+  return {
+    totalRequests: readCount('TOTAL_REQUESTS'),
+    pending: readCount('PENDING'),
+    inTransit: readCount('IN_TRANSIT'),
+    approved: readCount('APPROVED'),
+    rejected: readCount('REJECTED'),
+  };
 }
 
 /** A positive whole-number ID, or null. */
@@ -1539,6 +1572,13 @@ export class OrderService {
   // CHANGED (new)
   returnRequestErrorMessage(error: unknown): string {
     return httpErrorMessage(error, RETURN_REQUEST_DEFAULT_ERROR);
+  }
+
+  /** GET return_count/count: the Admin Return Request summary. */
+  getReturnRequestCounts(): Observable<ReturnRequestCounts> {
+    return this.api
+      .get<unknown>(API_ENDPOINTS.returnRequestCounts.get)
+      .pipe(map(mapReturnRequestCountsResponse));
   }
 
   getReturnRequests(filters: ReturnRequestsQuery): Observable<ReturnRequestsPage> {

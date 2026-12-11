@@ -5,7 +5,11 @@
     <app-badge [tone]="stock().tone">{{ stock().label }}</app-badge>
   </header>
   <div class="variant-details__summary">
-    <img class="variant-details__image" [src]="image()" alt="" (error)="useFallbackImage()" />
+    @if (image()) {
+      <img class="variant-details__image" [src]="image()" alt="" (error)="useFallbackImage()" />
+    } @else {
+      <span class="variant-details__image" role="img" [attr.aria-label]="'No image for ' + variant().name"></span>
+    }
     <div class="variant-details__text">
       <p class="variant-details__name">{{ variant().name }}</p>
       @if (options()) { <p class="variant-details__options">{{ options() }}</p> }

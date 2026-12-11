@@ -192,7 +192,7 @@ describe('ShoppingCartService', () => {
     expect(items[0]?.product.imageUrl).not.toBe('/products/866dea6fc30de9342300a6e901f8df6f.png');
   });
 
-  // CHANGED (new): a row added with a variant shows that variant's image (VARIANT_IMAGE), else the product's.
+  // A variant row shows only VARIANT_IMAGE; missing variant media stays on the generic placeholder.
   describe('variant image', () => {
     const PRODUCT_KEY = 'products/blue-shirt.png';
     /** A row of product 7 added with variant 22, whose VARIANT_IMAGE is `variantImage`. */
@@ -225,10 +225,11 @@ describe('ShoppingCartService', () => {
       expect(item.product.imageUrl).toBe('/uploads/white-shirt.png');
     });
 
-    it('uses the product image when the variant has no image', () => {
+    it('keeps the empty-image placeholder when the variant has no image', () => {
       for (const variantImage of [null, '', '  ']) {
         const item = cartWith(variantRow(variantImage));
-        expect(item.product.imageKey).toBe(PRODUCT_KEY);
+        expect(item.product.imageKey).toBeUndefined();
+        expect(item.product.imageUrl).toBe('./images/latest-gadgets.svg');
       }
     });
 

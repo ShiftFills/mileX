@@ -553,10 +553,6 @@ export class ProductDetail {
     }
     return urls;
   });
-  /** Shown by a variant card without an image of its own: the product's image (stock image if it has none). */
-  // CHANGED (new)
-  protected readonly variantFallbackImage = computed(() => this.productImage() ?? this.product()?.imageUrl ?? '');
-
   // CHANGED: galleryVariant is gone: the gallery shows the selected variant's image (there is no default variant).
   // CHANGED: the selected variant's image comes first; the gallery skips it if it fails to load.
   // CHANGED: both come from S3 when stored there; a product without any image shows the gallery placeholder
@@ -594,7 +590,10 @@ export class ProductDetail {
     const item = this.product();
     if (!item) return [];
     const ownPath = item.imageKey ?? item.imagePath;
-    const others = (item.galleryImages ?? []).filter((image) => !ownPath || (image.imageKey ?? image.imagePath) !== ownPath);
+    // Keep the product gallery independent of variant loading. Some product sources expose gallery media as the
+    // normalized `images` URL list rather than `galleryImages`; include those product-owned URLs as well.
+    const gallery: ProductImageSource[] = item.galleryImages ?? (item.images ?? []).map((imageUrl) => ({ imageUrl }));
+    const others = gallery.filter((image) => !ownPath || (image.imageKey ?? image.imagePath) !== ownPath);
     return [item, ...others];
   });
   /**
@@ -909,9 +908,8 @@ export class ProductDetail {
   }
 
   /**
-   * The image a cart row shows for what is added: the selected variant's image (VARIANT_IMAGE), else the product's own
-   * (PRODUCT_IMAGE), as its source (S3 key or path), never the signed URL (it expires). A variant without an image
-   * gives the product's. Null when there is none.
+   * The image a cart row shows for what is added: only the selected variant's image for a variant, or the product's
+   * image when the main product is selected. Never the signed URL (it expires). Null when the selected item has none.
    */
   // CHANGED: was shownImageChoice (the gallery's big image); the gallery now always shows the selection's image, and
   // the cart takes the selection's own image: the main product's for the main product, the variant's for a variant.
@@ -919,7 +917,7 @@ export class ProductDetail {
     const item = this.product();
     if (!item) return null;
     const variant = this.selectedVariant();
-    return (variant && cartImageChoice(variantImageSource(variant))) || cartImageChoice(item);
+    return variant ? cartImageChoice(variantImageSource(variant)) : cartImageChoice(item);
   }
 
   /** A size from the size list was chosen (its SIZE_ID). */

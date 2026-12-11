@@ -23,8 +23,6 @@ import {
 })
 export class ProductVariantDetails {
   readonly variant = input.required<ProductVariant>();
-  /** Shown when the variant has no image or its image fails to load (the product image). */
-  readonly fallbackImage = input('');
   /** The variant's image URL as the page resolved it (signed S3 URL); used before its own legacy URL. */
   // CHANGED (new)
   readonly imageUrl = input('');
@@ -36,7 +34,7 @@ export class ProductVariantDetails {
   private readonly ownImage = computed(() => this.imageUrl() || variantImageUrl(this.variant()));
   protected readonly image = computed(() => {
     const url = this.ownImage();
-    return url && url !== this.failedImage() ? url : this.fallbackImage();
+    return url && url !== this.failedImage() ? url : '';
   });
   protected readonly options = computed(() => variantOptionsLabel(this.variant()));
   protected readonly stock = computed(() => variantStockStatus(this.variant().stock));

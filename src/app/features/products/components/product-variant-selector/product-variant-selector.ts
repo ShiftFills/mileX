@@ -271,9 +271,7 @@ export class ProductVariantSelector {
   /** The variants a customer can choose; the page passes only this product's ACTIVE ones. */
   readonly variants = input.required<readonly ProductVariant[]>();
   readonly selectedId = input<string | null>(null);
-  /** Shown on a card whose variant has no image or whose image fails to load (the product image). */
-  // CHANGED (new)
-  readonly fallbackImage = input('');
+  /** Image URLs resolved for each variant, keyed by variant ID. */
   /** Image URLs the page resolved, by variant ID (signed S3 URLs); used before the variant's own legacy URL. */
   // CHANGED (new)
   readonly imageUrls = input<ReadonlyMap<string, string>>(new Map());
@@ -525,6 +523,6 @@ export class ProductVariantSelector {
   // CHANGED: a URL resolved by the page (signed S3 URL) comes first.
   private imageFor(variant: ProductVariant): string {
     const own = this.imageUrls().get(variant.id) || variantImageUrl(variant);
-    return (!this.brokenImages().has(variant.id) && own) || this.fallbackImage();
+    return !this.brokenImages().has(variant.id) ? own : '';
   }
 }

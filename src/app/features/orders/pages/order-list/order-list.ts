@@ -224,7 +224,7 @@ export class OrderList {
           ),
         )
       : of<(ProductDetails | null)[]>([]);
-    // A product whose variants could not be read shows its product image.
+    // A product whose variants could not be read still shows product-only order lines; variant lines remain image-isolated.
     const variants$ = missingVariantIds.length
       ? forkJoin(
           missingVariantIds.map((id) =>
@@ -257,7 +257,7 @@ export class OrderList {
         items: order.items.map((item) => {
           const details =
             item.productId === undefined ? null : this.productDetails.get(item.productId);
-          // CHANGED (new): the ordered variant's own image when it has one (e.g. the white shirt), else the product's.
+          // The ordered variant uses only its own image; a product-only line uses the product image.
           const variant =
             item.productId === undefined || item.productVariantId === null || item.productVariantId === undefined
               ? undefined
@@ -266,13 +266,16 @@ export class OrderList {
           // CHANGED: an S3 key is passed as imageKey (the card shows its signed URL) instead of being turned
           // into the broken relative URL "/products/<file>". Legacy "uploads/..." paths keep their URL.
           const productImage = details?.PRODUCT_IMAGE?.trim() ?? '';
-          const imageKey = variantImage.imageKey ?? (isS3ImageKey(productImage) ? productImage : '');
-          const image = imageKey ? undefined : variantImage.imageUrl ?? productImageUrl(productImage);
+          const hasVariant = item.productVariantId !== null && item.productVariantId !== undefined;
+          const imageKey = hasVariant
+            ? variantImage.imageKey ?? ''
+            : isS3ImageKey(productImage) ? productImage : '';
+          const image = imageKey ? undefined : hasVariant ? variantImage.imageUrl : productImageUrl(productImage);
           return {
             ...item,
             ...(details?.PRODUCT_NAME.trim() ? { name: details.PRODUCT_NAME.trim() } : {}),
-            ...(imageKey ? { imageKey } : {}),
-            ...(image ? { image } : {}),
+            imageKey: imageKey || undefined,
+            image: image || undefined,
           };
         }),
       })),

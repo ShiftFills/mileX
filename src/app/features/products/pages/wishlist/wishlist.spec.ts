@@ -305,14 +305,14 @@ describe('Wishlist', () => {
       expect(text(slim)).toContain('Slim · Black');
       expect(text(slim)).toContain('SKU: SKU0003-SLIM');
       expect(priceRow(slim)).toBe('₹899');
-      // The product's image for the main product and for Slim (it has no image of its own); Brown's for Classic.
+      // The main product uses its image; variants use only their own image or the empty-image placeholder.
       flushImage('products/wallet.png');
       flushImage('variants/brown.png');
       await settle();
       expect([main, classic, slim].map((card) => card.querySelector('img')?.getAttribute('src'))).toEqual([
         'https://bucket.s3.amazonaws.com/products/wallet.png?sig=1',
         'https://bucket.s3.amazonaws.com/variants/brown.png?sig=1',
-        'https://bucket.s3.amazonaws.com/products/wallet.png?sig=1',
+        './images/latest-gadgets.svg',
       ]);
     });
 

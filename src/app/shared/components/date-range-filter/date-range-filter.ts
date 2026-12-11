@@ -24,6 +24,7 @@ export const DEFAULT_DATE_RANGES: readonly DateRangeOption[] = [
 export class DateRangeFilter {
   readonly value = input('30');
   readonly options = input<readonly DateRangeOption[]>(DEFAULT_DATE_RANGES);
+  readonly disabled = input(false);
   readonly inputId = input('date-range-filter');
   readonly valueChange = output<string>();
 

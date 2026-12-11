@@ -98,7 +98,6 @@ function withVariant(card: Product, variant: ProductVariant): Product {
   delete withDetails.discountLabel;
   const sku = variantText(variant.sku);
   if (sku) withDetails.sku = sku;
-  if (!image.imageKey && !image.imageUrl) return withDetails;
   withDetails.imageUrl = image.imageUrl ?? PRODUCT_FALLBACK_IMAGE;
   delete withDetails.imageKey;
   delete withDetails.imagePath;

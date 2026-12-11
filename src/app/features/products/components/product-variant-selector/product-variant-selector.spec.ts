@@ -46,7 +46,6 @@ describe('ProductVariantSelector', () => {
     fixture.componentRef.setInput('variants', variants);
     fixture.componentRef.setInput('selectedId', selectedId);
     fixture.componentRef.setInput('sizeChosen', sizeChosen);
-    fixture.componentRef.setInput('fallbackImage', './images/product.svg');
     fixture.componentRef.setInput('mainImage', mainImage);
     fixture.componentRef.setInput('mainProduct', mainProduct);
     fixture.detectChanges();
@@ -226,7 +225,9 @@ describe('ProductVariantSelector', () => {
 
     expect(labels()).toEqual(['Variant: Basic (2 available)']);
     const cards: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('.variant-selector__card'));
-    expect(cards.map((card) => card.querySelector('img')?.getAttribute('src'))).toEqual(['./images/product.svg', '/uploads/pro.png']);
+    expect(cards.map((card) => card.querySelector('img')?.getAttribute('src') ?? null)).toEqual([null, '/uploads/pro.png']);
+    expect(cards[0].querySelector('.variant-selector__card-image[role="img"]')?.getAttribute('aria-label'))
+      .toBe('No image for Basic');
     expect(cards[1].classList.contains('is-out')).toBe(true);
 
     cards[0].click();

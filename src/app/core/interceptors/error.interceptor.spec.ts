@@ -85,4 +85,85 @@ describe('errorInterceptor', () => {
     http.expectNone('/api/user/refresh');
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it('shares one refresh and retries product and brand requests with a new token on a 200 expiry response', async () => {
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/all');
+    const auth = TestBed.inject(AuthService);
+    const makeToken = (userId: number, version: number): string =>
+      `header.${btoa(JSON.stringify({ USER_ID: userId, TOKEN_VERSION: version }))}.signature`;
+    auth.setSession(
+      { id: '60', email: '', firstName: 'Admin', lastName: '', userName: 'admin', userType: 'ADMIN', userTypeId: 2 },
+      makeToken(60, 1),
+    );
+
+    const productResult = firstValueFrom(client.get<{ status: string }>('/api/products/get'));
+    const brandResult = firstValueFrom(client.get<{ status: string }>('/api/adminbrand/get'));
+    const initialProduct = http.expectOne('/api/products/get');
+    const initialBrand = http.expectOne('/api/adminbrand/get');
+    expect(initialProduct.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(60, 1)}`);
+    expect(initialBrand.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(60, 1)}`);
+    initialProduct.flush({ status: 'FAILED', message: 'Access token is invalid or expired' });
+    initialBrand.flush({ status: 'FAILED', message: 'Access token is invalid or expired' });
+
+    const refresh = http.expectOne('/api/user/refresh');
+    expect(refresh.request.method).toBe('POST');
+    expect(refresh.request.headers.has('Authorization')).toBe(false);
+    const refreshedToken = makeToken(60, 2);
+    refresh.flush({
+      status: 'SUCCESS',
+      data: {
+        USER_ID: 60,
+        USER_NAME: 'admin',
+        USER_TYPE: 'ADMIN',
+        USER_TYPE_ID: 2,
+        ACCESSTOKEN: refreshedToken,
+      },
+    });
+
+    const productRetry = http.expectOne('/api/products/get');
+    const brandRetry = http.expectOne('/api/adminbrand/get');
+    expect(productRetry.request.headers.get('Authorization')).toBe(`Bearer ${refreshedToken}`);
+    expect(brandRetry.request.headers.get('Authorization')).toBe(`Bearer ${refreshedToken}`);
+    productRetry.flush({ status: 'SUCCESS', data: [] });
+    brandRetry.flush({ status: 'SUCCESS', data: [] });
+
+    const responses = await Promise.all([productResult, brandResult]);
+    expect(responses.map((response) => response.status)).toEqual(['SUCCESS', 'SUCCESS']);
+    expect(auth.isAuthenticated()).toBe(true);
+    http.expectNone('/api/user/refresh');
+  });
+
+  it('ends the local session when refresh returns a token for a different account or role', async () => {
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/variants');
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const auth = TestBed.inject(AuthService);
+    const makeToken = (claims: Record<string, unknown>): string =>
+      `header.${btoa(JSON.stringify(claims))}.signature`;
+    auth.setSession(
+      { id: '60', email: '', firstName: 'Seller', lastName: '', userName: 'seller', userType: 'SELLER', userTypeId: 1 },
+      makeToken({ USER_ID: 60, SELLER_ID: 95 }),
+    );
+
+    const result = firstValueFrom(client.get('/api/product_variant/get')).catch((error: unknown) => error);
+    http.expectOne('/api/product_variant/get').flush(
+      { success: false, message: 'Access token is invalid or expired' },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    http.expectOne('/api/user/refresh').flush({
+      success: true,
+      data: {
+        USER_ID: 8,
+        USER_NAME: 'admin',
+        USER_TYPE: 'ADMIN',
+        USER_TYPE_ID: 3,
+        ACCESSTOKEN: makeToken({ USER_ID: 8, ADMIN_ID: 8 }),
+      },
+    });
+
+    expect(await result).toBeInstanceOf(HttpErrorResponse);
+    expect(auth.isAuthenticated()).toBe(false);
+    expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], {
+      queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/variants' },
+    });
+  });
 });

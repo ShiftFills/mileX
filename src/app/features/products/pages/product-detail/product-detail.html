@@ -57,7 +57,7 @@
         {{ variantError() || 'Variants could not be loaded.' }}
         <button type="button" class="product-detail__retry" (click)="retryVariants()">Try again</button>
       </app-alert>
-      } @else if (variants().length || listSizing() || sizeUnavailable()) {
+      } @else {
       <!-- CHANGED: variant images resolved from S3; the fallback is the product's own image. -->
       <!-- CHANGED: whether the size was chosen, and "Please select a size." under the sizes. -->
       <!-- CHANGED: clothing always shows Size (with "No sizes available" when it has none); other products never do. -->
@@ -69,7 +69,7 @@
         [sizeChosen]="!sizeNeeded()" [sizeError]="sizeMissing() ? selectionError() : ''"
         [sizeRequired]="clothing() === true" [sizeOptions]="sizeOptions()" [chosenSizeId]="chosenSizeId()"
         [sizeNote]="sizeNote()" (sizeIdChange)="selectListedSize($event)"
-        [imageUrls]="variantImageUrls()" [fallbackImage]="variantFallbackImage()" (selectedChange)="selectVariant($event)" />
+        [imageUrls]="variantImageUrls()" (selectedChange)="selectVariant($event)" />
       }
 
       @if (item.colors?.length) {
@@ -137,9 +137,9 @@
       <!-- CHANGED (new): the selected variant's details. -->
       <!-- CHANGED: once its size is chosen (before that, they would show a size the customer did not pick). -->
       @if (chosenVariant(); as variant) {
-      <!-- CHANGED: the variant image resolved from S3; the fallback is the product's own image. -->
+      <!-- The selected variant's image only; an empty image stays an empty area. -->
       <app-product-variant-details [variant]="variant" [imageUrl]="variantImageUrls().get(variant.id) ?? ''"
-        [fallbackImage]="variantFallbackImage()" />
+      />
       }
 
       <form class="product-detail__delivery" (submit)="$event.preventDefault(); checkDelivery()" novalidate>
