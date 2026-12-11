@@ -5,7 +5,7 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
-  EMPTY, Observable, Subject, catchError, concatMap, distinctUntilChanged, expand, finalize, from, map, mergeMap, of,
+  EMPTY, Observable, Subject, catchError, distinctUntilChanged, expand, finalize, map, mergeMap, of,
   switchMap, tap, toArray,
 } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
@@ -26,15 +26,16 @@ import { PaginatedResponse, Product } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
 import { applySearchFromUrl, loadEach, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import {
-  ProductVariantInsertResult,
   ProductVariantLookup,
   ProductVariantLookupOption,
   ProductVariant,
   ProductVariantInsertPayload,
+  ProductVariantInsertResult,
   ProductVariantPage,
   ProductVariantService,
   ProductVariantUpdatePayload,
   VariantImage,
+  VariantVideo,
 } from '../../services/product-variant.service';
 
 const PAGE_SIZE = 5;
@@ -46,6 +47,9 @@ const MAX_VARIANT_IMAGE_SIZE = 5 * 1024 * 1024;
 const VARIANT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 // CHANGED (new): images picked for one save (the Add Product limit).
 const MAX_VARIANT_IMAGES = 10;
+const MAX_VARIANT_VIDEOS = 5;
+const MAX_VARIANT_VIDEO_SIZE = 20 * 1024 * 1024;
+const VARIANT_VIDEO_TYPES = ['video/mp4', 'video/quicktime'];
 const VARIANT_SELLER_ID = 1;
 const VARIANT_SELLER_NAME = 'Arun Kumar';
 const VARIANT_UPDATE_SELLER_ID = 1;
@@ -64,6 +68,21 @@ interface PickedVariantImage {
   preview: string | null;
 }
 
+interface PickedVariantVideo { id: number; file: File; }
+
+interface PendingVariantImageReplacement {
+  imageId: number;
+  file: File;
+  preview: string | null;
+}
+
+/** A new file queued for one existing video (its VARIANT_VIDEO_ID); nothing is sent until Update Variant is submitted. */
+interface PendingVariantVideoReplacement {
+  videoId: number;
+  file: File;
+  preview: string | null;
+}
+
 /** The Edit dialog's images of the variant (product_variant/images/get). */
 // CHANGED (new)
 type SavedImagesState = {
@@ -71,14 +90,6 @@ type SavedImagesState = {
   images: VariantImage[];
   error: string | null;
 };
-
-/** How the picked images reached the variant records: `expected` records, `uploaded` of them got them. */
-// CHANGED (new)
-interface ImageUploadOutcome {
-  expected: number;
-  uploaded: number;
-  errors: string[];
-}
 
 const EMPTY_LOOKUP_STATE: VariantLookupState = { status: 'idle', options: [], error: null };
 const EMPTY_SAVED_IMAGES: SavedImagesState = { status: 'idle', images: [], error: null };
@@ -111,6 +122,14 @@ function variantImageFileError(file: File): string | null {
   if (!VARIANT_IMAGE_TYPES.includes(file.type)) return 'Choose a PNG, JPG, or WEBP image.';
   if (file.size === 0) return 'The selected image is empty. Choose another file.';
   if (file.size > MAX_VARIANT_IMAGE_SIZE) return 'The image must be 5 MB or smaller.';
+  return null;
+}
+
+/** The reason a file cannot be a variant video (MP4 or MOV, not empty, at most 20 MB), or null. */
+function variantVideoFileError(file: File): string | null {
+  if (!VARIANT_VIDEO_TYPES.includes(file.type)) return 'Choose an MP4 or MOV video.';
+  if (file.size === 0) return 'The selected video is empty. Choose another file.';
+  if (file.size > MAX_VARIANT_VIDEO_SIZE) return 'The video must be 20 MB or smaller.';
   return null;
 }
 
@@ -228,16 +247,23 @@ export class ProductVariants {
   protected readonly error = signal(false);
   protected readonly imageError = signal('');
   // ---- CHANGED (new): several images per variant (product_variant/images/*) ----
-  /** Images picked in the Add / Edit dialog, uploaded on save once the variant's VARIANT_ID is known. */
+  /** Images picked for this dialog; Add includes them in insert, while Edit uploads after the update. */
   protected readonly pickedImages = signal<PickedVariantImage[]>([]);
   private nextPickedImageId = 1;
+  protected readonly pickedVideos = signal<PickedVariantVideo[]>([]);
+  protected readonly videoError = signal('');
+  private nextPickedVideoId = 1;
+  protected readonly videoTypes = VARIANT_VIDEO_TYPES.join(',');
+  protected readonly maxVideos = MAX_VARIANT_VIDEOS;
   protected readonly maxImages = MAX_VARIANT_IMAGES;
   protected readonly imageTypes = VARIANT_IMAGE_TYPES.join(',');
-  protected readonly uploadingImages = signal(false);
-  /** Variant records whose images are uploaded so far, of all (Add with several sizes uploads to each). */
-  private readonly uploadProgress = signal<{ done: number; total: number } | null>(null);
   /** The Edit dialog's uploaded images of the selected variant. */
   protected readonly savedImages = signal<SavedImagesState>(EMPTY_SAVED_IMAGES);
+  /** Existing image replacements are previews only until Update Variant is submitted. */
+  protected readonly imageReplacements = signal<ReadonlyMap<number, PendingVariantImageReplacement>>(new Map());
+  protected readonly savedVideos = signal<VariantVideo[]>([]);
+  /** Existing video replacements (by VARIANT_VIDEO_ID) are previews only until Update Variant is submitted. */
+  protected readonly videoReplacements = signal<ReadonlyMap<number, PendingVariantVideoReplacement>>(new Map());
   private readonly savedImagesFor = new Subject<ProductVariant | null>();
   /** VARIANT_IMAGE_ID of the image being replaced or deleted (one at a time). */
   protected readonly busyImageId = signal<number | null>(null);
@@ -251,11 +277,7 @@ export class ProductVariants {
   private readonly listImageRequests = new Subject<ProductVariant>();
   protected readonly submitLabel = computed(() => {
     if (!this.isSubmitting()) return this.dialog() === 'add' ? 'Save Variant' : 'Update Variant';
-    if (!this.uploadingImages()) return 'Saving…';
-    const progress = this.uploadProgress();
-    return progress && progress.total > 1
-      ? `Uploading images (${Math.min(progress.done + 1, progress.total)} of ${progress.total})…`
-      : 'Uploading images…';
+    return 'Saving…';
   });
   protected readonly isSubmitting = signal(false);
   protected readonly variantLookups = signal<Record<ProductVariantLookup, VariantLookupState>>({
@@ -350,7 +372,9 @@ export class ProductVariants {
       )
       .subscribe();
     // CHANGED: releases the previews' object URLs when the page closes.
-    this.destroyRef.onDestroy(() => this.clearPickedImages());
+    this.destroyRef.onDestroy(() => {
+      this.clearPickedImages(); this.clearPickedVideos(); this.clearImageReplacements(); this.clearVideoReplacements();
+    });
   }
 
   /**
@@ -359,9 +383,11 @@ export class ProductVariants {
    */
   // CHANGED (new)
   private showVariantImages(variants: readonly ProductVariant[]): void {
-    this.variantImages.show(variants.map(variantImageSource));
+    this.variantImages.show(variants.flatMap((variant) => [variantImageSource(variant), ...(variant.images ?? [])]));
     const known = this.listImages();
-    const missing = variants.filter((variant) => !variant.imagePath.trim() && !known.has(variant.id));
+    const missing = variants.filter((variant) =>
+      !variant.imagePath.trim() && variant.images === undefined && !known.has(variant.id),
+    );
     if (!missing.length) return;
     this.listImages.update((images) => {
       const next = new Map(images);
@@ -761,17 +787,19 @@ export class ProductVariants {
     if (this.productsStatus() !== 'success') this.loadProducts();
     this.loadVariantLookups();
   }
-  // CHANGED: also loads the variant's uploaded images (product_variant/images/get).
+  // Get supplies media lists; the legacy image endpoint is retained as a fallback for older Get responses.
   protected openEdit(row: ProductVariant): void {
     this.selected.set(row);
     this.form.set({ ...emptyForm(), name: row.name, sku: row.sku, barcode: row.barcode, size: row.size, color: row.color, material: row.material, weight: row.weight, price: String(row.price), stock: String(row.stock), status: row.status });
     this.resetImageState();
-    this.savedImages.set({ status: 'loading', images: [], error: null });
+    if (row.images !== undefined) this.savedImages.set({ status: 'success', images: row.images, error: null });
+    else this.savedImages.set({ status: 'loading', images: [], error: null });
+    this.savedVideos.set(row.videos ?? []);
     this.dialog.set('edit');
     this.menu.set(null);
     this.menuPosition.set(null);
     this.loadVariantLookups();
-    this.savedImagesFor.next(row);
+    if (row.images === undefined) this.savedImagesFor.next(row);
   }
   protected openDelete(row: ProductVariant): void {
     this.selected.set(row);
@@ -790,9 +818,14 @@ export class ProductVariants {
   private resetImageState(): void {
     this.error.set(false);
     this.imageError.set('');
+    this.videoError.set('');
     this.clearPickedImages();
+    this.clearPickedVideos();
     this.savedImagesFor.next(null);
     this.savedImages.set(EMPTY_SAVED_IMAGES);
+    this.savedVideos.set([]);
+    this.clearImageReplacements();
+    this.clearVideoReplacements();
     this.imageToDelete.set(null);
   }
 
@@ -861,87 +894,61 @@ export class ProductVariants {
     this.pickedImages.set([]);
   }
 
-  /**
-   * Uploads the picked images to each of these variant records (product_variant/images/insert, one request per
-   * VARIANT_ID, one after another), so every record owns its own copy. `expected` is the number of records the save
-   * meant to reach; a record whose ID was not found counts as not uploaded. Never fails: errors are collected.
-   */
-  // CHANGED (new)
-  private uploadPickedImages(
-    productId: number,
-    variantIds: readonly number[],
-    files: readonly File[],
-    expected: number,
-  ): Observable<ImageUploadOutcome> {
-    if (!variantIds.length) return of({ expected, uploaded: 0, errors: [] });
-    this.uploadingImages.set(true);
-    this.uploadProgress.set({ done: 0, total: variantIds.length });
-    return from(variantIds).pipe(
-      concatMap((variantId) =>
-        this.variantService.insertVariantImages(productId, variantId, files).pipe(
-          map(() => null as string | null),
-          catchError((error: unknown) => of(this.variantService.getErrorMessage(error))),
-          tap(() => this.uploadProgress.update((progress) => progress && { ...progress, done: progress.done + 1 })),
-        ),
-      ),
-      toArray(),
-      map((results) => ({
-        expected,
-        uploaded: results.filter((result) => result === null).length,
-        errors: results.filter((result): result is string => result !== null),
-      })),
-      finalize(() => {
-        this.uploadingImages.set(false);
-        this.uploadProgress.set(null);
-      }),
-    );
-  }
-
-  /** The product's VARIANT_IDs before an insert (null when they cannot be read; the insert still goes ahead). */
-  // CHANGED (new)
-  private existingVariantIds(productId: number): Observable<ReadonlySet<string> | null> {
-    return this.variantService.loadProductVariants(productId).pipe(
-      map((variants): ReadonlySet<string> | null => new Set(variants.map((variant) => variant.id))),
-      catchError(() => of(null)),
-    );
-  }
-
-  /**
-   * The VARIANT_IDs an insert created: the ones its answer reports when there is one per expected record, else the
-   * ones read back from the product's variants (findCreatedVariantIds). Never fails ([] when none can be found).
-   */
-  // CHANGED (new)
-  private createdVariantIds(
-    result: ProductVariantInsertResult,
-    productId: number,
-    before: ReadonlySet<string> | null,
-    variantName: string,
-    sizeIds: readonly number[],
-  ): Observable<number[]> {
-    if (result.variantIds.length === (sizeIds.length || 1)) return of(result.variantIds);
-    return this.variantService
-      .findCreatedVariantIds(productId, before, variantName, sizeIds)
-      .pipe(catchError(() => of([] as number[])));
-  }
-
-  /** One toast for an added variant: its images reached every record, or which part did not. */
-  // CHANGED (new)
-  private reportAddOutcome(message: string, upload: ImageUploadOutcome, imageCount: number): void {
-    const images = countLabel(imageCount, 'image');
-    if (upload.uploaded === upload.expected) {
-      this.toast.showSuccess(
-        upload.expected > 1
-          ? `${sentence(message)} ${images} uploaded to each of its ${upload.expected} sizes.`
-          : `${sentence(message)} ${images} uploaded.`,
-      );
-      return;
+  /** Keep each dialog's video selection isolated; only supported, nonempty files up to 20 MB are accepted. */
+  protected onVideosChange(event: Event): void {
+    const input = event.target instanceof HTMLInputElement ? event.target : null;
+    const files = Array.from(input?.files ?? []);
+    if (input) input.value = '';
+    if (!files.length || this.isSubmitting()) return;
+    const picked = [...this.pickedVideos()];
+    const errors: string[] = [];
+    for (const file of files) {
+      const reason = !VARIANT_VIDEO_TYPES.includes(file.type) ? 'Choose an MP4 or MOV video.'
+        : file.size === 0 ? 'The selected video is empty. Choose another file.'
+        : file.size > MAX_VARIANT_VIDEO_SIZE ? 'The video must be 20 MB or smaller.'
+        : picked.some(({ file: other }) => other.name === file.name && other.size === file.size && other.lastModified === file.lastModified)
+          ? 'This file is already selected.'
+        : picked.length >= MAX_VARIANT_VIDEOS ? `You can add up to ${MAX_VARIANT_VIDEOS} videos.` : null;
+      if (reason) { errors.push(`${file.name}: ${reason}`); continue; }
+      picked.push({ id: this.nextPickedVideoId++, file });
     }
-    const missing = upload.expected - upload.uploaded;
-    const scope = upload.expected > 1 ? ` for ${missing} of its ${upload.expected} sizes` : '';
-    const reason = upload.errors[0] ?? 'The new variant record could not be found.';
-    this.toast.showError(
-      `${sentence(message)} Its images could not be uploaded${scope}. ${sentence(reason)} Add them from the variant's Edit.`,
-    );
+    this.pickedVideos.set(picked);
+    this.videoError.set(errors.join(' '));
+  }
+
+  protected removePickedVideo(id: number): void {
+    if (this.isSubmitting()) return;
+    this.pickedVideos.update((videos) => videos.filter((video) => video.id !== id));
+    this.videoError.set('');
+  }
+
+  private clearPickedVideos(): void { this.pickedVideos.set([]); }
+
+  private clearImageReplacements(imageIds?: readonly number[]): void {
+    const current = this.imageReplacements();
+    const targets = imageIds ? new Set(imageIds) : new Set(current.keys());
+    const next = new Map(current);
+    for (const imageId of targets) {
+      const replacement = next.get(imageId);
+      if (!replacement) continue;
+      if (replacement.preview) URL.revokeObjectURL(replacement.preview);
+      next.delete(imageId);
+    }
+    this.imageReplacements.set(next);
+  }
+
+  /** Drops queued video replacements (all, or the given VARIANT_VIDEO_IDs) and releases their preview object URLs. */
+  private clearVideoReplacements(videoIds?: readonly number[]): void {
+    const current = this.videoReplacements();
+    const targets = videoIds ? new Set(videoIds) : new Set(current.keys());
+    const next = new Map(current);
+    for (const videoId of targets) {
+      const replacement = next.get(videoId);
+      if (!replacement) continue;
+      if (replacement.preview) URL.revokeObjectURL(replacement.preview);
+      next.delete(videoId);
+    }
+    this.videoReplacements.set(next);
   }
 
   protected save(): void {
@@ -972,10 +979,8 @@ export class ProductVariants {
         this.error.set(true);
         return;
       }
-
-      // CHANGED: the API spec's body: SIZE (every selected SIZE_ID; one variant record per size), COLOR and MATERIAL
-      // IDs, VARIANT_IMAGE null. The images are uploaded after the insert, to each created VARIANT_ID.
-      const payload: Omit<ProductVariantInsertPayload, 'CREATED_BY'> = {
+      // The insert keys each repeated media part to the matching selected SIZE ID.
+      const payload: ProductVariantInsertPayload = {
         VARIANT_NAME: v.name.trim(),
         BARCODE: v.barcode.trim() || null,
         ...(sizeIds.length ? { SIZE: sizeIds } : {}),
@@ -984,37 +989,39 @@ export class ProductVariants {
         WEIGHT: weight,
         PRICE: price,
         STOCK_QUANTITY: stock,
-        VARIANT_IMAGE: null,
         PRODUCT_ID: productId,
         SELLER_ID: VARIANT_SELLER_ID,
         SELLER_NAME: VARIANT_SELLER_NAME,
       };
-      const expected = sizeIds.length || 1;
+      const videos = this.pickedVideos().map((video) => video.file);
+      if (!sizeIds.length && videos.length) {
+        this.toast.showError('Select a size to add videos. The insert API associates videos with a specific SIZE_ID.');
+        return;
+      }
 
       this.error.set(false);
       this.imageError.set('');
       this.isSubmitting.set(true);
-      this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-        // CHANGED: the product's variants are read first, so the records this insert creates can be told apart.
-        switchMap((sellerId) =>
-          this.existingVariantIds(productId).pipe(
-            switchMap((before) =>
-              this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId }).pipe(
-                // From here the variant exists: nothing below may fail the save (a retry would add it twice).
-                switchMap((result) =>
-                  this.createdVariantIds(result, productId, before, payload.VARIANT_NAME, sizeIds).pipe(
-                    switchMap((variantIds) => this.uploadPickedImages(productId, variantIds, files, expected)),
-                    map((upload) => ({ message: result.message, upload })),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        tap(({ message, upload }) => {
-          this.reportAddOutcome(message, upload, files.length);
+      const insert$ = sizeIds.length
+        ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+          switchMap((sellerId) => this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId }, files, videos)),
+          map((result) => ({ result, imageUploadError: null as string | null })),
+        )
+        : this.insertSizeLessVariant(payload, files);
+      insert$.pipe(
+        tap(({ result, imageUploadError }) => {
+          const expectedCount = sizeIds.length || 1;
+          if (imageUploadError) {
+            this.toast.showError(`${sentence(result.message)} The variant was added, but its images could not be uploaded. ${sentence(imageUploadError)}`);
+          } else if (result.variantIds.length && result.variantIds.length !== expectedCount) {
+            this.toast.showError(`${sentence(result.message)} The API returned ${result.variantIds.length} of ${expectedCount} created variant IDs.`);
+          } else {
+            const imageMessage = sizeIds.length ? '' : ` ${countLabel(files.length, 'image')} uploaded.`;
+            this.toast.showSuccess(`${sentence(result.message)}${imageMessage}`);
+          }
           this.dialog.set(null);
           this.clearPickedImages();
+          this.clearPickedVideos();
           if (this.page() === 1) this.retryLoad();
           else this.page.set(1);
           // CHANGED (new)
@@ -1033,7 +1040,10 @@ export class ProductVariants {
     const selected = this.selected();
     const variantId = Number(selected?.id);
     const productId = selected?.productId;
-    const sellerName = selected?.sellerName?.trim();
+    const sellerId = selected?.sellerId ?? VARIANT_UPDATE_SELLER_ID;
+    // Some product_variant/get responses omit SELLER_NAME. Keep the same established fallback used for inserts so
+    // that a missing display-only field does not block updates to an otherwise valid variant.
+    const sellerName = selected?.sellerName?.trim() || VARIANT_SELLER_NAME;
     const weight = v.weight.trim() ? Number(v.weight) : null;
     const price = Number(v.price);
     const stock = Number(v.stock);
@@ -1043,12 +1053,14 @@ export class ProductVariants {
     const sizeId = size ? v.sizeId ?? this.lookupId('sizes', size) : null;
     const colorId = color ? v.colorId ?? this.lookupId('colours', color) : null;
     const materialId = material ? v.materialId ?? this.lookupId('materials', material) : null;
+    const replacements = [...this.imageReplacements().values()];
+    const videoReplacements = [...this.videoReplacements().values()];
     // CHANGED: no longer needs a VARIANT_IMAGE (new variants have their images in product_variant/images/*).
     if (
       !selected ||
       !Number.isSafeInteger(variantId) || variantId <= 0 ||
       productId === null || productId === undefined || !Number.isSafeInteger(productId) || productId <= 0 ||
-      !sellerName ||
+      !Number.isSafeInteger(sellerId) || sellerId <= 0 ||
       !v.name.trim() || !v.status.trim() ||
       !Number.isFinite(price) || price < 0 ||
       !Number.isSafeInteger(stock) || stock < 0 ||
@@ -1057,14 +1069,11 @@ export class ProductVariants {
       this.error.set(true);
       if (selected && (productId === null || productId === undefined || productId <= 0)) {
         this.toast.showError('The selected variant does not include a valid product ID.');
-      } else if (selected && !sellerName) {
-        this.toast.showError('The selected variant does not include a seller name.');
       }
       return;
     }
-    // CHANGED: the API spec's body: SIZE / COLOR / MATERIAL carry the lookup ID (the text when no option matches, as
-    // before), VARIANT_IMAGE keeps the saved single image (null when none), UPDATED_BY is added by the service.
-    // New images are not sent here: they go to product_variant/images/insert after the update.
+    // Update Variant only replaces existing media (no adding): image and video replacements both go through
+    // product_variant/update (see VariantMediaReplacements in the service).
     const payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'> = {
       VARIANT_ID: variantId,
       PRODUCT_ID: productId,
@@ -1077,38 +1086,49 @@ export class ProductVariants {
       PRICE: price,
       STOCK_QUANTITY: stock,
       VARIANT_IMAGE: selected.imagePath.trim() || null,
-      SELLER_ID: VARIANT_UPDATE_SELLER_ID,
+      SELLER_ID: sellerId,
       SELLER_NAME: sellerName,
       STATUS: v.status.trim(),
     };
 
     this.error.set(false);
     this.imageError.set('');
+    this.videoError.set('');
     this.isSubmitting.set(true);
-    this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-      switchMap((sellerId) => this.variantService.updateVariant({ ...payload, SELLER_ID: sellerId })),
-      // CHANGED (new): then the picked images, to this variant.
-      switchMap((message) =>
-        files.length
-          ? this.uploadPickedImages(productId, [variantId], files, 1).pipe(map((upload) => ({ message, upload })))
-          : of({ message, upload: null }),
-      ),
-      tap(({ message, upload }) => {
-        if (upload) this.forgetListImage(selected.id);
+    // Image and video replacements are sent together in ONE product_variant/update (its request also carries the
+    // variant's details), so a failure changes nothing and every queued replacement stays in the dialog. Without
+    // replacements the details are sent only when they changed, as before.
+    const imageIds = replacements.map(({ imageId, file }) => ({ id: imageId, file }));
+    const videoIds = videoReplacements.map(({ videoId, file }) => ({ id: videoId, file }));
+    const saveDetails: Observable<string> = imageIds.length || videoIds.length
+      ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+        switchMap((resolvedSellerId) => this.variantService.replaceVariantMedia(
+          { ...payload, SELLER_ID: resolvedSellerId },
+          { images: imageIds, videos: videoIds },
+        )),
+        map((result) => result.message),
+      )
+      : this.variantDetailsChanged(selected, v)
+        ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+          switchMap((resolvedSellerId) => this.variantService.updateVariant({ ...payload, SELLER_ID: resolvedSellerId })),
+        )
+        : of('');
+    saveDetails.pipe(
+      tap((message) => {
+        this.clearImageReplacements();
+        this.clearVideoReplacements();
+        if (imageIds.length) this.forgetListImage(selected.id);
         if (this.page() === 1) this.retryLoad();
         else this.page.set(1);
         // CHANGED (new)
         this.refreshSearch();
-        if (upload && upload.uploaded < upload.expected) {
-          // The details are saved; the dialog stays open with the picked images, so Update Variant tries again.
-          this.toast.showError(
-            `${sentence(message)} The new images could not be uploaded. ${sentence(upload.errors[0] ?? '')} Try again.`,
-          );
-          this.imageError.set('The new images were not uploaded. Update Variant tries again.');
-          this.savedImagesFor.next(selected);
-          return;
-        }
-        this.toast.showSuccess(files.length ? `${sentence(message)} ${countLabel(files.length, 'image')} uploaded.` : message);
+        const changed = [
+          imageIds.length ? countLabel(imageIds.length, 'image') + ' replaced' : '',
+          videoIds.length ? countLabel(videoIds.length, 'video') + ' replaced' : '',
+        ]
+          .filter(Boolean).join(' and ');
+        const successMessage = message || 'Variant updated successfully.';
+        this.toast.showSuccess(changed ? `${sentence(successMessage)} ${changed}.` : successMessage);
         this.dialog.set(null);
         this.resetImageState();
       }),
@@ -1119,6 +1139,52 @@ export class ProductVariants {
       finalize(() => this.isSubmitting.set(false)),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe();
+  }
+
+  /** Creates a single variant without SIZE, then uploads its images through the established VARIANT_ID media route. */
+  private insertSizeLessVariant(
+    payload: ProductVariantInsertPayload,
+    files: readonly File[],
+  ): Observable<{ result: ProductVariantInsertResult; imageUploadError: string | null }> {
+    return this.variantService.loadProductVariants(payload.PRODUCT_ID).pipe(
+      map((variants) => new Set(variants.map((variant) => variant.id))),
+      catchError(() => of(null as ReadonlySet<string> | null)),
+      switchMap((before) => this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
+        switchMap((sellerId) => this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId })),
+        switchMap((result) => {
+          const variantIds$ = result.variantIds.length === 1
+            ? of(result.variantIds)
+            : this.variantService.findCreatedVariantIds(payload.PRODUCT_ID, before, payload.VARIANT_NAME, []);
+          return variantIds$.pipe(
+            switchMap((variantIds) => {
+              const variantId = variantIds[0];
+              if (!variantId) {
+                return of({ result, imageUploadError: 'The new variant ID was not returned, so its images could not be associated.' });
+              }
+              return this.variantService.insertVariantImages(payload.PRODUCT_ID, variantId, files).pipe(
+                map(() => ({ result, imageUploadError: null })),
+                catchError((error: unknown) => of({ result, imageUploadError: this.variantService.getErrorMessage(error) })),
+              );
+            }),
+          );
+        }),
+      )),
+    );
+  }
+
+  private variantDetailsChanged(
+    selected: ProductVariant,
+    values: ReturnType<typeof this.form>,
+  ): boolean {
+    return values.name.trim() !== selected.name ||
+      (values.barcode.trim() || '') !== selected.barcode ||
+      optionalVariantDimension(values.size) !== optionalVariantDimension(selected.size) ||
+      optionalVariantDimension(values.color) !== optionalVariantDimension(selected.color) ||
+      optionalVariantDimension(values.material) !== optionalVariantDimension(selected.material) ||
+      values.weight.trim() !== selected.weight.trim() ||
+      Number(values.price) !== selected.price ||
+      Number(values.stock) !== selected.stock ||
+      values.status.trim() !== selected.status;
   }
 
   // ---- CHANGED (new): the Edit dialog's uploaded images: retry, replace, delete ----
@@ -1133,32 +1199,67 @@ export class ProductVariants {
     return this.isSubmitting() || this.busyImageId() !== null;
   }
 
-  /** Replaces one uploaded image with the picked file (product_variant/images/update), then reloads the images. */
+  /** Queues an image replacement and previews it locally. The image API runs only from Update Variant submit. */
   protected replaceSavedImage(image: VariantImage, event: Event): void {
     const input = event.target instanceof HTMLInputElement ? event.target : null;
     const file = input?.files?.[0] ?? null;
     if (input) input.value = '';
     const variant = this.selected();
-    const keys = variant ? variantKeys(variant) : null;
-    if (!file || image.id === null || !variant || !keys || this.imageActionsLocked()) return;
+    if (!file || image.id === null || !variant || this.imageActionsLocked()) return;
     const reason = variantImageFileError(file);
     if (reason) {
       this.toast.showError(`${file.name}: ${reason}`);
       return;
     }
-    this.busyImageId.set(image.id);
-    this.variantService.updateVariantImage(keys.productId, keys.variantId, image.id, file).pipe(
-      tap((message) => {
-        this.toast.showSuccess(message);
-        this.savedImagesFor.next(variant);
-      }),
-      catchError((error: unknown) => {
-        this.toast.showError(this.variantService.getErrorMessage(error));
-        return EMPTY;
-      }),
-      finalize(() => this.busyImageId.set(null)),
-      takeUntilDestroyed(this.destroyRef),
-    ).subscribe();
+    const current = this.imageReplacements().get(image.id);
+    if (current?.preview) URL.revokeObjectURL(current.preview);
+    let preview: string | null = null;
+    try { preview = URL.createObjectURL(file); } catch { /* Keep the file queued even if preview creation fails. */ }
+    this.imageReplacements.update((replacements) => new Map(replacements).set(image.id!, {
+      imageId: image.id!, file, preview,
+    }));
+  }
+
+  protected imageReplacement(image: VariantImage): PendingVariantImageReplacement | null {
+    return image.id === null ? null : this.imageReplacements().get(image.id) ?? null;
+  }
+
+  /** Queues a video replacement and previews it locally. The API runs only from Update Variant submit. */
+  protected replaceSavedVideo(video: VariantVideo, event: Event): void {
+    const input = event.target instanceof HTMLInputElement ? event.target : null;
+    const file = input?.files?.[0] ?? null;
+    if (input) input.value = '';
+    const videoId = video.id;
+    if (!file || videoId === null || !this.selected() || this.imageActionsLocked()) return;
+    const reason = variantVideoFileError(file);
+    if (reason) {
+      this.toast.showError(`${file.name}: ${reason}`);
+      return;
+    }
+    const current = this.videoReplacements().get(videoId);
+    if (current?.preview) URL.revokeObjectURL(current.preview);
+    let preview: string | null = null;
+    try { preview = URL.createObjectURL(file); } catch { /* Keep the file queued even if preview creation fails. */ }
+    this.videoReplacements.update((replacements) => new Map(replacements).set(videoId, { videoId, file, preview }));
+  }
+
+  protected videoReplacement(video: VariantVideo): PendingVariantVideoReplacement | null {
+    return video.id === null ? null : this.videoReplacements().get(video.id) ?? null;
+  }
+
+  protected undoVideoReplacement(video: VariantVideo): void {
+    if (video.id !== null && !this.isSubmitting()) this.clearVideoReplacements([video.id]);
+  }
+
+  protected undoImageReplacement(image: VariantImage): void {
+    if (image.id !== null && !this.isSubmitting()) this.clearImageReplacements([image.id]);
+  }
+
+  protected replacementPreviewFailed(image: VariantImage): void {
+    const replacement = this.imageReplacement(image);
+    if (!replacement || this.isSubmitting()) return;
+    this.clearImageReplacements([replacement.imageId]);
+    this.toast.showError(`${replacement.file.name}: This file could not be read as an image. Choose another file.`);
   }
 
   /** Asks to confirm deleting one uploaded image (not the variant). */

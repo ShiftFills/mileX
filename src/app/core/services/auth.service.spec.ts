@@ -629,6 +629,22 @@ describe('AuthService', () => {
       next.flush({});
     });
 
+    it('rehydrates the renewed access token and original role after a browser reload', () => {
+      const outcome = get('/products/get');
+      http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush(refreshResponse());
+      http.expectOne(`${API}/products/get`).flush({ ok: true });
+      expect(outcome.body).toEqual({ ok: true });
+
+      TestBed.resetTestingModule();
+      configure();
+
+      expect(service.token()).toBe(NEW_TOKEN);
+      expect(service.user()).toEqual(SELLER);
+      expect(service.userId()).toBe(60);
+      expect(service.sellerId()).toBe(24);
+    });
+
     it('sends one refresh for simultaneous 401s and retries every waiting request with the new token', () => {
       const paths = ['/products/get', '/order_dashboard/get', '/brand_management/get'];
       const outcomes = paths.map(get);
@@ -670,30 +686,112 @@ describe('AuthService', () => {
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.isAuthenticated()).toBe(false);
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
-      expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/admin/products/all' } });
+      expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
+        queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/all' },
+      });
     });
 
-    it('ends the session without another refresh when the retried request is still rejected', () => {
+    it('preserves the signed-in session when a refresh error does not confirm session invalidation', () => {
       const outcome = get('/products/get');
       http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
-      http.expectOne(REFRESH_URL).flush(refreshResponse());
+      http.expectOne(REFRESH_URL).flush(
+        { success: false, message: 'Refresh service temporarily unavailable' },
+        { status: 400, statusText: 'Bad Request' },
+      );
+
+      expect((outcome.error as HttpErrorResponse).status).toBe(401);
+      expect(service.isAuthenticated()).toBe(true);
+      expect(service.token()).toBe(OLD_TOKEN);
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(OLD_TOKEN));
+      expect(navigate()).not.toHaveBeenCalled();
+    });
+
+    it('clears the session when a successful HTTP response explicitly reports an expired refresh token', () => {
+      const outcome = get('/products/get');
       http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush({
+        success: false,
+        message: 'Refresh token expired or revoked',
+      });
+
+      expect((outcome.error as HttpErrorResponse).status).toBe(401);
+      expect(service.isAuthenticated()).toBe(false);
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(navigate()).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a valid session when a public API still returns 401 after refresh', () => {
+      vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/17');
+      const outcome = get('/product_variant/get');
+      http.expectOne(`${API}/product_variant/get`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush(refreshResponse());
+      http.expectOne(`${API}/product_variant/get`).flush({}, UNAUTHORIZED);
 
       http.expectNone(REFRESH_URL);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
-      expect(service.isAuthenticated()).toBe(false);
-      expect(navigate()).toHaveBeenCalledTimes(1);
+      expect(service.isAuthenticated()).toBe(true);
+      expect(service.token()).toBe(NEW_TOKEN);
+      expect(navigate()).not.toHaveBeenCalled();
     });
 
-    it('rejects a refreshed token that belongs to another user', () => {
+    it('clears and redirects once when simultaneous requests share a rejected refresh', () => {
+      const outcomes = ['/a', '/b', '/c'].map(get);
+      for (const path of ['/a', '/b', '/c']) http.expectOne(`${API}${path}`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush(
+        { success: false, message: 'Invalid or expired refresh token' },
+        UNAUTHORIZED,
+      );
+
+      expect(outcomes.every((outcome) => outcome.error instanceof HttpErrorResponse)).toBe(true);
+      expect(service.isAuthenticated()).toBe(false);
+      expect(navigate()).toHaveBeenCalledTimes(1);
+      expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
+        queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/all' },
+      });
+    });
+
+    it('redirects from a public page when refresh proves the session has expired', () => {
+      vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/17');
+      const outcome = get('/products/get');
+      http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush(
+        { success: false, message: 'Invalid or expired refresh token' },
+        UNAUTHORIZED,
+      );
+
+      expect((outcome.error as HttpErrorResponse).status).toBe(401);
+      expect(service.isAuthenticated()).toBe(false);
+      expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
+        queryParams: { sessionExpired: 'true', returnUrl: '/products/17' },
+      });
+    });
+
+    it('handles simultaneous refresh rejection once and does not clear a newer login', () => {
+      const outcomes = ['/a', '/b', '/c'].map(get);
+      for (const path of ['/a', '/b', '/c']) http.expectOne(`${API}${path}`).flush({}, UNAUTHORIZED);
+      const refresh = http.expectOne(REFRESH_URL);
+
+      service.setSession({ ...SELLER, id: '61', userName: 'new-user' }, tokenWithClaims({ USER_ID: 61 }));
+      refresh.flush({ success: false, message: 'Invalid or expired refresh token' }, UNAUTHORIZED);
+
+      expect(outcomes.every((outcome) => outcome.error instanceof HttpErrorResponse)).toBe(true);
+      expect(service.isAuthenticated()).toBe(true);
+      expect(service.user()?.id).toBe('61');
+      expect(service.userId()).toBe(61);
+      expect(navigate()).not.toHaveBeenCalled();
+    });
+
+    it('does not replace or clear a session when a refresh response has a different user identity', () => {
       const outcome = get('/products/get');
       http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
       http.expectOne(REFRESH_URL).flush(refreshResponse(tokenWithClaims({ USER_ID: 61, SELLER_ID: 24 }), 61));
 
       http.expectNone(`${API}/products/get`);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
-      expect(service.isAuthenticated()).toBe(false);
-      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(service.isAuthenticated()).toBe(true);
+      expect(service.token()).toBe(OLD_TOKEN);
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(OLD_TOKEN));
+      expect(navigate()).not.toHaveBeenCalled();
     });
 
     it('keeps the session when the refresh request cannot reach the server, and refreshes on a later 401', () => {
@@ -725,6 +823,22 @@ describe('AuthService', () => {
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.token()).toBeNull();
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+    });
+
+    it('does not overwrite a newer same-token login with a stale refresh response', () => {
+      const outcome = get('/products/get');
+      http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      const refresh = http.expectOne(REFRESH_URL);
+      const newerLoginToken = OLD_TOKEN;
+      service.setSession(SELLER, newerLoginToken);
+
+      refresh.flush(refreshResponse());
+
+      http.expectNone(`${API}/products/get`);
+      expect((outcome.error as HttpErrorResponse).status).toBe(401);
+      expect(service.token()).toBe(newerLoginToken);
+      expect(service.isAuthenticated()).toBe(true);
+      expect(navigate()).not.toHaveBeenCalled();
     });
 
     it('never refreshes after logout, for a guest request, or for a failed login', () => {

@@ -278,6 +278,59 @@ button {
   color: var(--color-primary-contrast);
 }
 
+:host(.seller-gst-verification__button) .btn {
+  display: inline-flex;
+  width: 5.75rem;
+  height: 2rem;
+  min-height: 2rem;
+  min-width: 5.75rem;
+  align-items: center;
+  gap: 0.25rem;
+  justify-content: center;
+  padding: 0.25rem 0.4rem;
+  border-radius: 0.5rem;
+  background: #1976d2;
+  color: #fff;
+  font-size: 0.67rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  box-shadow: 0 2px 5px rgb(25 118 210 / 18%);
+  transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+:host(.seller-gst-verification__button) .btn:hover:not(:disabled) {
+  background: #1565c0;
+  color: #fff;
+  box-shadow: 0 3px 7px rgb(21 101 192 / 22%);
+  transform: translateY(-1px);
+}
+
+:host(.seller-gst-verification__button) .btn--success,
+:host(.seller-gst-verification__button) .btn--success:hover:not(:disabled) {
+  background: #16835c;
+  color: #fff;
+}
+
+:host(.seller-gst-verification__button) .btn--success:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+:host(.seller-gst-verification__button) .btn[aria-busy='true'] {
+  cursor: progress;
+  opacity: 0.9;
+}
+
+:host(.seller-gst-verification__button) .btn__spinner {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: 0 0 0.85rem;
+  border-width: 2px;
+}
+
 @media (max-width: 575.98px) {
   :host(.tracking-return-button) .btn {
     min-height: 2.75rem;

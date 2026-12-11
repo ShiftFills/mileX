@@ -331,6 +331,88 @@ describe('ProductDetail', () => {
       expect(fixture.nativeElement.querySelector('app-product-gallery .gallery__arrow')).toBeNull();
     });
 
+    it('shows only the selected variant’s Get API images and playable videos, without a second media request', () => {
+      const firstImage = 'https://media.test/variant-71/front.jpg';
+      const secondImage = 'https://media.test/variant-71/back.jpg';
+      const firstVideo = 'https://media.test/variant-71/first.mp4';
+      const secondVideo = 'https://media.test/variant-71/second.mp4';
+      openS3Product([
+        variantRow(71, {
+          PRODUCT_ID: 7,
+          VARIANT_NAME: 'Blue',
+          STOCK_QUANTITY: 4,
+          IMAGES: [
+            { VARIANT_IMAGE_ID: 8, IMAGE_PATH: firstImage },
+            { VARIANT_IMAGE_ID: 9, IMAGE_PATH: secondImage },
+          ],
+          VIDEOS: [
+            { VARIANT_VIDEO_ID: 1, VIDEO_PATH: firstVideo },
+            { VARIANT_VIDEO_ID: 2, VIDEO_PATH: secondVideo },
+          ],
+        }),
+        variantRow(72, {
+          PRODUCT_ID: 7, VARIANT_NAME: 'Red', STOCK_QUANTITY: 4,
+          IMAGES: [{ VARIANT_IMAGE_ID: 10, IMAGE_PATH: 'https://media.test/variant-72/red.jpg' }],
+          VIDEOS: [{ VARIANT_VIDEO_ID: 3, VIDEO_PATH: 'https://media.test/variant-72/red.mp4' }],
+        }),
+      ]);
+      flushImage('products/9210.png');
+      cards()[0].click();
+      fixture.detectChanges();
+
+      expect(mainImage()).toBe(firstImage);
+      expect(galleryThumbnails()).toEqual([firstImage, secondImage]);
+      expect(Array.from(fixture.nativeElement.querySelectorAll('.product-detail__variant-videos video') as NodeListOf<HTMLVideoElement>, (video) => video.getAttribute('src')))
+        .toEqual([firstVideo, secondVideo]);
+      http.expectNone((request) => request.url.endsWith('/product_variant/images/get'));
+
+      cards()[1].click();
+      fixture.detectChanges();
+      expect(mainImage()).toBe('https://media.test/variant-72/red.jpg');
+      expect(Array.from(fixture.nativeElement.querySelectorAll('.product-detail__variant-videos video') as NodeListOf<HTMLVideoElement>, (video) => video.getAttribute('src')))
+        .toEqual(['https://media.test/variant-72/red.mp4']);
+      http.expectNone((request) => request.url.endsWith('/product_variant/images/get'));
+    });
+
+    it('loads each navigated product’s own image keys and multiple image thumbnails', () => {
+      openS3Product([], {
+        PRODUCT_IMAGE: 'products/7-main.png',
+        IMAGES: [imageRow(1, 'back.png')],
+      });
+      flushImage('products/7-main.png');
+      expect(mainImage()).toBe(SIGNED('products/7-main.png'));
+      expect(galleryThumbnails()).toEqual([SIGNED('products/7-main.png'), STORED('back.png')]);
+
+      fixture.componentRef.setInput('id', '8');
+      fixture.detectChanges();
+      http.expectOne(productUrl(8)).flush({
+        status: 'SUCCESS',
+        data: [{
+          ...PRODUCT_ROWS[0],
+          PRODUCT_ID: 8,
+          PRODUCT_NAME: 'Another product',
+          PRODUCT_IMAGE: 'products/8-main.png',
+          IMAGES: [{
+            PRODUCT_IMAGE_ID: 2,
+            IMAGE_PATH: 'products/8/images/side.png',
+            IMAGE_URL: 'https://milex-bucket.s3.ap-south-1.amazonaws.com/products/8/images/side.png',
+          }],
+        }],
+      });
+      fixture.detectChanges();
+      http.expectOne(variantUrl(8)).flush({ status: 'SUCCESS', data: [] });
+      fixture.detectChanges();
+
+      expect(galleryPlaceholder()?.getAttribute('aria-label')).toBe('Loading image of Another product');
+      flushImage('products/8-main.png');
+      expect(mainImage()).toBe(SIGNED('products/8-main.png'));
+      expect(galleryThumbnails()).toEqual([
+        SIGNED('products/8-main.png'),
+        'https://milex-bucket.s3.ap-south-1.amazonaws.com/products/8/images/side.png',
+      ]);
+      expect(galleryThumbnails()).not.toContain(SIGNED('products/7-main.png'));
+    });
+
     // CHANGED: the gallery opens on the product's own image (PRODUCT_IMAGE), not the variant selected by default; a
     // variant's image comes first once the customer picks that variant (it used to come first at once).
     // CHANGED: no variant is selected when the page opens: the main product is (its card, image, price and details).

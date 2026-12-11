@@ -22,6 +22,7 @@ import {
   SellerLookupOption,
   SellerOnboardingPayload,
   SellerOnboardingUpdatePayload,
+  GstVerificationData,
   SellerOnboardingService,
 } from '../../services/seller-onboarding.service';
 
@@ -89,6 +90,9 @@ export class SellerOnboarding implements OnDestroy {
   protected readonly activeStep = signal(1);
   protected readonly submitted = signal(false);
   protected readonly isSubmitting = signal(false);
+  protected readonly isVerifyingGst = signal(false);
+  protected readonly verifiedGstNumber = signal('');
+  protected readonly gstVerificationError = signal('');
   protected readonly submissionSuccess = signal('');
   protected readonly values = signal<Record<string, string>>({});
   protected readonly uploadedDocuments = signal<Record<string, File>>({});
@@ -128,6 +132,7 @@ export class SellerOnboarding implements OnDestroy {
   protected readonly lookupErrors = signal<Partial<Record<LookupName, string>>>({});
   private readonly lookupSubscriptions = new Map<LookupName, Subscription>();
   private submissionSubscription: Subscription | null = null;
+  private gstVerificationSubscription: Subscription | null = null;
   private createdSeller: {
     sellerId: number;
     userId: number;
@@ -193,7 +198,6 @@ export class SellerOnboarding implements OnDestroy {
       type: 'select',
       options: this.countries(),
     },
-    { name: 'gstNumber', label: 'GST Number', placeholder: 'Enter GST number', icon: 'document' },
     {
       name: 'registrationNumber',
       label: 'Business Registration Number',
@@ -455,10 +459,16 @@ export class SellerOnboarding implements OnDestroy {
     for (const subscription of this.lookupSubscriptions.values()) subscription.unsubscribe();
     this.submissionSubscription?.unsubscribe();
     this.savedDocumentRequest?.unsubscribe();
+    this.gstVerificationSubscription?.unsubscribe();
   }
 
   protected valueFor(name: string): string {
     return this.values()[name] ?? '';
+  }
+
+  protected gstIsVerified(): boolean {
+    const value = this.valueFor('gstNumber').trim().toUpperCase();
+    return !!value && this.verifiedGstNumber() === value;
   }
 
   protected displayValueFor(name: string, options: readonly SellerFieldOption[] = []): string {
@@ -817,6 +827,19 @@ export class SellerOnboarding implements OnDestroy {
           : element.value;
       const previousValue = this.valueFor(name);
       this.values.update((current) => ({ ...current, [name]: value }));
+      if (name === 'gstNumber' && previousValue.trim().toUpperCase() !== value.trim().toUpperCase()) {
+        this.gstVerificationSubscription?.unsubscribe();
+        this.isVerifyingGst.set(false);
+        this.gstVerificationError.set('');
+        const wasVerified = this.verifiedGstNumber() !== '';
+        this.verifiedGstNumber.set('');
+        if (wasVerified) {
+          this.values.update((current) => ({
+            ...current,
+            businessName: '', businessAddress: '', city: '', state: '', country: '', pincode: '',
+          }));
+        }
+      }
       if (previousValue !== value) {
         if (this.hasPersistedField(name)) this.reviewEditRequested = true;
         if (this.bankFields().some((field) => field.name === name)) this.bankDetailsSaved = false;
@@ -827,6 +850,90 @@ export class SellerOnboarding implements OnDestroy {
         this.loadLookup('state');
       }
     }
+  }
+
+  protected verifyGst(): void {
+    if (this.isVerifyingGst()) return;
+    const gst = this.valueFor('gstNumber').trim().toUpperCase();
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gst)) {
+      const message = 'Enter a valid 15-character GST number before verification.';
+      this.gstVerificationError.set(message);
+      this.toast.showError(message);
+      return;
+    }
+
+    this.gstVerificationSubscription?.unsubscribe();
+    this.gstVerificationError.set('');
+    this.isVerifyingGst.set(true);
+    this.gstVerificationSubscription = this.sellerOnboarding.verifyGstin(gst).pipe(
+      switchMap((response) => {
+        if (response?.STATUS?.trim().toUpperCase() !== 'SUCCESS') {
+          throw new Error(response?.MESSAGE?.trim() || 'GST number verification failed.');
+        }
+        if (!response.DATA || typeof response.DATA !== 'object') {
+          throw new Error('GST verification returned incomplete business details.');
+        }
+        if (![response.DATA.BUSINESS_NAME, response.DATA.BUSINESS_ADDRESS, response.DATA.CITY,
+          response.DATA.STATE, response.DATA.COUNTRY].some((value) => value !== undefined && value !== null && String(value).trim())) {
+          throw new Error('GST verification returned incomplete business details.');
+        }
+        if (response.DATA.GST_NUMBER && response.DATA.GST_NUMBER.toUpperCase() !== gst) {
+          throw new Error('The verification response does not match the entered GST number.');
+        }
+        return this.patchGstDetails(response.DATA, gst);
+      }),
+      catchError((error: unknown) => {
+        const message = this.sellerOnboarding.getErrorMessage(error);
+        this.gstVerificationError.set(message);
+        this.toast.showError(message);
+        return EMPTY;
+      }),
+      finalize(() => this.isVerifyingGst.set(false)),
+    ).subscribe();
+  }
+
+  private patchGstDetails(data: GstVerificationData, gst: string): Observable<void> {
+    const apply = (countryValue = '', stateValue = '') => {
+      const patch: Record<string, string> = { gstNumber: gst };
+      if (data.BUSINESS_NAME !== undefined) patch['businessName'] = data.BUSINESS_NAME;
+      if (data.BUSINESS_ADDRESS !== undefined) patch['businessAddress'] = data.BUSINESS_ADDRESS;
+      if (data.CITY !== undefined) patch['city'] = data.CITY;
+      if (data.PINCODE !== undefined) patch['pincode'] = data.PINCODE;
+      if (countryValue) patch['country'] = countryValue;
+      if (stateValue) patch['state'] = stateValue;
+      this.values.update((current) => ({ ...current, ...patch }));
+      this.verifiedGstNumber.set(gst);
+      this.gstVerificationError.set('');
+      this.toast.showSuccess('GST number verified successfully. Business details have been populated.');
+    };
+
+    const countriesRequest = this.lookupStatus().country === 'success'
+      ? of(this.countries())
+      : this.sellerOnboarding.getCountries().pipe(tap((options) => {
+          const fieldOptions = this.toFieldOptions(options, true);
+          this.countries.set(fieldOptions);
+          this.lookupStatus.update((status) => ({ ...status, country: 'success' }));
+        }), map((options) => this.toFieldOptions(options, true)));
+    return countriesRequest.pipe(switchMap((countries) => {
+      const countryId = data.COUNTRY === undefined || data.COUNTRY === null ? '' : String(data.COUNTRY);
+      const country = countries.find((option) => option.value === countryId ||
+        (!!data.COUNTRY_NAME && option.label.toLowerCase() === data.COUNTRY_NAME.toLowerCase()));
+      if (!country) { apply(); return of(void 0); }
+      if (data.STATE === undefined || data.STATE === null) { apply(country.value); return of(void 0); }
+      this.states.set([]);
+      this.lookupStatus.update((status) => ({ ...status, state: 'loading' }));
+      return this.sellerOnboarding.getStates(country.value).pipe(
+        tap((options) => {
+          const fieldOptions = this.toFieldOptions(options, true);
+          this.states.set(fieldOptions);
+          this.lookupStatus.update((status) => ({ ...status, state: 'success' }));
+          const state = fieldOptions.find((option) => option.value === String(data.STATE) ||
+            (!!data.STATE_NAME && option.label.toLowerCase() === data.STATE_NAME.toLowerCase()));
+          apply(country.value, state?.value ?? '');
+        }),
+        map(() => void 0),
+      );
+    }));
   }
 
   protected updateSearchableValue(name: string, value: string): void {

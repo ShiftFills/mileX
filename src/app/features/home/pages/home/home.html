@@ -3,47 +3,61 @@
     <!-- CHANGED: the active banners from the backend (the banner loads them; it no longer lists categories). -->
     <app-hero-banner />
 
-    <section class="deals" aria-labelledby="deals-heading">
-      <div class="deals__intro">
-        <div>
-          <h1 id="deals-heading">Deals and offers</h1>
-          <p>Browse our categories</p>
-        </div>
-        <div class="deals__timer" aria-label="Offer countdown">
-          <span><strong>04</strong><small>Days</small></span>
-          <span><strong>13</strong><small>Hour</small></span>
-          <span><strong>34</strong><small>Min</small></span>
-          <span><strong>56</strong><small>Sec</small></span>
-        </div>
-      </div>
-
-      <div class="deals__items row row-cols-2 row-cols-sm-3 row-cols-lg-5 g-0">
-        @if (categoriesStatus() === 'loading') {
-          <p class="deal-category__state col" role="status">Loading categories…</p>
-        } @else if (categoriesStatus() === 'error') {
-          <div class="deal-category__state col" role="alert">
-            {{ categoriesError() }}
-            <button type="button" (click)="retryCategories()">Try again</button>
+    <section class="home-highlights row g-0" aria-label="Categories and deals">
+      <section class="ending-offer col-12 col-lg-4" aria-labelledby="deals-heading" [attr.aria-busy]="dealsStatus() === 'loading' || null">
+        <h2 id="deals-heading">Deals and offers</h2>
+        @if (dealsStatus() === 'loading') {
+          <p class="ending-offer__state" role="status">Loading offers…</p>
+        } @else if (dealsStatus() === 'error') {
+          <div class="ending-offer__state" role="alert">
+            {{ dealsError() }}
+            <button type="button" (click)="retryDeals()">Try again</button>
           </div>
-        } @else if (!categories().length) {
-          <p class="deal-category__state col">No categories available.</p>
+        } @else if (featuredDeal(); as deal) {
+          <p class="ending-offer__name">{{ deal.name }}</p>
+          <p>{{ discountLabel(deal) }}</p>
+          @if (deal.code) { <p>Code: {{ deal.code }}</p> }
+          <p>Minimum order: {{ currency(deal.minimumOrderAmount) }}</p>
+          <p>Expires: {{ expiryLabel(deal) }}</p>
+          <div class="deals__timer" aria-label="Offer countdown">
+            @for (part of countdownParts(deal); track part.label) {
+              <span><strong>{{ part.value }}</strong><small>{{ part.label }}</small></span>
+            }
+          </div>
         } @else {
-          @for (category of categories(); track category.id) {
-            <a class="deal-category col" [routerLink]="routes.products" [queryParams]="{ category: category.id }">
-              <!-- CHANGED: the category's own image (CATEGORY_IMAGE); the stock image when it has none or it fails. -->
-              @if (categoryImages.src(category); as src) {
-                <img [src]="src" alt="" loading="lazy" decoding="async" (error)="categoryImages.failed(category, src)" />
-              } @else if (categoryImages.loading(category)) {
-                <span class="deal-category__image-loading" aria-hidden="true"></span>
-              } @else {
-                <img src="images/latest-gadgets.svg" alt="" loading="lazy" decoding="async" />
-              }
-              <h2>{{ category.label }}</h2>
-              <span class="deal-category__discount">Shop now</span>
-            </a>
-          }
+          <p class="ending-offer__state">There are no active offers right now.</p>
         }
-      </div>
+      </section>
+
+      <section class="category-listing col-12 col-lg-8" aria-labelledby="categories-heading">
+        <h2 id="categories-heading">Categories</h2>
+        <div class="deals__items row row-cols-2 row-cols-sm-3 row-cols-lg-5 g-0">
+          @if (categoriesStatus() === 'loading') {
+            <p class="deal-category__state col" role="status">Loading categories…</p>
+          } @else if (categoriesStatus() === 'error') {
+            <div class="deal-category__state col" role="alert">
+              {{ categoriesError() }}
+              <button type="button" (click)="retryCategories()">Try again</button>
+            </div>
+          } @else if (!categories().length) {
+            <p class="deal-category__state col">No categories available.</p>
+          } @else {
+            @for (category of categories(); track category.id) {
+              <a class="deal-category col" [routerLink]="routes.products" [queryParams]="{ category: category.id }">
+                @if (categoryImages.src(category); as src) {
+                  <img [src]="src" alt="" loading="lazy" decoding="async" (error)="categoryImages.failed(category, src)" />
+                } @else if (categoryImages.loading(category)) {
+                  <span class="deal-category__image-loading" aria-hidden="true"></span>
+                } @else {
+                  <img src="images/latest-gadgets.svg" alt="" loading="lazy" decoding="async" />
+                }
+                <h2>{{ category.label }}</h2>
+                <span class="deal-category__discount">Shop now</span>
+              </a>
+            }
+          }
+        </div>
+      </section>
     </section>
 
     <section class="promos" aria-label="Featured collections">

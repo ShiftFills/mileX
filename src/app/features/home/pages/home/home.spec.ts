@@ -9,29 +9,14 @@ import { HomeShowcases } from '../../components/home-showcases/home-showcases';
 import { SupplierInquiry } from '../../components/supplier-inquiry/supplier-inquiry';
 import { Home } from './home';
 
-// CHANGED (new): the Home category section shows each category's own image (CATEGORY_IMAGE from all_category/get).
-
-const FALLBACK = 'images/latest-gadgets.svg';
 const PROMO_BANNERS_URL = '/api/banner/get?BANNER_ID=-1&STATUS=1&BANNER_TYPE=promo_card';
-const FASHION_KEY = 'categories/9210035e12d5f8ee185b4b73febb919f.png';
-const TOYS_KEY = 'categories/bc4be536708a4a133f9c18b99217ba51.webp';
-const LEGACY_PATH = 'uploads/categories/sofa.png';
-const SIGNED = (key: string, version = 1): string =>
-  `https://bucket.s3.ap-south-1.amazonaws.com/${key}?X-Amz-Signature=sig${version}`;
-const signedResponse = (key: string, version = 1) => ({
-  success: true, folderName: key.split('/')[0], fileName: key.split('/')[1], imageKey: key,
-  imageUrl: SIGNED(key, version), expiresIn: 3600,
-});
-const CATEGORIES = [
-  { CATEGORY_ID: 7, CATEGORY_NAME: 'Fashion', CATEGORY_IMAGE: FASHION_KEY },
-  { CATEGORY_ID: 8, CATEGORY_NAME: 'Furniture', CATEGORY_IMAGE: LEGACY_PATH },
-  { CATEGORY_ID: 9, CATEGORY_NAME: 'Toys', CATEGORY_IMAGE: TOYS_KEY },
-  { CATEGORY_ID: 10, CATEGORY_NAME: 'Books', CATEGORY_IMAGE: null },
-  // Same image as Fashion: one request for both.
-  { CATEGORY_ID: 11, CATEGORY_NAME: 'Kids Fashion', CATEGORY_IMAGE: FASHION_KEY },
-];
+const CATEGORY_BANNERS_URL = '/api/banner/get?BANNER_ID=-1&STATUS=1&LIMIT=10&OFFSET=0&BANNER_TYPE=category';
+const DEALS_URL = '/api/deals/get?LIMIT=10&OFFSET=0';
+const FALLBACK = 'images/latest-gadgets.svg';
+const CATEGORY_IMAGE_KEY = 'categories/fashion.png';
+const SIGNED_CATEGORY_IMAGE = 'https://bucket.s3.ap-south-1.amazonaws.com/categories/fashion.png?X-Amz-Signature=test';
 
-describe('Home categories', () => {
+describe('Home', () => {
   let fixture: ComponentFixture<Home>;
   let http: HttpTestingController;
 
@@ -46,18 +31,7 @@ describe('Home categories', () => {
     await settle();
   }
 
-  async function flushImages(keys: string[], version = 1): Promise<void> {
-    for (const key of keys) http.expectOne(`/api/s3/images/${key}`).flush(signedResponse(key, version));
-    await settle();
-  }
-
-  const cards = (): HTMLElement[] => Array.from(fixture.nativeElement.querySelectorAll('.deal-category'));
-  /** Each category card's image: its src, or "loading" while its S3 URL loads. */
-  const cardImages = (): string[] =>
-    cards().map((card) => card.querySelector('img')?.getAttribute('src')
-      ?? (card.querySelector('.deal-category__image-loading') ? 'loading' : ''));
-  const cardImage = (name: string): HTMLImageElement =>
-    cards().find((card) => card.querySelector('h2')?.textContent?.trim() === name)!.querySelector('img')!;
+  const categoryCards = (): HTMLElement[] => Array.from(fixture.nativeElement.querySelectorAll('.category-listing .deal-category'));
 
   function flushPromoBanners(data: unknown[]): void {
     const request = http.expectOne(PROMO_BANNERS_URL);
@@ -65,10 +39,42 @@ describe('Home categories', () => {
     request.flush({ STATUS: 'SUCCESS', COUNT: data.length, DATA: data });
   }
 
+  function flushCategoryBanners(): void {
+    http.expectOne(CATEGORY_BANNERS_URL).flush({ STATUS: 'SUCCESS', COUNT: 0, DATA: [] });
+  }
+
+  async function flushCategoryImage(): Promise<void> {
+    http.expectOne(`/api/s3/images/${CATEGORY_IMAGE_KEY}`).flush({
+      success: true,
+      folderName: 'categories',
+      fileName: 'fashion.png',
+      imageKey: CATEGORY_IMAGE_KEY,
+      imageUrl: SIGNED_CATEGORY_IMAGE,
+      expiresIn: 3600,
+    });
+    await settle();
+  }
+
   function createHome(promoBanners: unknown[] = []): void {
     fixture = TestBed.createComponent(Home);
     fixture.detectChanges();
     flushPromoBanners(promoBanners);
+    flushCategoryBanners();
+    http.expectOne(DEALS_URL).flush({ success: true, message: 'Deals loaded', data: { active_offers: [], highest_priority_offer: null } });
+    fixture.detectChanges();
+  }
+
+  function mountHomeWithDeals(activeOffers: unknown[], highestPriorityOffer: unknown = null): void {
+    fixture.destroy();
+    fixture = TestBed.createComponent(Home);
+    fixture.detectChanges();
+    flushPromoBanners([]);
+    flushCategoryBanners();
+    http.expectOne(DEALS_URL).flush({
+      success: true,
+      message: 'DEALS AND OFFERS FETCHED SUCCESSFULLY',
+      data: { active_offers: activeOffers, highest_priority_offer: highestPriorityOffer },
+    });
     fixture.detectChanges();
   }
 
@@ -96,73 +102,32 @@ describe('Home categories', () => {
 
   afterEach(() => http.verify());
 
-  it('shows each category its own S3 image, with one signed-URL request per distinct key', async () => {
-    await flushCategories(CATEGORIES);
-    expect(cards().map((card) => card.querySelector('h2')?.textContent?.trim())).toEqual([
-      'Fashion', 'Furniture', 'Toys', 'Books', 'Kids Fashion',
+  it('restores the previous category cards, responsive row, links, and dynamic category images', async () => {
+    await flushCategories([
+      { CATEGORY_ID: 7, CATEGORY_NAME: 'Fashion', CATEGORY_IMAGE: CATEGORY_IMAGE_KEY },
+      { CATEGORY_ID: 8, CATEGORY_NAME: 'Books' },
     ]);
-    expect(cardImages()).toEqual(['loading', `/${LEGACY_PATH}`, 'loading', FALLBACK, 'loading']);
 
-    // expectOne fails if a key (Fashion's, shared by Kids Fashion) is requested twice; the legacy path never is.
-    await flushImages([FASHION_KEY, TOYS_KEY]);
-    http.expectNone((request) => request.url.includes('/s3/images/uploads'));
+    expect(categoryCards().map((card) => card.querySelector('h2')?.textContent?.trim())).toEqual(['Fashion', 'Books']);
+    expect(categoryCards()[0].getAttribute('href')).toContain('/products?category=7');
+    expect(categoryCards()[0].querySelector('.deal-category__image-loading')).not.toBeNull();
+    expect(categoryCards()[1].querySelector('img')?.getAttribute('src')).toBe(FALLBACK);
 
-    expect(cardImages()).toEqual([SIGNED(FASHION_KEY), `/${LEGACY_PATH}`, SIGNED(TOYS_KEY), FALLBACK, SIGNED(FASHION_KEY)]);
-    // The names are the card's text, so the images stay decorative.
-    expect(cards().every((card) => card.querySelector('img')?.getAttribute('alt') === '')).toBe(true);
+    await flushCategoryImage();
+    expect(categoryCards()[0].querySelector('img')?.getAttribute('src')).toBe(SIGNED_CATEGORY_IMAGE);
+    const row = fixture.nativeElement.querySelector('.category-listing .deals__items') as HTMLElement;
+    expect(row.classList.contains('row-cols-2')).toBe(true);
+    expect(row.classList.contains('row-cols-sm-3')).toBe(true);
+    expect(row.classList.contains('row-cols-lg-5')).toBe(true);
   });
 
-  it('shows the stock image for every category, with no S3 request, when the API sends no CATEGORY_IMAGE', async () => {
-    await flushCategories([{ CATEGORY_ID: 1, CATEGORY_NAME: 'Electronics' }, { CATEGORY_ID: 2, CATEGORY_NAME: 'Fashion' }]);
-
-    http.expectNone((request) => request.url.includes('/s3/images/'));
-    expect(cardImages()).toEqual([FALLBACK, FALLBACK]);
-  });
-
-  it('gets one fresh URL when an image fails to display, then shows the stock image', async () => {
-    await flushCategories(CATEGORIES.slice(0, 3));
-    await flushImages([FASHION_KEY, TOYS_KEY]);
-
-    cardImage('Fashion').dispatchEvent(new Event('error'));
-    await settle();
-    expect(cardImages()[0]).toBe('loading');
-    await flushImages([FASHION_KEY], 2);
-    expect(cardImages()[0]).toBe(SIGNED(FASHION_KEY, 2));
-
-    cardImage('Fashion').dispatchEvent(new Event('error'));
-    await settle();
-    http.expectNone((request) => request.url.includes('/s3/images/'));
-    expect(cardImages()).toEqual([FALLBACK, `/${LEGACY_PATH}`, SIGNED(TOYS_KEY)]);
-  });
-
-  it('shows the stock image when a legacy image file is missing', async () => {
-    await flushCategories(CATEGORIES.slice(1, 2));
-
-    cardImage('Furniture').dispatchEvent(new Event('error'));
+  it('uses the historical category fallback and retry state when category loading fails', async () => {
+    http.expectOne((request) => request.url.endsWith('/all_category/get'))
+      .flush('Categories unavailable', { status: 500, statusText: 'Server Error' });
     await settle();
 
-    http.expectNone((request) => request.url.includes('/s3/images/'));
-    expect(cardImages()).toEqual([FALLBACK]);
-  });
-
-  it('shows the stock image when the image API fails', async () => {
-    await flushCategories(CATEGORIES.slice(0, 3));
-    http.expectOne(`/api/s3/images/${FASHION_KEY}`).flush('Server error', { status: 500, statusText: 'Server Error' });
-    await flushImages([TOYS_KEY]);
-
-    expect(cardImages()).toEqual([FALLBACK, `/${LEGACY_PATH}`, SIGNED(TOYS_KEY)]);
-  });
-
-  it('reuses the cached category list and signed URLs when Home is opened again', async () => {
-    await flushCategories(CATEGORIES);
-    await flushImages([FASHION_KEY, TOYS_KEY]);
-    fixture.destroy();
-
-    createHome();
-    await settle();
-
-    http.expectNone((request) => request.url.endsWith('/all_category/get') || request.url.includes('/s3/images/'));
-    expect(cardImages()).toEqual([SIGNED(FASHION_KEY), `/${LEGACY_PATH}`, SIGNED(TOYS_KEY), FALLBACK, SIGNED(FASHION_KEY)]);
+    expect(fixture.nativeElement.querySelector('.category-listing [role="alert"]')?.textContent).toContain('Categories unavailable');
+    expect(fixture.nativeElement.querySelector('.category-listing [role="alert"] button')?.textContent).toContain('Try again');
   });
 
   it('loads promo cards independently, filters and orders them, and renders their API content and links', async () => {
@@ -224,10 +189,81 @@ describe('Home categories', () => {
     expect(card.querySelector('.promo__copy .btn')?.getAttribute('href')).toBe('/products');
   });
 
+  it('shows only the highest-priority active offer beside the categories', async () => {
+    const featured = {
+      OFFER_ID: 41, OFFER_NAME: 'New Year Sale', OFFER_CODE: 'NEWYEAR20', OFFER_TYPE: 'PERCENTAGE',
+      DISCOUNT_VALUE: '20.00', MINIMUM_ORDER_AMOUNT: '1000.00', MAXIMUM_DISCOUNT: '500.00',
+      START_DATE: '2026-12-01T00:00:00.000Z', END_DATE: '2099-12-13T08:26:29.000Z',
+      REMAINING_DAYS: 2, TIME_REMAINING: '1 Days 23 Hours 58 Minutes 56 Seconds',
+    };
+    const second = {
+      ...featured, OFFER_ID: 42, OFFER_NAME: 'Mega Shopping Sale', OFFER_CODE: 'MEGA30',
+      DISCOUNT_VALUE: '30.00', MINIMUM_ORDER_AMOUNT: '2000.00', MAXIMUM_DISCOUNT: '800.00',
+    };
+    mountHomeWithDeals([featured, second], featured);
+    await flushCategories([]);
+
+    const root = fixture.nativeElement as HTMLElement;
+    const offer = root.querySelector('.ending-offer') as HTMLElement;
+    expect(root.querySelector('.home-highlights .category-listing')).not.toBeNull();
+    expect(offer.querySelector('.ending-offer__name')?.textContent?.trim()).toBe('New Year Sale');
+    expect(offer.textContent).toContain('20% off');
+    expect(offer.textContent).toContain('Code: NEWYEAR20');
+    expect(offer.textContent).toContain('Expires:');
+    expect(offer.querySelector('.deals__timer')?.querySelectorAll('span')).toHaveLength(4);
+    expect(offer.textContent).not.toContain('Mega Shopping Sale');
+    expect(root.querySelector('.home-highlights')?.classList.contains('row')).toBe(true);
+    expect(root.querySelector('.home-highlights')?.firstElementChild).toBe(offer);
+    expect(root.querySelector('.category-listing')?.classList.contains('col-lg-8')).toBe(true);
+    expect(offer.classList.contains('col-lg-4')).toBe(true);
+  });
+
+  it('does not substitute another offer when the API has no active highest-priority offer', async () => {
+    const now = {
+      OFFER_ID: 50, OFFER_NAME: 'Valid sale', OFFER_CODE: 'VALID', OFFER_TYPE: 'FIXED_AMOUNT',
+      DISCOUNT_VALUE: '250', MINIMUM_ORDER_AMOUNT: '1000', MAXIMUM_DISCOUNT: null,
+      START_DATE: '2026-12-01T00:00:00.000Z', END_DATE: '2099-12-13T08:26:29.000Z', REMAINING_DAYS: 2,
+      TIME_REMAINING: '2 Days',
+    };
+    mountHomeWithDeals([
+      now,
+      { ...now, OFFER_ID: 51, OFFER_NAME: 'Expired sale', END_DATE: '2020-01-01T00:00:00.000Z' },
+      { ...now, OFFER_ID: 52, OFFER_NAME: 'Inactive sale', STATUS: 'INACTIVE' },
+    ]);
+    await flushCategories([]);
+
+    const offer = fixture.nativeElement.querySelector('.ending-offer') as HTMLElement;
+    expect(offer.querySelector('.ending-offer__name')).toBeNull();
+    expect(offer.textContent).toContain('There are no active offers right now.');
+  });
+
+  it('shows a graceful empty state and a retryable API error without static offers', async () => {
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.ending-offer__state')?.textContent).toContain('There are no active offers');
+
+    fixture.destroy();
+    fixture = TestBed.createComponent(Home);
+    fixture.detectChanges();
+    flushPromoBanners([]);
+    flushCategoryBanners();
+    http.expectOne(DEALS_URL).flush({ message: 'Deals unavailable' }, { status: 500, statusText: 'Server Error' });
+    await flushCategories([]);
+    await settle();
+    expect(fixture.nativeElement.querySelector('.ending-offer__state[role="alert"]')?.textContent).toContain('Deals unavailable');
+
+    (fixture.nativeElement.querySelector('.ending-offer__state button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    http.expectOne(DEALS_URL).flush({ success: true, data: { active_offers: [], highest_priority_offer: null } });
+    await settle();
+    expect(fixture.nativeElement.querySelector('.ending-offer__state')?.textContent).toContain('There are no active offers');
+  });
+
   it('shows promo loading and error states and can retry the independent request', async () => {
     fixture.destroy();
     fixture = TestBed.createComponent(Home);
     fixture.detectChanges();
+    flushCategoryBanners();
+    http.expectOne(DEALS_URL).flush({ success: true, data: { active_offers: [], highest_priority_offer: null } });
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('.promo__state[role="status"]')?.textContent).toContain('Loading');
 

@@ -30,7 +30,11 @@ export class Login {
   protected readonly password = signal('');
   protected readonly passwordVisible = signal(false);
   protected readonly attemptedSubmit = signal(false);
-  protected readonly signInMessage = signal('');
+  protected readonly signInMessage = signal(
+    this.route.snapshot.queryParamMap.get('sessionExpired') === 'true'
+      ? 'Your session expired. Please sign in again.'
+      : '',
+  );
   protected readonly isSubmitting = signal(false);
 
   protected updateUserName(event: Event): void {

@@ -2,7 +2,7 @@ import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter, Router } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { API_BASE_URL, AUTH_API_BASE_URL } from '@core/config/api.config';
 import { authInterceptor } from '@core/interceptors/auth.interceptor';
@@ -61,6 +61,19 @@ describe('Login', () => {
     expect(userName.autocomplete).toBe('username');
     expect(password.required).toBe(true);
     expect(password.type).toBe('password');
+  });
+
+  it('shows a session-expired message when redirected after refresh rejection', () => {
+    const route = TestBed.inject(ActivatedRoute);
+    Object.defineProperty(route, 'snapshot', {
+      configurable: true,
+      value: { ...route.snapshot, queryParamMap: convertToParamMap({ sessionExpired: 'true' }) },
+    });
+    const expiredFixture = TestBed.createComponent(Login);
+    expiredFixture.detectChanges();
+
+    expect(expiredFixture.nativeElement.querySelector('.login-message')?.textContent)
+      .toContain('Your session expired. Please sign in again.');
   });
 
   it('toggles password visibility', () => {

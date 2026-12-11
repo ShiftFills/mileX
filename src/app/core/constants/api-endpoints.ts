@@ -1,4 +1,8 @@
 export const API_ENDPOINTS = {
+  deals: {
+    /** GET `?LIMIT=10&OFFSET=0`: active home offers and the highest-priority offer. */
+    get: 'deals/get',
+  },
   products: {
     get: 'products/get',
     insert: 'products/insert',
@@ -213,6 +217,7 @@ export const API_ENDPOINTS = {
     get: 'seller_onboarding/get',
     insert: 'seller_onboarding/insert',
     update: 'seller_onboarding/update',
+    verifyGstin: 'seller_onboarding/verify-gstin',
   },
   sellerDocuments: {
     get: 'seller_docs/get',

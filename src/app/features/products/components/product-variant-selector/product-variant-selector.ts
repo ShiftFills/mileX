@@ -14,8 +14,11 @@ import { uploadsUrl } from '@shared/utils/product-image-url';
  */
 // CHANGED (new): storefront only; the shared variant reader keeps VARIANT_IMAGE as sent.
 // CHANGED: '' for an S3 key (it used to become a broken "/uploads/variants/..." URL).
-export function variantImageUrl(variant: Pick<ProductVariant, 'imagePath'>): string {
-  const path = variant.imagePath.trim();
+type VariantImageLike = Pick<ProductVariant, 'imagePath'> & { images?: ProductVariant['images'] };
+
+export function variantImageUrl(variant: VariantImageLike): string {
+  const path = variant.imagePath.trim() || variant.images?.find((image) => image.imageUrl || image.imagePath)?.imageUrl ||
+    variant.images?.find((image) => image.imagePath)?.imagePath || '';
   if (!path || isS3ImageKey(path)) return '';
   if (/^(?:https?:|blob:|data:)/i.test(path)) return path;
   if (path.startsWith('/')) return uploadsUrl(path);
@@ -31,7 +34,9 @@ export function variantImageUrl(variant: Pick<ProductVariant, 'imagePath'>): str
  * Empty when the variant has no image.
  */
 // CHANGED (new): used by the Product Variants page and the All Products Variants dialog.
-export function variantImageSource(variant: Pick<ProductVariant, 'imagePath'>): ProductImageSource {
+export function variantImageSource(variant: VariantImageLike): ProductImageSource {
+  const firstImage = variant.images?.find((image) => image.imageKey || image.imagePath || image.imageUrl);
+  if (!variant.imagePath.trim() && firstImage) return firstImage;
   const path = variant.imagePath.trim();
   if (isS3ImageKey(path)) return { imageKey: path };
   const url = variantImageUrl(variant);

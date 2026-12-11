@@ -13,10 +13,22 @@
          product image selects the main product. -->
     <!-- CHANGED: only the selection's own images: the main product's, or the selected variant's (VARIANT_IMAGE and
          product_variant/images/get). A thumbnail or an arrow only moves the gallery; the cards change the selection. -->
-    <app-product-gallery [images]="images()" [activeImage]="galleryImage()" [name]="item.name"
-      [wishlisted]="wishlist.has(item, wishlistVariantId())" [wishlistDisabled]="wishlistBlocked()"
-      [loading]="imagesLoading()" (imageError)="galleryImageFailed($event)" (wishlistToggle)="toggleWishlist()"
-      (imagePick)="pickImage($event)" />
+    <div class="product-detail__media">
+      <app-product-gallery [images]="images()" [activeImage]="galleryImage()" [name]="item.name"
+        [wishlisted]="wishlist.has(item, wishlistVariantId())" [wishlistDisabled]="wishlistBlocked()"
+        [loading]="imagesLoading()" (imageError)="galleryImageFailed($event)" (wishlistToggle)="toggleWishlist()"
+        (imagePick)="pickImage($event)" />
+      @if (variantVideos().length) {
+        <section class="product-detail__variant-videos" aria-label="Selected variant videos">
+          <h2>Product videos</h2>
+          <div>
+            @for (video of variantVideos(); track video.id ?? $index) {
+              <video controls preload="metadata" [src]="video.url" [attr.aria-label]="'Video ' + ($index + 1) + ' of ' + selectedVariant()?.name"></video>
+            }
+          </div>
+        </section>
+      }
+    </div>
 
     <!-- Buy box -->
     <div class="product-detail__info">

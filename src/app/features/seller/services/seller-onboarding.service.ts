@@ -61,6 +61,31 @@ export interface SellerOnboardingResult {
   userId: number;
 }
 
+export interface GstVerificationData {
+  GST_NUMBER?: string;
+  BUSINESS_NAME?: string;
+  TRADE_NAME?: string;
+  BUSINESS_ADDRESS?: string;
+  CITY?: string;
+  STATE?: number | string;
+  STATE_NAME?: string;
+  COUNTRY?: number | string;
+  COUNTRY_NAME?: string;
+  PINCODE?: string;
+  REGISTRATION_STATUS?: string;
+  TAXPAYER_TYPE?: string;
+  CONSTITUTION_OF_BUSINESS?: string;
+  DATE_OF_REGISTRATION?: string;
+  REFERENCE_ID?: string;
+  VERIFICATION_ID?: string;
+}
+
+export interface GstVerificationResponse {
+  STATUS?: string;
+  MESSAGE?: string;
+  DATA?: GstVerificationData;
+}
+
 export interface SellerAccountRecord {
   userId: number;
   sellerId?: number;
@@ -448,6 +473,12 @@ export class SellerOnboardingService {
     return this.api
       .get<unknown>(API_ENDPOINTS.sellerOnboarding.businessTypes, { BUSINESS_TYPE_ID: -1 })
       .pipe(map((response) => mapOptions(response, 'BUSINESS_TYPE_ID', 'BUSINESS_TYPE_NAME')));
+  }
+
+  verifyGstin(gstNumber: string): Observable<GstVerificationResponse> {
+    return this.api.post<GstVerificationResponse>(API_ENDPOINTS.sellerOnboarding.verifyGstin, {
+      GST_NUMBER: gstNumber,
+    });
   }
 
   getCountries(): Observable<SellerLookupOption[]> {

@@ -6,6 +6,7 @@ import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 import type { ProductImageSource } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
+import { uploadsUrl } from '@shared/utils/product-image-url';
 
 export interface ProductVariant {
   id: string;
@@ -32,6 +33,10 @@ export interface ProductVariant {
   materialName: string;
   // CHANGED (new): the size's lookup ID (SIZE_ID of sizes/get), sent to shopping_cart/insert as SIZE; null when unknown.
   sizeId: number | null;
+  /** Present when product_variant/get returns IMAGES; undefined for older get responses. */
+  images?: VariantImage[];
+  /** Present when product_variant/get returns VIDEOS; undefined for older get responses. */
+  videos?: VariantVideo[];
 }
 
 export interface ProductVariantPage {
@@ -40,10 +45,7 @@ export interface ProductVariantPage {
   hasNext: boolean;
 }
 
-// CHANGED: the insert body of the API spec. SIZE is a list of SIZE_IDs (one variant record per size); COLOR and
-// MATERIAL are IDs. (The old SIZE_ID / COLOUR_ID / MATERIAL_ID keys were not stored: every variant the form created
-// on dev has SIZE, COLOR and MATERIAL null.) VARIANT_IMAGE is null: the images are added afterwards through
-// product_variant/images/insert, per created VARIANT_ID.
+// Insert text fields of the confirmed multipart contract. Media keys are suffixed with the matching SIZE ID.
 export interface ProductVariantInsertPayload {
   VARIANT_NAME: string;
   BARCODE: string | null;
@@ -53,16 +55,13 @@ export interface ProductVariantInsertPayload {
   WEIGHT: number | null;
   PRICE: number;
   STOCK_QUANTITY: number;
-  VARIANT_IMAGE: null;
   PRODUCT_ID: number;
   SELLER_ID: number;
   SELLER_NAME: string;
-  CREATED_BY: number;
 }
 
-// CHANGED: the update body of the API spec. SIZE / COLOR / MATERIAL carry the lookup ID (the text is sent only for a
-// value no lookup option matches, as before); UPDATED_BY replaces CREATED_BY. VARIANT_IMAGE keeps the variant's
-// saved single image (null when it has none): images are never sent here, they have their own API.
+// CHANGED: the update body of the API spec. SIZE / COLOR / MATERIAL carry lookup IDs (the text is sent only when no
+// lookup option matches); UPDATED_BY replaces CREATED_BY. Multipart updates can append media while preserving IDs.
 export interface ProductVariantUpdatePayload {
   VARIANT_ID: number;
   VARIANT_NAME: string;
@@ -82,13 +81,39 @@ export interface ProductVariantUpdatePayload {
 }
 
 /**
- * product_variant/insert's answer: its message, and the VARIANT_IDs it reports having created (empty when it reports
- * none; the caller then finds them, see findCreatedVariantIds).
+ * One EXISTING variant image or video that the user chose to replace: the record's own ID (VARIANT_IMAGE_ID or
+ * VARIANT_VIDEO_ID, never a new one) and the file that takes its place. Replacement only: nothing here adds media.
+ */
+export interface VariantMediaReplacement {
+  id: number;
+  file: File;
+}
+
+/** The replacements queued in the Edit Variant dialog, sent together by `replaceVariantMedia` on Submit. */
+export interface VariantMediaReplacements {
+  images: readonly VariantMediaReplacement[];
+  videos: readonly VariantMediaReplacement[];
+}
+
+/**
+ * product_variant/update's answer to a replacement: its message and how many images / videos the server says it
+ * updated (`updated_images` / `updated_videos`; null when the answer carries no count). `added_images` and
+ * `added_videos` are deliberately not read: they list newly created records, never the replaced ones.
+ */
+export interface ProductVariantUpdateResult {
+  message: string;
+  updatedImages: number | null;
+  updatedVideos: number | null;
+}
+
+/**
+ * product_variant/insert's answer: message, generated IDs, and each returned record's stored image/video paths.
  */
 // CHANGED (new)
 export interface ProductVariantInsertResult {
   message: string;
   variantIds: number[];
+  mediaByVariant: { variantId: number; imagePaths: string[]; videoPaths: string[] }[];
 }
 
 /**
@@ -100,6 +125,12 @@ export interface ProductVariantInsertResult {
 export interface VariantImage extends ProductImageSource {
   /** VARIANT_IMAGE_ID, needed to replace or delete the image; null when the API sent none. */
   id: number | null;
+}
+
+export interface VariantVideo {
+  id: number | null;
+  path: string;
+  url: string | null;
 }
 
 export interface ProductVariantDeletePayload {
@@ -245,6 +276,46 @@ function sizeIdValue(record: Record<string, unknown>): number | null {
   return null;
 }
 
+function variantVideoUrl(path: string, rawUrl: string): string | null {
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  if (/^https?:\/\//i.test(path)) return path;
+  if (!path.trim()) return null;
+  const uploadPath = path.startsWith('/') ? path : `/uploads/${path.replace(/^uploads\//i, '')}`;
+  return uploadsUrl(uploadPath);
+}
+
+function mapVariantVideo(entry: unknown): VariantVideo | null {
+  if (!isRecord(entry)) return null;
+  const id = positiveId(firstValue(entry, ['VARIANT_VIDEO_ID', 'VIDEO_ID', 'ID'])) ?? null;
+  const path = optionalTextValue(entry, ['VIDEO_PATH', 'VARIANT_VIDEO_PATH']);
+  const url = variantVideoUrl(path, optionalTextValue(entry, ['VIDEO_URL', 'URL']));
+  return id === null && !path && !url ? null : { id, path, url };
+}
+
+function mapVariantImages(value: unknown): VariantImage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  return value.flatMap((entry) => {
+    const image = mapVariantImage(entry);
+    const key = image && (image.id !== null ? `id:${image.id}` : image.imageKey ?? image.imageUrl ?? image.imagePath ?? '');
+    if (!image || !key || seen.has(key)) return [];
+    seen.add(key);
+    return [image];
+  });
+}
+
+function mapVariantVideos(value: unknown): VariantVideo[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  return value.flatMap((entry) => {
+    const video = mapVariantVideo(entry);
+    const key = video && (video.id !== null ? `id:${video.id}` : video.url ?? video.path);
+    if (!video || !key || seen.has(key)) return [];
+    seen.add(key);
+    return [video];
+  });
+}
+
 function metadataNumber(
   sources: readonly Record<string, unknown>[],
   keys: readonly string[],
@@ -293,6 +364,8 @@ function mapVariant(value: unknown): ProductVariant {
     materialName: optionalTextValue(value, ['MATERIAL_NAME']),
     // CHANGED (new): the size ID shopping_cart/insert sends as SIZE.
     sizeId: sizeIdValue(value),
+    images: mapVariantImages(value['IMAGES']),
+    videos: mapVariantVideos(value['VIDEOS']),
   };
 }
 
@@ -376,8 +449,7 @@ const INSERTED_ID_LIST_KEYS = ['VARIANT_IDS', 'variantIds', 'VARIANTS', 'variant
 
 /**
  * The VARIANT_IDs an insert answer reports: a VARIANT_ID on `data` (or the answer), on each record of a `data` list,
- * or in a VARIANT_IDS / variants list. The answer seen so far (`data: { SUCCES }`) reports none. A MySQL `insertId`
- * is not read: for several sizes it names the first new row only.
+ * or in a VARIANT_IDS / variants list. A MySQL `insertId` is not read: for several sizes it names only the first row.
  */
 // CHANGED (new)
 function insertedVariantIds(response: Record<string, unknown>): number[] {
@@ -406,7 +478,7 @@ function mapVariantInsertResponse(response: unknown): ProductVariantInsertResult
   const message = response['message'] ?? response['MESSAGE'];
   const data = response['data'] ?? response['DATA'];
   const successValue = isRecord(data) ? data['SUCCES'] ?? data['SUCCESS'] : undefined;
-  const statusIsSuccess =
+  const statusIsSuccess = response['success'] === true ||
     (typeof status === 'string' || typeof status === 'number') &&
     ['SUCCESS', 'OK', '200', '201'].includes(String(status).trim().toUpperCase());
   const dataIsFailure =
@@ -424,6 +496,16 @@ function mapVariantInsertResponse(response: unknown): ProductVariantInsertResult
   return {
     message: typeof message === 'string' && message.trim() ? message.trim() : 'Product variant added successfully.',
     variantIds: insertedVariantIds(response),
+    mediaByVariant: Array.isArray(data) ? data.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const variantId = positiveId(entry['VARIANT_ID']);
+      if (variantId === undefined) return [];
+      const paths = (key: 'IMAGES' | 'VIDEOS', pathKey: 'IMAGE_PATH' | 'VIDEO_PATH') =>
+        Array.isArray(entry[key]) ? (entry[key] as unknown[]).flatMap((media) =>
+          isRecord(media) && typeof media[pathKey] === 'string' ? [media[pathKey] as string] : [],
+        ) : [];
+      return [{ variantId, imagePaths: paths('IMAGES', 'IMAGE_PATH'), videoPaths: paths('VIDEOS', 'VIDEO_PATH') }];
+    }) : [],
   };
 }
 
@@ -465,6 +547,27 @@ function mapVariantMutationResponse(
   return typeof message === 'string' && message.trim() ? message.trim() : texts.succeeded;
 }
 
+/** A whole-number count (0 or more) from a response field, else null. */
+function countValue(record: Record<string, unknown>, key: string): number | null {
+  const value = record[key];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * product_variant/update's answer to a replacement: `{ success, message, data: { VARIANT_ID, updated_images,
+ * updated_videos, added_images, added_videos } }`. Success and the message are read as for every variant mutation;
+ * only the `updated_*` counts are kept.
+ */
+function mapVariantUpdateResponse(response: unknown): ProductVariantUpdateResult {
+  const message = mapVariantMutationResponse(response, variantMutationTexts('updated'));
+  const data = isRecord(response) ? response['data'] ?? response['DATA'] : undefined;
+  return {
+    message,
+    updatedImages: isRecord(data) ? countValue(data, 'updated_images') : null,
+    updatedVideos: isRecord(data) ? countValue(data, 'updated_videos') : null,
+  };
+}
+
 /** The texts of the variant's own update / delete answers (unchanged). */
 function variantMutationTexts(action: 'updated' | 'deleted') {
   return {
@@ -497,9 +600,9 @@ function mapVariantImage(entry: unknown): VariantImage | null {
   const url = optionalTextValue(entry, ['IMAGE_URL', 'VARIANT_IMAGE_URL', 'URL']);
   const source: ProductImageSource = isS3ImageKey(path)
     ? { imageKey: path }
-    : /^https?:\/\//i.test(url)
-      ? { imageUrl: url, ...(path ? { imagePath: path } : {}) }
-      : /^\/?uploads\//i.test(path) ? { imagePath: path } : {};
+    : /^https?:\/\//i.test(url || path)
+      ? { imageUrl: url || path, ...(path && path !== url ? { imagePath: path } : {}) }
+      : /^\/?uploads\//i.test(path) || path.startsWith('/') ? { imagePath: path } : {};
   if (id === null && !source.imageKey && !source.imageUrl && !source.imagePath) return null;
   return { id, ...source };
 }
@@ -652,17 +755,49 @@ export class ProductVariantService {
   }
 
   /**
-   * POST product_variant/insert (JSON). With several SIZE IDs the backend creates one variant record per size.
-   * Resolves to the API's message and the VARIANT_IDs it reports (see insertedVariantIds; none so far).
+   * POST product_variant/insert as multipart/form-data. The backend matches each `images_<SIZE_ID>` and
+   * `videos_<SIZE_ID>` file part to a requested SIZE. The same selected files are included once for each requested
+   * size so every created variant receives its own media; the browser supplies the multipart Content-Type boundary.
    */
   // CHANGED: resolves to the message and the created VARIANT_IDs (was the message only).
-  insertVariant(payload: Omit<ProductVariantInsertPayload, 'CREATED_BY'>): Observable<ProductVariantInsertResult> {
+  insertVariant(
+    payload: ProductVariantInsertPayload,
+    images: readonly File[] = [],
+    videos: readonly File[] = [],
+  ): Observable<ProductVariantInsertResult> {
     const createdBy = this.auth.userId();
     if (createdBy === undefined) {
       return throwError(() => new Error('A valid authenticated user ID is required to create a variant.'));
     }
+    if ((images.length || videos.length) && !payload.SIZE?.length) {
+      return throwError(() => new Error('Variant media must be associated with at least one requested SIZE.'));
+    }
+    if (!payload.SIZE?.length) {
+      return this.api
+        .post<unknown>(API_ENDPOINTS.productVariants.insert, { ...payload, CREATED_BY: createdBy })
+        .pipe(map(mapVariantInsertResponse));
+    }
+    const body = new FormData();
+    body.append('PRODUCT_ID', String(payload.PRODUCT_ID));
+    body.append('CREATED_BY', String(createdBy));
+    body.append('VARIANT_NAME', payload.VARIANT_NAME);
+    body.append('BARCODE', payload.BARCODE ?? '');
+    if (payload.SIZE?.length) body.append('SIZE', JSON.stringify(payload.SIZE));
+    if (payload.COLOR !== undefined) body.append('COLOR', String(payload.COLOR));
+    if (payload.MATERIAL !== undefined) body.append('MATERIAL', String(payload.MATERIAL));
+    body.append('WEIGHT', payload.WEIGHT === null ? '' : String(payload.WEIGHT));
+    body.append('PRICE', String(payload.PRICE));
+    body.append('STOCK_QUANTITY', String(payload.STOCK_QUANTITY));
+    body.append('SELLER_ID', String(payload.SELLER_ID));
+    body.append('SELLER_NAME', payload.SELLER_NAME);
+    // Media parts must use a suffix that matches a requested SIZE ID; a fixed `_1` fails for every other size.
+    const mediaSizes = [...new Set(payload.SIZE ?? [])];
+    for (const sizeId of mediaSizes) {
+      for (const file of images) body.append(`images_${sizeId}`, file, file.name);
+      for (const file of videos) body.append(`videos_${sizeId}`, file, file.name);
+    }
     return this.api
-      .post<unknown>(API_ENDPOINTS.productVariants.insert, { ...payload, CREATED_BY: createdBy })
+      .post<unknown>(API_ENDPOINTS.productVariants.insert, body)
       .pipe(map(mapVariantInsertResponse));
   }
 
@@ -695,9 +830,12 @@ export class ProductVariantService {
     );
   }
 
-  // CHANGED: sends UPDATED_BY (the logged-in user) as the API spec asks, instead of CREATED_BY; errors are returned
-  // as an error notification (they used to be thrown).
-  updateVariant(payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>): Observable<string> {
+  // Multipart form-data is used only when media is added. Existing image IDs are sent unchanged so those files survive;
+  // with no media changes the established JSON update request is retained.
+  updateVariant(
+    payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>,
+    media?: { images?: readonly File[]; videos?: readonly File[]; imageIds?: readonly number[] },
+  ): Observable<string> {
     try {
       assertPositiveId(payload.VARIANT_ID, 'Variant ID');
       assertPositiveId(payload.PRODUCT_ID, 'Product ID');
@@ -708,9 +846,138 @@ export class ProductVariantService {
     if (updatedBy === undefined) {
       return throwError(() => new Error('A valid authenticated user ID is required to update a variant.'));
     }
+    const images = media?.images ?? [];
+    const videos = media?.videos ?? [];
+    const body: ProductVariantUpdatePayload | FormData = images.length || videos.length
+      ? this.variantUpdateFormData(payload, updatedBy, images, videos, media?.imageIds ?? [])
+      : { ...payload, UPDATED_BY: updatedBy };
     return this.api
-      .put<unknown>(API_ENDPOINTS.productVariants.update, { ...payload, UPDATED_BY: updatedBy })
+      .put<unknown>(API_ENDPOINTS.productVariants.update, body)
       .pipe(map((response) => mapVariantMutationResponse(response, variantMutationTexts('updated'))));
+  }
+
+  /**
+   * PUT product_variant/update to REPLACE existing images and videos (replacement only: it never adds media).
+   * Meant to be called once, from Update Variant's Submit, with every replacement the user queued.
+   *
+   * The multipart mapping is the one confirmed with the backend developer (see `appendReplacementMedia`). The request
+   * also carries the variant's text fields, so it saves the details too. The existing `updateVariant` is unchanged.
+   */
+  replaceVariantMedia(
+    payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>,
+    replacements: VariantMediaReplacements,
+  ): Observable<ProductVariantUpdateResult> {
+    let body: FormData;
+    try {
+      assertPositiveId(payload.VARIANT_ID, 'Variant ID');
+      assertPositiveId(payload.PRODUCT_ID, 'Product ID');
+      const updatedBy = this.auth.userId();
+      if (updatedBy === undefined) {
+        throw new Error('A valid authenticated user ID is required to update a variant.');
+      }
+      this.assertValidReplacements(replacements);
+      body = new FormData();
+      this.appendVariantUpdateFields(body, payload, updatedBy);
+      this.appendReplacementMedia(body, replacements);
+    } catch (error) {
+      return throwError(() => error);
+    }
+    const sent = { images: replacements.images.length, videos: replacements.videos.length };
+    return this.api.put<unknown>(API_ENDPOINTS.productVariants.update, body).pipe(
+      map((response) => {
+        const result = mapVariantUpdateResponse(response);
+        // The server's own counts must match what was sent, so a partial replacement is never reported as success.
+        if (
+          (result.updatedImages !== null && result.updatedImages !== sent.images) ||
+          (result.updatedVideos !== null && result.updatedVideos !== sent.videos)
+        ) {
+          throw new Error(
+            `The server replaced ${result.updatedImages ?? 0} of ${sent.images} images and ` +
+            `${result.updatedVideos ?? 0} of ${sent.videos} videos.`,
+          );
+        }
+        return result;
+      }),
+    );
+  }
+
+  /** At least one replacement; every ID a positive whole number, once per kind; every file a different File. */
+  private assertValidReplacements(replacements: VariantMediaReplacements): void {
+    const groups: [string, readonly VariantMediaReplacement[]][] = [
+      ['image', replacements.images],
+      ['video', replacements.videos],
+    ];
+    if (!groups.some(([, entries]) => entries.length)) {
+      throw new RangeError('Select at least one existing image or video to replace.');
+    }
+    const files = new Set<File>();
+    for (const [kind, entries] of groups) {
+      const ids = new Set<number>();
+      for (const entry of entries) {
+        assertPositiveId(entry.id, `Variant ${kind} ID`);
+        if (ids.has(entry.id)) throw new RangeError(`Variant ${kind} ${entry.id} has more than one replacement.`);
+        if (files.has(entry.file)) throw new RangeError('The same file cannot replace more than one record.');
+        ids.add(entry.id);
+        files.add(entry.file);
+      }
+    }
+  }
+
+  /**
+   * The ONE place that writes replacement files and record IDs into the multipart body, as confirmed with the backend
+   * developer: `IMAGE_IDS` is ONE field holding a JSON array (e.g. "[8,9]") of only the VARIANT_IMAGE_IDs being
+   * replaced, and the files go under the repeated `images` key in the same order (the Nth file replaces the Nth ID).
+   * Videos work the same way with `VIDEO_IDS` and `videos`. Each file is sent in exactly one field, and
+   * `new_images` / `new_videos` (which ADD media) are never sent. A kind with no replacement sends neither field,
+   * so every other existing image and video stays unchanged.
+   */
+  private appendReplacementMedia(body: FormData, replacements: VariantMediaReplacements): void {
+    if (replacements.images.length) {
+      body.append('IMAGE_IDS', JSON.stringify(replacements.images.map(({ id }) => id)));
+      for (const { file } of replacements.images) body.append('images', file, file.name);
+    }
+    if (replacements.videos.length) {
+      body.append('VIDEO_IDS', JSON.stringify(replacements.videos.map(({ id }) => id)));
+      for (const { file } of replacements.videos) body.append('videos', file, file.name);
+    }
+  }
+
+  /** The variant's text fields, in the order the update request has always sent them (PRODUCT_ID … UPDATED_BY). */
+  private appendVariantUpdateFields(
+    body: FormData,
+    payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>,
+    updatedBy: number,
+  ): void {
+    body.append('PRODUCT_ID', String(payload.PRODUCT_ID));
+    body.append('VARIANT_ID', String(payload.VARIANT_ID));
+    body.append('VARIANT_NAME', payload.VARIANT_NAME);
+    body.append('BARCODE', payload.BARCODE ?? '');
+    if (payload.SIZE !== undefined) body.append('SIZE', String(payload.SIZE));
+    if (payload.COLOR !== undefined) body.append('COLOR', String(payload.COLOR));
+    if (payload.MATERIAL !== undefined) body.append('MATERIAL', String(payload.MATERIAL));
+    body.append('WEIGHT', payload.WEIGHT === null ? '' : String(payload.WEIGHT));
+    body.append('PRICE', String(payload.PRICE));
+    body.append('STOCK_QUANTITY', String(payload.STOCK_QUANTITY));
+    body.append('VARIANT_IMAGE', payload.VARIANT_IMAGE ?? '');
+    body.append('SELLER_ID', String(payload.SELLER_ID));
+    body.append('SELLER_NAME', payload.SELLER_NAME);
+    body.append('STATUS', payload.STATUS);
+    body.append('UPDATED_BY', String(updatedBy));
+  }
+
+  private variantUpdateFormData(
+    payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>,
+    updatedBy: number,
+    images: readonly File[],
+    videos: readonly File[],
+    imageIds: readonly number[],
+  ): FormData {
+    const body = new FormData();
+    this.appendVariantUpdateFields(body, payload, updatedBy);
+    body.append('IMAGE_IDS', JSON.stringify(imageIds));
+    for (const file of images) body.append('images', file, file.name);
+    for (const file of videos) body.append('videos', file, file.name);
+    return body;
   }
 
   /** GET product_variant/images/get: the images of one variant (only that variant's, never the product's). */
@@ -749,9 +1016,11 @@ export class ProductVariantService {
       .pipe(map((response) => mapVariantMutationResponse(response, variantImageTexts('uploaded', 'The variant images'))));
   }
 
-  /** PUT product_variant/images/update as multipart/form-data: replaces one image (VARIANT_IMAGE_ID) with `file`. */
+  /** PUT product_variant/images/update as multipart/form-data: replaces one image (VARIANT_IMAGE_ID) with `file`.
+   * Kept separate from updateVariant so replacing an image never mutates variant details.
+   */
   // CHANGED (new)
-  updateVariantImage(productId: number, variantId: number, variantImageId: number, file: File): Observable<string> {
+  replaceVariantImage(productId: number, variantId: number, variantImageId: number, file: File): Observable<string> {
     try {
       assertPositiveId(productId, 'Product ID');
       assertPositiveId(variantId, 'Variant ID');

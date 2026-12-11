@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed, toSignal, toObservable } from '@angular/core/rxjs-interop';
 import { EMPTY, Observable, catchError, distinctUntilChanged, map, switchMap, tap } from 'rxjs';
@@ -11,6 +11,7 @@ import { SearchBox } from '@shared/components/search-box/search-box';
 import { Select } from '@shared/components/select/select';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { PRODUCT_FALLBACK_IMAGE, ProductLookupOption } from '@core/services/product-catalog.service';
+import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { PaginatedResponse, Product } from '@shared/models';
 import { ShortPageTracker } from '@shared/utils/short-pages';
@@ -55,6 +56,7 @@ function searchProduct(record: SearchRecord): Product | null {
   templateUrl: './product-list.html',
   styleUrl: './product-list.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [ProductImageDisplayService],
 })
 export class ProductList {
   private readonly route = inject(ActivatedRoute);
@@ -64,6 +66,7 @@ export class ProductList {
   private readonly searchService = inject(SearchService);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly wishlist = inject(WishlistService);
+  protected readonly productImages = inject(ProductImageDisplayService);
   protected readonly routes = APP_ROUTES;
   protected readonly query = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
@@ -158,6 +161,11 @@ export class ProductList {
     this.loadCategories();
     // CHANGED (new): a signed-in customer's saved items fill their hearts (one wishlist/get read per session).
     this.wishlist.sync();
+    // Resolve each result's own S3 key. The API's static fallback imageUrl is only for products without an image.
+    effect(() => {
+      const products = this.products();
+      untracked(() => this.productImages.show(products));
+    });
     toObservable(this.pageRequest)
       .pipe(
         distinctUntilChanged(

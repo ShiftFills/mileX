@@ -57,8 +57,62 @@
           <app-button variant="secondary" (clicked)="close()">Back to Milex</app-button>
         </section>
       } @else if (activeStep() === 1) {
+        <section class="seller-gst-verification" aria-labelledby="seller-gst-heading">
+          <div class="seller-gst-verification__heading">
+            <h2 id="seller-gst-heading">GST Number Verification</h2>
+            <p>Verify your GST number to populate your business information.</p>
+          </div>
+          <div class="seller-gst-verification__row">
+            <div class="seller-gst-verification__field">
+              <label class="seller-field__label" [for]="fieldId('gstNumber')">GST Number<span aria-hidden="true">*</span></label>
+              <app-input
+                [inputId]="fieldId('gstNumber')"
+                name="gstNumber"
+                type="text"
+                placeholder="Enter 15-character GST number"
+                [value]="valueFor('gstNumber')"
+                [required]="true"
+                size="compact"
+                [ariaInvalid]="!!gstVerificationError()"
+                [ariaDescribedBy]="gstVerificationError() ? 'seller-gst-error' : null"
+                (valueInput)="updateValue('gstNumber', $event)"
+                (valueChange)="updateValue('gstNumber', $event)"
+                (focusout)="markTouched('gstNumber')"
+              />
+            </div>
+            <app-button
+              class="seller-gst-verification__button"
+              [variant]="gstIsVerified() ? 'success' : 'primary'"
+              size="compact"
+              [disabled]="isVerifyingGst() || gstIsVerified() || !valueFor('gstNumber').trim()"
+              [loading]="isVerifyingGst()"
+              (clicked)="verifyGst()"
+            >
+              @if (gstIsVerified()) {
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 8 3.2 3.2L13 4.5" /></svg>
+                <span class="seller-gst-verification__button-label">GST Verified</span>
+              } @else if (isVerifyingGst()) {
+                <span class="seller-gst-verification__button-label">Verifying...</span>
+              } @else {
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.7 13 3.6v3.6c0 3.2-2 5.7-5 7.1-3-1.4-5-3.9-5-7.1V3.6L8 1.7Z" /><path d="m5.4 7.8 1.7 1.7 3.5-3.6" /></svg>
+                <span class="seller-gst-verification__button-label">Verify GST</span>
+              }
+            </app-button>
+          </div>
+          @if (isVerifyingGst()) {
+            <p class="seller-gst-verification__feedback seller-gst-verification__feedback--loading" role="status">Verifying GST number…</p>
+          } @else if (gstVerificationError(); as error) {
+            <p class="seller-gst-verification__feedback seller-gst-verification__feedback--error" id="seller-gst-error" role="alert">{{ error }}</p>
+          } @else if (gstIsVerified()) {
+            <p class="seller-gst-verification__feedback seller-gst-verification__feedback--success" role="status">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 8 3.2 3.2L13 4.5" /></svg>
+              GST number verified successfully. Business information is populated below.
+            </p>
+          }
+        </section>
+
         <div class="seller-form-heading">
-          <h2>1. Seller Onboarding</h2>
+          <h2>Business Information</h2>
           <p>Business &amp; Contact Details</p>
         </div>
 

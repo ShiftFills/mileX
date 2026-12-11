@@ -1243,8 +1243,12 @@ export class SellerVerification {
     this.isSubmitting.set(true);
     request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (message) => {
-        if (decision === 'deny') this.documentRejectionOpen.set(false);
-        this.refreshDocumentStatus(seller, document, message);
+        this.isSubmitting.set(false);
+        this.toast.showSuccess(message);
+        this.retryCount.update((count) => count + 1);
+        this.refreshSummary();
+        this.closeDocumentPreview();
+        this.closeDetails();
       },
       error: (error: unknown) => {
         this.isSubmitting.set(false);
@@ -1253,49 +1257,6 @@ export class SellerVerification {
         this.toast.showError(message);
       },
     });
-  }
-
-  private refreshDocumentStatus(
-    seller: SellerRow,
-    document: SellerDocument,
-    successMessage: string,
-  ): void {
-    this.verificationService
-      .getSellerDetails(seller.sellerId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (refreshed) => {
-          this.isSubmitting.set(false);
-          this.pendingDecision.set(null);
-          if (this.activeSellerId() !== seller.id) return;
-
-          const refreshedDocument = refreshed?.documents.find(
-            (item) => item.proofType === document.proofType,
-          );
-          if (!refreshed || !refreshedDocument) {
-            const message =
-              'The document decision was saved, but the latest document details were not returned. Close and reopen Seller Details to retry.';
-            this.actionNotice.set(message);
-            this.toast.showError(message);
-            return;
-          }
-
-          this.detailRecord.set(refreshed);
-          this.previewDocument.update((current) =>
-            current?.proofType === document.proofType ? refreshedDocument : current,
-          );
-          this.actionNotice.set(successMessage);
-          this.toast.showSuccess(successMessage);
-        },
-        error: (error: unknown) => {
-          this.isSubmitting.set(false);
-          this.pendingDecision.set(null);
-          if (this.activeSellerId() !== seller.id) return;
-          const message = `The document decision was saved, but Seller Details could not be refreshed. Previous details were retained. ${this.verificationService.getErrorMessage(error)}`;
-          this.actionNotice.set(message);
-          this.toast.showError(message);
-        },
-      });
   }
 
   /**

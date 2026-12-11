@@ -92,6 +92,9 @@
       @for (product of products(); track product.id) {
         <app-product-card
           [product]="product"
+          [imageSrc]="productImages.src(product)"
+          [imageLoading]="productImages.loading(product)"
+          (imageError)="productImages.failed(product, $event)"
           [showWishlist]="!searchTerm()"
           [wishlisted]="wishlist.has(product)"
           [pendingAction]="wishlist.isPending(product.id) ? 'wishlist' : null"

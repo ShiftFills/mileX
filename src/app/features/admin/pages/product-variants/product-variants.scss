@@ -84,6 +84,21 @@
 .upload-box small { color:var(--color-placeholder); font-size:.52rem; }
 .upload-box input:disabled { cursor:not-allowed; }
 .upload-box--invalid { border-color:var(--color-danger); }
+.video-file-list { display:flex; flex-direction:column; gap:.35rem; margin:.5rem 0 0; padding:0; list-style:none; }
+.video-file-list li { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-width:0; padding:.4rem .55rem; border:1px solid var(--color-border); border-radius:var(--radius-sm); background:var(--color-surface); font-size:.7rem; }
+.video-file-list li span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.video-file-list button { flex:none; border:0; background:none; color:var(--color-danger); font:inherit; cursor:pointer; }
+.video-file-list button:disabled { opacity:.55; cursor:not-allowed; }
+.saved-videos { display:grid; gap:.5rem; margin:1rem 0; }
+.saved-videos__list { display:grid; grid-template-columns:repeat(auto-fill,minmax(12rem,1fr)); gap:.75rem; margin:0; padding:0; list-style:none; }
+.saved-videos__list li { display:grid; gap:.35rem; min-width:0; font-size:.7rem; }
+.saved-videos__list video { width:100%; max-height:9rem; border-radius:var(--radius-sm); background:#111; }
+.saved-videos__list span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.saved-videos__list li.is-replacing video { outline:2px solid var(--color-accent); outline-offset:1px; }
+.saved-videos__actions { display:flex; gap:.4rem; }
+.saved-videos__action { display:inline-grid; min-height:1.5rem; place-items:center; margin:0; padding:.1rem .6rem; border:1px solid var(--color-border); border-radius:var(--radius-sm); background:var(--color-surface); color:var(--color-text); font:inherit; font-size:.62rem; cursor:pointer; }
+.saved-videos__action:disabled,.saved-videos__action.is-disabled { opacity:.5; cursor:not-allowed; }
+.saved-videos__action:focus-visible,.saved-videos__action:focus-within { outline:2px solid var(--color-accent); outline-offset:1px; }
 .upload-icon { width:1.25rem; height:1.25rem; margin-bottom:.1rem; fill:none; stroke:var(--color-accent); stroke-width:1; }
 /* CHANGED (new): Add Variant's sizes (one variant record per selected size). */
 .size-field { display:grid; grid-column:1 / -1; min-width:0; gap:.3rem; color:var(--color-text); font-size:var(--text-xs); line-height:var(--leading-tight); }

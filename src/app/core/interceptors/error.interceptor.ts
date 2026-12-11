@@ -24,12 +24,25 @@ function sentAccessToken(req: HttpRequest<unknown>): string | undefined {
   return req.headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
 }
 
-/**
- * A refresh that failed because the backend could not be reached or failed itself (not because the
- * refresh session is invalid). The session is kept, so a later request can refresh again.
- */
-function isTemporaryFailure(error: unknown): boolean {
-  return error instanceof HttpErrorResponse && (error.status === 0 || error.status >= 500);
+/** Only a definite backend rejection of the refresh session may end the local session. */
+function isInvalidRefreshSession(error: unknown): boolean {
+  if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) return true;
+
+  const message = error instanceof HttpErrorResponse
+    ? (() => {
+        const body = error.error;
+        if (typeof body === 'string') return body;
+        if (typeof body === 'object' && body !== null) {
+          const record = body as Record<string, unknown>;
+          const value = record['MESSAGE'] ?? record['message'] ?? record['ERROR'] ?? record['error'];
+          return typeof value === 'string' ? value : '';
+        }
+        return '';
+      })()
+    : error instanceof Error ? error.message : '';
+
+  return /(?:refresh[\s_-]*token|session).*(?:expired|invalid|revoked|rejected)|(?:expired|invalid|revoked|rejected).*(?:refresh[\s_-]*token|session)/i
+    .test(message);
 }
 
 /** Central place for cross-cutting HTTP error handling. */
@@ -42,18 +55,23 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   const loginUrls = new Set([...authBaseUrls].map((url) => `${url}/${API_ENDPOINTS.user.login}`));
   const refreshUrls = new Set([...authBaseUrls].map((url) => `${url}/${API_ENDPOINTS.user.refresh}`));
 
-  // CHANGED: this used to clear the session and redirect to Login on EVERY 401 (which sent visitors from Home to Login).
-  // Now an invalid session is still cleared, but only protected areas redirect to Login (with returnUrl).
-  // CHANGED: moved into a function; it now runs only once the session cannot be recovered by a token refresh.
-  const endSession = (): void => {
+  // A rejected refresh means the signed-in session is no longer usable. Check the token that
+  // initiated it so an old in-flight request cannot clear a newer login. Concurrent failures
+  // only navigate once: the first clears authentication and later handlers see no session.
+  const endSession = (expectedToken: string, expectedSessionVersion: number): void => {
+    if (
+      !auth.isAuthenticated() || auth.token() !== expectedToken ||
+      auth.sessionVersion() !== expectedSessionVersion
+    ) return;
     const currentUrl = router.url;
+    auth.clearSession();
+    const queryParams: Record<string, string> = { sessionExpired: 'true' };
+    if (currentUrl !== APP_ROUTES.login) queryParams['returnUrl'] = currentUrl;
+    void router.navigate([APP_ROUTES.login], { queryParams });
+  };
 
-    // An expired or invalid session is always dropped, so the UI shows the signed-out state.
-    if (auth.isAuthenticated()) auth.clearSession();
-
-    // Only protected pages are redirected to Login (and the user returns to them afterwards).
-    // Public pages such as Home stay where they are; the failed request just surfaces its
-    // own error state instead of throwing the visitor to the Login screen.
+  const redirectGuestFromProtectedPage = (): void => {
+    const currentUrl = router.url;
     if (isProtectedUrl(currentUrl)) {
       void router.navigate([APP_ROUTES.login], { queryParams: { returnUrl: currentUrl } });
     }
@@ -67,14 +85,15 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
    */
   // CHANGED (new): automatic access-token refresh.
   const refreshAndRetry = (error: HttpErrorResponse, sentToken: string): Observable<HttpEvent<unknown>> => {
+    const sentSessionVersion = auth.sessionVersion();
     const currentToken = auth.token();
     const token$ = currentToken && currentToken !== sentToken ? of(currentToken) : auth.refreshAccessToken();
 
     return token$.pipe(
       catchError((refreshError: unknown) => {
-        // Backend unreachable or failing: keep the session; this request fails with its own 401.
-        // Otherwise (refresh 401, invalid response, another user) the refresh session is over.
-        if (!isTemporaryFailure(refreshError)) endSession();
+        // Only a definite refresh-session rejection ends the session. Network/server errors and
+        // malformed or unrelated responses leave it intact so the user can retry later.
+        if (isInvalidRefreshSession(refreshError)) endSession(sentToken, sentSessionVersion);
         return throwError(() => error);
       }),
       // The retry goes straight to the backend (it does not pass through this interceptor again),
@@ -82,8 +101,8 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
       switchMap((token) =>
         next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } })).pipe(
           catchError((retryError: unknown) => {
-            // Still rejected with a brand-new token: the session is not valid.
-            if (retryError instanceof HttpErrorResponse && retryError.status === 401) endSession();
+            // A successful refresh proves the refresh session is still valid. The retried API
+            // may independently reject this operation; surface its 401 without signing the user out.
             return throwError(() => retryError);
           }),
         ),
@@ -103,7 +122,7 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
 
       // Requests intentionally sent without a bearer token (for example S3) cannot tell us that
       // the signed-in user's access token has expired.
-      if (!auth.isAuthenticated()) endSession();
+      if (!auth.isAuthenticated()) redirectGuestFromProtectedPage();
       return throwError(() => error);
     }),
   );

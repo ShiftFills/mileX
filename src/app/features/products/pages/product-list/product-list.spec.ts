@@ -1,6 +1,9 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
+import { API_BASE_URL, S3_API_BASE_URL } from '@core/config/api.config';
 import { Subject, of, throwError } from 'rxjs';
 import { SearchModuleResults, SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
 import { PaginatedResponse, Product } from '@shared/models';
@@ -26,7 +29,7 @@ const listingPage: PaginatedResponse<Product> = { items: LISTING, page: 1, pageS
 
 const record = (id: number, overrides: Partial<SearchRecord> = {}): SearchRecord => ({
   module: 'PRODUCTS', id, title: `Wireless Mouse ${id}`, sku: `SKU00${id}`, brandName: 'Samsung Electronics',
-  categoryName: 'Electronics', price: 2000, imageKey: 'products/14ac1a21acacf9786ada0200a3a79a8a.png', ...overrides,
+  categoryName: 'Electronics', price: 2000, ...overrides,
 });
 
 /** A search answer with these PRODUCTS RECORD_IDs, then any other modules. */
@@ -38,6 +41,7 @@ const results = (ids: number[], others: SearchModuleResults[] = []): SearchResul
 describe('ProductList', () => {
   let harness: RouterTestingHarness;
   let root: HTMLElement;
+  let http: HttpTestingController;
   let catalog: {
     loadPage: ReturnType<typeof vi.fn>;
     // CHANGED (new): never called for a search (its PRODUCTS are shown directly).
@@ -57,7 +61,11 @@ describe('ProductList', () => {
     search = vi.fn(() => of(results([17])));
     TestBed.configureTestingModule({
       providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
         provideRouter([{ path: 'products', component: ProductList }, { path: 'products/:id', children: [] }]),
+        { provide: API_BASE_URL, useValue: '/api' },
+        { provide: S3_API_BASE_URL, useValue: '/api' },
         { provide: ProductService, useValue: catalog },
         { provide: SearchService, useValue: { search } },
         {
@@ -66,8 +74,11 @@ describe('ProductList', () => {
         },
       ],
     });
+    http = TestBed.inject(HttpTestingController);
     harness = await RouterTestingHarness.create();
   });
+
+  afterEach(() => http.verify());
 
   async function open(url: string): Promise<void> {
     await harness.navigateByUrl(url, ProductList);
@@ -92,6 +103,46 @@ describe('ProductList', () => {
     expect(root.querySelector('.pagination__summary')?.textContent?.trim()).toBe('Showing 1–4 products');
     expect((root.querySelector('nav[aria-label="Product pages"] button[aria-label="Next page"]') as HTMLButtonElement)
       .disabled).toBe(false);
+  });
+
+  it('shows category API products with their own signed S3 images instead of the fallback image', async () => {
+    const categoryProducts: Product[] = [
+      { ...LISTING[0], id: '11', name: 'Electronics TV', imageKey: 'products/electronics-tv.png' },
+      { ...LISTING[1], id: '12', name: 'Electronics Camera', imageKey: 'products/electronics-camera.png' },
+    ];
+    catalog.loadPage.mockReturnValueOnce(of({ ...listingPage, items: categoryProducts }));
+    catalog.loadCategories.mockReturnValueOnce(of([{ id: '1', label: 'Electronics' }]));
+
+    await open('/products?category=1');
+
+    expect(catalog.loadPage).toHaveBeenCalledWith(1, 5, '1', 'ACTIVE');
+    expect(cardNames()).toEqual(['Electronics TV', 'Electronics Camera']);
+    expect(cards().map((card) => card.querySelector('a')?.getAttribute('href')))
+      .toEqual(['/products/11', '/products/12']);
+    const firstImage = http.expectOne('/api/s3/images/products/electronics-tv.png');
+    const secondImage = http.expectOne('/api/s3/images/products/electronics-camera.png');
+    expect(firstImage.request.method).toBe('GET');
+    expect(secondImage.request.method).toBe('GET');
+    firstImage.flush({
+      success: true,
+      imageKey: 'products/electronics-tv.png',
+      imageUrl: 'https://bucket.s3.amazonaws.com/products/electronics-tv.png?signature=tv',
+      expiresIn: 3600,
+    });
+    secondImage.flush({
+      success: true,
+      imageKey: 'products/electronics-camera.png',
+      imageUrl: 'https://bucket.s3.amazonaws.com/products/electronics-camera.png?signature=camera',
+      expiresIn: 3600,
+    });
+    harness.fixture.detectChanges();
+
+    const images = cards().map((card) => card.querySelector('img')?.getAttribute('src'));
+    expect(images).toEqual([
+      'https://bucket.s3.amazonaws.com/products/electronics-tv.png?signature=tv',
+      'https://bucket.s3.amazonaws.com/products/electronics-camera.png?signature=camera',
+    ]);
+    expect(images).not.toContain('./images/latest-gadgets.svg');
   });
 
   // CHANGED (new): products/get pages can be short without being the last one, and it sends no total.

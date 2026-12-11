@@ -395,6 +395,9 @@ export class ProductDetail {
   protected readonly selectedVariant = computed(
     () => this.variants().find((variant) => variant.id === this.selectedVariantId()) ?? null,
   );
+  protected readonly variantVideos = computed(() =>
+    (this.selectedVariant()?.videos ?? []).filter((video) => !!video.url),
+  );
   /**
    * Whether the customer chose the selected variant's size. Variants with a size (SIZE_NAME, e.g. clothing) are one per
    * colour and size, so the page first shows a colour (its image and price) and the customer picks the size.
@@ -611,7 +614,8 @@ export class ProductDetail {
     if (!variant) return [];
     const own = variantImageSource(variant);
     const ownRef = imageRef(own);
-    const others = (this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.images ?? []).filter(
+    const listedImages = variant.images ?? this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.images ?? [];
+    const others = listedImages.filter(
       (image) => !ownRef || imageRef(image) !== ownRef,
     );
     return [own, ...others];
@@ -642,7 +646,7 @@ export class ProductDetail {
   protected readonly imagesLoading = computed(() => {
     const variant = this.selectedVariant();
     return this.shownSources().some((source) => this.productImages.loading(source)) ||
-      (!!variant && this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.status !== 'done');
+      (!!variant && variant.images === undefined && this.variantGalleries().get(variantGalleryKey(this.id(), variant.id))?.status !== 'done');
   });
   protected readonly colorName = computed(() => this.selectedColor() ?? this.product()?.colors?.[0]?.name ?? '');
   // CHANGED: limited by the selected variant's stock when there is one.
@@ -684,7 +688,7 @@ export class ProductDetail {
     effect(() => {
       const variant = this.selectedVariant();
       const productId = this.id();
-      if (variant) untracked(() => this.loadVariantGallery(productId, variant.id));
+      if (variant && variant.images === undefined) untracked(() => this.loadVariantGallery(productId, variant.id));
     });
     this.variantGalleryRequests
       .pipe(
@@ -767,7 +771,9 @@ export class ProductDetail {
             tap((variants) => {
               this.loadedVariants.set(variants);
               // CHANGED (new): the variant images' signed S3 URLs (one request per distinct key).
-              this.productImages.show(variants.map(variantImageSource));
+              this.productImages.show(variants.flatMap((variant) => [
+                variantImageSource(variant), ...(variant.images ?? []),
+              ]));
               // CHANGED: no variant is selected by default (it was the first in stock): the main product shows until
               // the customer selects one.
               this.variantStatus.set('success');
@@ -882,6 +888,8 @@ export class ProductDetail {
    */
   // CHANGED (new)
   private loadVariantGallery(productId: string, variantId: string): void {
+    const variant = this.variants().find((item) => item.id === variantId);
+    if (variant?.images !== undefined) return;
     const key = variantGalleryKey(productId, variantId);
     if (this.variantGalleries().has(key)) return;
     this.variantGalleries.update((galleries) => new Map(galleries).set(key, { status: 'loading', images: [] }));

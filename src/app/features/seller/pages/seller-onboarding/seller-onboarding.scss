@@ -340,6 +340,90 @@
   }
 }
 
+.seller-gst-verification {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid #e1e8f0;
+  border-radius: 0.6rem;
+  background: #f8fafc;
+
+  &__heading {
+    margin-bottom: 0.65rem;
+
+    h2 {
+      margin: 0;
+      color: #233c59;
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    p {
+      margin: 0.2rem 0 0;
+      color: #718096;
+      font-size: 0.61rem;
+    }
+  }
+
+  &__row {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.65rem;
+  }
+
+  &__field {
+    flex: 1 1 auto;
+    min-width: 0;
+
+    app-input {
+      display: block;
+      width: 100%;
+    }
+  }
+
+  &__button {
+    flex: 0 0 auto;
+    margin-bottom: 0.02rem;
+
+    svg {
+      width: 0.85rem;
+      height: 0.85rem;
+      flex: 0 0 0.85rem;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.6;
+    }
+  }
+
+  &__button-label {
+    display: block;
+    text-align: center;
+  }
+
+  &__feedback {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0.55rem 0 0;
+    font-size: 0.61rem;
+    line-height: 1.35;
+  }
+
+  &__feedback--loading { color: #64748b; }
+  &__feedback--error { color: #c73535; }
+  &__feedback--success { color: #16835c; }
+
+  &__feedback svg {
+    width: 0.8rem;
+    height: 0.8rem;
+    flex: 0 0 auto;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+  }
+}
+
 .seller-complete {
   display: grid;
   min-height: 100%;
@@ -658,6 +742,20 @@
 }
 
 @media (max-width: 575.98px) {
+  .seller-gst-verification {
+    padding: 0.8rem;
+
+    &__row {
+      align-items: stretch;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    &__button {
+      align-self: flex-start;
+    }
+  }
+
   .seller-dialog {
     max-height: 85vh;
     min-height: 0;

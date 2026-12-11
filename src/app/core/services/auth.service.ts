@@ -118,6 +118,8 @@ function claimsFromToken(token: string | null): Record<string, unknown> | undefi
 
 function idFromClaims(
   claims: Record<string, unknown> | undefined,
+
+  
   keys: readonly string[],
 ): number | undefined {
   if (!claims) return undefined;
@@ -274,6 +276,12 @@ export class AuthService {
   readonly isAuthenticated = computed(() => !!this._token() && !!this._user());
   /** The refresh in progress; every request that failed with 401 meanwhile waits for this one. */
   private refreshRequest: Observable<string> | null = null;
+  /** Changes only on login / sign-out, so an old refresh cannot affect a newer session. */
+  private sessionGeneration = 0;
+
+  sessionVersion(): number {
+    return this.sessionGeneration;
+  }
 
   login(userName: string, password: string): Observable<string> {
     const payload: LoginPayload = {
@@ -313,9 +321,16 @@ export class AuthService {
   refreshAccessToken(): Observable<string> {
     if (this.refreshRequest) return this.refreshRequest;
     const userId = this.userId();
-    if (!this.isAuthenticated() || userId === undefined) {
+    const sessionToken = this.token();
+    const sessionVersion = this.sessionVersion();
+    const user = this._user();
+    const currentClaims = claimsFromToken(sessionToken);
+    if (!this.isAuthenticated() || userId === undefined || !sessionToken || !user) {
       return throwError(() => new Error('There is no signed-in session to refresh.'));
     }
+    const customerId = idFromClaims(currentClaims, CUSTOMER_ID_CLAIMS);
+    const sellerId = idFromClaims(currentClaims, SELLER_ID_CLAIMS);
+    const adminId = idFromClaims(currentClaims, ADMIN_ID_CLAIMS);
 
     this.refreshRequest = this.api
       .post<unknown>(API_ENDPOINTS.user.refresh, null, {
@@ -325,9 +340,23 @@ export class AuthService {
       .pipe(
         // The refresh response has the same fields as the login response, so it is checked the same way.
         map(mapLoginResponse),
-        map(({ token }) => {
-          if (this.userId() !== userId || idFromClaims(claimsFromToken(token), USER_ID_CLAIMS) !== userId) {
-            throw new Error('The refreshed access token does not belong to the signed-in user.');
+        map(({ token, user: refreshedUser }) => {
+          const refreshedClaims = claimsFromToken(token);
+          const currentUser = this._user();
+          if (
+            this.sessionVersion() !== sessionVersion || this.token() !== sessionToken || this.userId() !== userId ||
+            idFromClaims(refreshedClaims, USER_ID_CLAIMS) !== userId ||
+            idFromClaims(refreshedClaims, CUSTOMER_ID_CLAIMS) !== customerId ||
+            idFromClaims(refreshedClaims, SELLER_ID_CLAIMS) !== sellerId ||
+            idFromClaims(refreshedClaims, ADMIN_ID_CLAIMS) !== adminId ||
+            !currentUser || currentUser.id !== user.id ||
+            currentUser.userType?.trim().toUpperCase() !== user.userType?.trim().toUpperCase() ||
+            currentUser.userTypeId !== user.userTypeId ||
+            refreshedUser.id !== user.id ||
+            refreshedUser.userType?.trim().toUpperCase() !== user.userType?.trim().toUpperCase() ||
+            refreshedUser.userTypeId !== user.userTypeId
+          ) {
+            throw new Error('The refreshed access token does not match the signed-in session.');
           }
           this._token.set(token);
           this.storage.setSession(STORAGE_KEYS.accessToken, token);
@@ -385,6 +414,7 @@ export class AuthService {
       this.clearUserData();
     }
 
+    this.sessionGeneration++;
     this._user.set(user);
     this._token.set(token);
     this.storage.setSession(STORAGE_KEYS.user, user);
@@ -393,6 +423,7 @@ export class AuthService {
 
   // CHANGED: the cart stays on this device (KEPT_AT_SIGN_OUT).
   clearSession(): void {
+    this.sessionGeneration++;
     this._user.set(null);
     this._token.set(null);
     this.storage.removeSession(STORAGE_KEYS.user);

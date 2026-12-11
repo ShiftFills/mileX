@@ -1,6 +1,7 @@
 export * from './api.model';
 export * from './cart.model';
 export * from './delivery-address.model';
+export * from './deal.model';
 export * from './offer.model';
 export * from './order.model';
 export * from './product.model';

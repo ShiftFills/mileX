@@ -10,7 +10,6 @@ import type { ExportedFile } from '@shared/utils/file-export';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import {
   REQUIRED_SELLER_DOCUMENT_TYPES,
-  SellerVerificationRecord,
   SellerVerificationService,
 } from '../../services/seller-verification.service';
 
@@ -878,8 +877,9 @@ describe('SellerVerification', () => {
     );
   });
 
-  it('approves the selected document with its ID and proof type, then refreshes its status', async () => {
+  it('approves the selected document, shows success, closes both dialogs, and refreshes the listing', async () => {
     const service = TestBed.inject(SellerVerificationService);
+    const toast = TestBed.inject(ToastService);
     const pendingSeller = {
       ...sellers[0],
       documents: [
@@ -893,19 +893,10 @@ describe('SellerVerification', () => {
         },
       ],
     };
-    const approvedSeller = {
-      ...pendingSeller,
-      documentVerificationStatus: 'Approved' as const,
-      documents: pendingSeller.documents.map((document) => ({
-        ...document,
-        status: 'Approved' as const,
-      })),
-    };
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(pendingSeller))
-      .mockReturnValueOnce(of(approvedSeller));
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(pendingSeller));
     const approveDocument = vi.spyOn(service, 'approveDocument');
+    const getSellers = vi.spyOn(service, 'getSellers');
+    const showSuccess = vi.spyOn(toast, 'showSuccess');
     await openFirstSeller();
     (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
     await fixture.whenStable();
@@ -929,22 +920,11 @@ describe('SellerVerification', () => {
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
     });
-    expect(getSellerDetails).toHaveBeenNthCalledWith(2, 101, 'Pending');
-    expect(root.querySelector('.seller-document-preview__notice')?.textContent).toContain(
-      'Document approved successfully.',
-    );
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Approved',
-    );
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
-    expect(
-      root.querySelector(
-        '.seller-document-preview__decision-actions .seller-document-preview__decision:not(.seller-document-preview__deny)',
-      ),
-    ).toBeNull();
-    expect(
-      root.querySelector('.seller-document-preview__decision-actions .seller-document-preview__deny'),
-    ).not.toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(showSuccess).toHaveBeenCalledWith('Document approved successfully.');
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(getSellers.mock.calls.length).toBeGreaterThan(1);
   });
 
   it('shows Remarks only after Reject and requires a reason before submitting', async () => {
@@ -962,20 +942,9 @@ describe('SellerVerification', () => {
         },
       ],
     };
-    const rejectedSeller = {
-      ...pendingSeller,
-      documentVerificationStatus: 'Rejected' as const,
-      documents: pendingSeller.documents.map((document) => ({
-        ...document,
-        status: 'Rejected' as const,
-        rejectionReason: 'Rejected by backend',
-      })),
-    };
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(pendingSeller))
-      .mockReturnValueOnce(of(rejectedSeller));
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(pendingSeller));
     const rejectDocument = vi.spyOn(service, 'rejectDocument');
+    const showSuccess = vi.spyOn(TestBed.inject(ToastService), 'showSuccess');
     await openFirstSeller();
     (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
     await fixture.whenStable();
@@ -1046,24 +1015,10 @@ describe('SellerVerification', () => {
       PROOF_TYPE: 'GST_CERTIFICATE',
       REJECTION_REASON: 'GST certificate is unreadable.',
     });
-    expect(getSellerDetails).toHaveBeenNthCalledWith(2, 101, 'Pending');
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Rejected',
-    );
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
-    expect(
-      root
-        .querySelector('.seller-document-preview__decision-actions .seller-document-preview__decision')
-        ?.hasAttribute('hidden'),
-    ).toBe(false);
-    expect(
-      root
-        .querySelector('.seller-document-preview__decision-actions .seller-document-preview__deny')
-        ?.hasAttribute('hidden'),
-    ).toBe(true);
-    expect(root.querySelector('.seller-document-preview__rejection-reason')?.textContent).toContain(
-      'Rejected by backend',
-    );
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(showSuccess).toHaveBeenCalledWith('Document rejected successfully.');
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).toBeNull();
   });
 
   it('closes the rejection remarks without retaining input when canceled', async () => {
@@ -1122,19 +1077,7 @@ describe('SellerVerification', () => {
         },
       ],
     };
-    const approvedSeller = {
-      ...pendingSeller,
-      documentVerificationStatus: 'Approved' as const,
-      documents: pendingSeller.documents.map((document) => ({
-        ...document,
-        status: 'Approved' as const,
-      })),
-    };
-    const refreshRequest = new Subject<SellerVerificationRecord | null>();
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(pendingSeller))
-      .mockReturnValueOnce(refreshRequest);
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(pendingSeller));
     const pendingApproval = new Subject<string>();
     const approveDocument = vi.spyOn(service, 'approveDocument').mockReturnValue(pendingApproval);
     await openFirstSeller();
@@ -1162,27 +1105,12 @@ describe('SellerVerification', () => {
     pendingApproval.complete();
     await fixture.whenStable();
 
-    expect(getSellerDetails).toHaveBeenNthCalledWith(2, 101, 'Pending');
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Pending',
-    );
-    expect(
-      (
-        root.querySelector(
-          '.seller-document-preview__confirmation app-button:last-child button',
-        ) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-
-    refreshRequest.next(approvedSeller);
-    refreshRequest.complete();
-    await fixture.whenStable();
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Approved',
-    );
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).toBeNull();
   });
 
-  it('retains the previous document state when refreshing Seller Details fails', async () => {
+  it('keeps the dialog open and allows retry when document approval fails', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const pendingSeller = {
       ...sellers[0],
@@ -1197,11 +1125,9 @@ describe('SellerVerification', () => {
         },
       ],
     };
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(pendingSeller))
-      .mockReturnValueOnce(throwError(() => new Error('Refresh failed.')));
-    vi.spyOn(service, 'approveDocument').mockReturnValue(of('Document approved successfully.'));
+    vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(pendingSeller));
+    vi.spyOn(service, 'approveDocument').mockReturnValue(throwError(() => new Error('Approval failed.')));
+    const showError = vi.spyOn(TestBed.inject(ToastService), 'showError');
 
     await openFirstSeller();
     (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
@@ -1217,13 +1143,11 @@ describe('SellerVerification', () => {
     ).click();
     await fixture.whenStable();
 
-    expect(getSellerDetails).toHaveBeenCalledTimes(2);
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Pending',
-    );
-    expect(root.querySelector('.seller-document-preview__notice')?.textContent).toContain(
-      'Previous details were retained',
-    );
+    expect(root.querySelector('.seller-document-preview')).not.toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
+    expect(showError).toHaveBeenCalledWith('Approval failed.');
+    expect(root.querySelector('.seller-document-preview__notice')?.textContent).toContain('Approval failed.');
   });
 
   it('shows API errors and keeps the selected decision available for retry', async () => {
@@ -1475,22 +1399,14 @@ describe('SellerVerification', () => {
     expect(hasSellerAction('Reject')).toBe(false);
   });
 
-  it('allows a rejected document to be approved again and refreshes the preview status', async () => {
+  it('allows a rejected document to be approved again and closes the dialogs on success', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const rejectedDocumentSeller = sellerWithDocumentStatuses(
       ['Rejected', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved'],
       'Pending',
       'Rejected',
     );
-    const approvedDocumentSeller = sellerWithDocumentStatuses(
-      REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
-      'Pending',
-      'Approved',
-    );
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(rejectedDocumentSeller))
-      .mockReturnValueOnce(of(approvedDocumentSeller));
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(rejectedDocumentSeller));
     const approveDocument = vi
       .spyOn(service, 'approveDocument')
       .mockReturnValue(of('Document approved successfully.'));
@@ -1522,36 +1438,19 @@ describe('SellerVerification', () => {
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
     });
-    expect(getSellerDetails).toHaveBeenCalledTimes(2);
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Approved',
-    );
-    expect(
-      root.querySelector(
-        '.seller-document-preview__decision-actions .seller-document-preview__decision:not(.seller-document-preview__deny)',
-      ),
-    ).toBeNull();
-    expect(
-      root.querySelector('.seller-document-preview__decision-actions .seller-document-preview__deny'),
-    ).not.toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).toBeNull();
   });
 
-  it('allows an approved document to be rejected only with remarks and refreshes its status', async () => {
+  it('allows an approved document to be rejected only with remarks and closes the dialogs on success', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const approvedDocumentSeller = sellerWithDocumentStatuses(
       REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
       'Pending',
       'Approved',
     );
-    const rejectedDocumentSeller = sellerWithDocumentStatuses(
-      ['Rejected', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved'],
-      'Pending',
-      'Rejected',
-    );
-    const getSellerDetails = vi
-      .spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(approvedDocumentSeller))
-      .mockReturnValueOnce(of(rejectedDocumentSeller));
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(approvedDocumentSeller));
     const rejectDocument = vi
       .spyOn(service, 'rejectDocument')
       .mockReturnValue(of('Document rejected successfully.'));
@@ -1586,17 +1485,9 @@ describe('SellerVerification', () => {
       PROOF_TYPE: 'GST_CERTIFICATE',
       REJECTION_REASON: 'Document information is outdated.',
     });
-    expect(getSellerDetails).toHaveBeenCalledTimes(2);
-    expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
-      'Rejected',
-    );
-    expect(
-      root
-        .querySelector('.seller-document-preview__decision-actions .seller-document-preview__deny'),
-    ).toBeNull();
-    expect(root.querySelector(
-      '.seller-document-preview__decision-actions .seller-document-preview__decision:not(.seller-document-preview__deny)',
-    )).not.toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).toBeNull();
   });
 
   it('prevents further decisions when the seller status is already Approved or Rejected', async () => {
