@@ -4,7 +4,7 @@ import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { API_BASE_URL } from '@core/config/api.config';
+import { API_BASE_URL, AUTH_API_BASE_URL } from '@core/config/api.config';
 import { authInterceptor } from '@core/interceptors/auth.interceptor';
 import { errorInterceptor } from '@core/interceptors/error.interceptor';
 import { AuthService } from '@core/services/auth.service';
@@ -23,6 +23,7 @@ describe('Login', () => {
 
   beforeEach(async () => {
     localStorage.clear();
+    sessionStorage.clear();
     await TestBed.configureTestingModule({
       imports: [Login],
       providers: [
@@ -35,6 +36,7 @@ describe('Login', () => {
         provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
         provideHttpClientTesting(),
         { provide: API_BASE_URL, useValue: '/api' },
+        { provide: AUTH_API_BASE_URL, useValue: '/api' },
       ],
     }).compileComponents();
 
@@ -47,6 +49,7 @@ describe('Login', () => {
   afterEach(() => {
     http.verify();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('renders the login form with required username and password fields', () => {
@@ -197,6 +200,7 @@ describe('Login', () => {
 describe('Login entry points', () => {
   async function openLogin(url: string): Promise<RouterTestingHarness> {
     localStorage.clear();
+    sessionStorage.clear();
     TestBed.configureTestingModule({
       providers: [
         provideRouter([
@@ -207,12 +211,16 @@ describe('Login entry points', () => {
         provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
         provideHttpClientTesting(),
         { provide: API_BASE_URL, useValue: '/api' },
+        { provide: AUTH_API_BASE_URL, useValue: '/api' },
       ],
     });
     return RouterTestingHarness.create(url);
   }
 
-  afterEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
 
   it('shows the seller variant with a Register link to Seller Onboarding when opened from Sell on MileX', async () => {
     const harness = await openLogin('/auth/login?audience=seller');

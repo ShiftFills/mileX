@@ -234,6 +234,22 @@ describe('AddProduct Pricing & Inventory validation', () => {
     expect(toast.showError).toHaveBeenCalledWith('Categories unavailable');
   });
 
+  it('does not leave an expired-session lookup error toast on the Login page', () => {
+    const lookup = new Subject<ProductLookupOption[]>();
+    productCatalog.loadCategories.mockReturnValue(lookup);
+    const errorFixture = TestBed.createComponent(AddProduct);
+    errorFixture.detectChanges();
+
+    auth.user.set(null);
+    lookup.error(new HttpErrorResponse({
+      status: 401,
+      statusText: 'Unauthorized',
+      error: { message: 'Access token is invalid or expired' },
+    }));
+
+    expect(toast.showError).not.toHaveBeenCalled();
+  });
+
   it('loads category specific subcategories and clears the previous selection on category change', () => {
     const component = fixture.componentInstance as unknown as {
       updateCategory(event: Event): void;

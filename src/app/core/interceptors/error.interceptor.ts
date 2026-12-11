@@ -4,7 +4,7 @@ import { Router } from '@angular/router';
 import { Observable, catchError, of, switchMap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { APP_ROUTES } from '../constants/app-routes';
-import { API_BASE_URL } from '../config/api.config';
+import { API_BASE_URL, AUTH_API_BASE_URL } from '../config/api.config';
 import { AuthService } from '../services/auth.service';
 
 /**
@@ -37,8 +37,10 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(AuthService);
   const router = inject(Router);
   const baseUrl = inject(API_BASE_URL).replace(/\/+$/, '');
-  const loginUrl = `${baseUrl}/${API_ENDPOINTS.user.login}`;
-  const refreshUrl = `${baseUrl}/${API_ENDPOINTS.user.refresh}`;
+  const authBaseUrl = inject(AUTH_API_BASE_URL).replace(/\/+$/, '');
+  const authBaseUrls = new Set([baseUrl, authBaseUrl]);
+  const loginUrls = new Set([...authBaseUrls].map((url) => `${url}/${API_ENDPOINTS.user.login}`));
+  const refreshUrls = new Set([...authBaseUrls].map((url) => `${url}/${API_ENDPOINTS.user.refresh}`));
 
   // CHANGED: this used to clear the session and redirect to Login on EVERY 401 (which sent visitors from Home to Login).
   // Now an invalid session is still cleared, but only protected areas redirect to Login (with returnUrl).
@@ -92,14 +94,16 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
       // The refresh request reports its own failure to the request that started it (above).
-      if (error.status !== 401 || req.url === loginUrl || req.url === refreshUrl) {
+      if (error.status !== 401 || loginUrls.has(req.url) || refreshUrls.has(req.url)) {
         return throwError(() => error);
       }
 
       const sentToken = sentAccessToken(req);
       if (sentToken && auth.isAuthenticated()) return refreshAndRetry(error, sentToken);
 
-      endSession();
+      // Requests intentionally sent without a bearer token (for example S3) cannot tell us that
+      // the signed-in user's access token has expired.
+      if (!auth.isAuthenticated()) endSession();
       return throwError(() => error);
     }),
   );

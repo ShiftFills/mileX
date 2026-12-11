@@ -1,4 +1,10 @@
 {
+  "/api/user/**": {
+    "target": "http://13.204.86.56:81",
+    "secure": false,
+    "changeOrigin": true,
+    "cookieDomainRewrite": ""
+  },
   "/api/s3/**": {
     "target": "http://13.204.86.56:81",
     "secure": false,

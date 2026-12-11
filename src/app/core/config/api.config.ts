@@ -1,10 +1,16 @@
-import { InjectionToken } from '@angular/core';
+import { InjectionToken, inject } from '@angular/core';
 import { environment } from '@env/environment';
 
 /** Base URL of the backend API. Override per-environment or in tests via DI. */
 export const API_BASE_URL = new InjectionToken<string>('API_BASE_URL', {
   providedIn: 'root',
   factory: () => environment.apiUrl,
+});
+
+/** Base URL for login and refresh so development can proxy the HttpOnly cookie same-origin. */
+export const AUTH_API_BASE_URL = new InjectionToken<string>('AUTH_API_BASE_URL', {
+  providedIn: 'root',
+  factory: () => environment.authApiUrl ?? inject(API_BASE_URL),
 });
 
 /**

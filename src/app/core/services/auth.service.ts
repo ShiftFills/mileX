@@ -4,6 +4,7 @@ import { Observable, finalize, map, shareReplay, throwError } from 'rxjs';
 import { User } from '@shared/models';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { STORAGE_KEYS } from '../constants/storage-keys';
+import { AUTH_API_BASE_URL } from '../config/api.config';
 import { ApiService } from './api.service';
 import { StorageService } from './storage.service';
 
@@ -243,6 +244,7 @@ function validateRegistrationResponse(response: unknown): string {
 export class AuthService {
   private readonly storage = inject(StorageService);
   private readonly api = inject(ApiService);
+  private readonly authApiBaseUrl = inject(AUTH_API_BASE_URL);
 
   private readonly _user = signal<User | null>(this.storage.getSession<User>(STORAGE_KEYS.user));
   private readonly _token = signal<string | null>(
@@ -285,7 +287,10 @@ export class AuthService {
     return this.api
       // CHANGED: withCredentials so the browser keeps the HttpOnly refresh-token cookie the login sets
       // (needed when the API is on another origin; same-origin requests store it either way).
-      .post<unknown>(API_ENDPOINTS.user.login, payload, { withCredentials: true })
+      .post<unknown>(API_ENDPOINTS.user.login, payload, {
+        baseUrl: this.authApiBaseUrl,
+        withCredentials: true,
+      })
       .pipe(
         map(mapLoginResponse),
         map((result) => {
@@ -313,7 +318,10 @@ export class AuthService {
     }
 
     this.refreshRequest = this.api
-      .post<unknown>(API_ENDPOINTS.user.refresh, null, { withCredentials: true })
+      .post<unknown>(API_ENDPOINTS.user.refresh, null, {
+        baseUrl: this.authApiBaseUrl,
+        withCredentials: true,
+      })
       .pipe(
         // The refresh response has the same fields as the login response, so it is checked the same way.
         map(mapLoginResponse),

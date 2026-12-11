@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { APP_ROUTES } from '../constants/app-routes';
 import { STORAGE_KEYS } from '../constants/storage-keys';
-import { API_BASE_URL } from '../config/api.config';
+import { API_BASE_URL, AUTH_API_BASE_URL } from '../config/api.config';
 import { authInterceptor } from '../interceptors/auth.interceptor';
 import { errorInterceptor } from '../interceptors/error.interceptor';
 import { ApiService } from './api.service';
@@ -22,7 +22,9 @@ function tokenWithSubject(userId: number): string {
   return tokenWithClaims({ sub: String(userId), role: 'CUSTOMER' });
 }
 
-const LOGIN_URL = 'https://api.example.test/api/user/login';
+const API = 'https://api.example.test/api';
+const AUTH_API = 'https://auth.example.test/api';
+const LOGIN_URL = `${AUTH_API}/user/login`;
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -44,7 +46,8 @@ describe('AuthService', () => {
       providers: [
         provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
         provideHttpClientTesting(),
-        { provide: API_BASE_URL, useValue: 'https://api.example.test/api' },
+        { provide: API_BASE_URL, useValue: API },
+        { provide: AUTH_API_BASE_URL, useValue: AUTH_API },
         { provide: Router, useValue: { url: '/admin/products/all', navigate: vi.fn() } },
       ],
     });
@@ -82,6 +85,7 @@ describe('AuthService', () => {
 
     const request = http.expectOne(LOGIN_URL);
     expect(request.request.method).toBe('POST');
+    expect(request.request.withCredentials).toBe(true);
     expect(request.request.body).toEqual({
       USER_NAME: 'dhiya_seller',
       USER_PASSWORD: 'Seller@123',
@@ -545,7 +549,7 @@ describe('AuthService', () => {
       expect(request.request.headers.has('Authorization')).toBe(true);
       request.flush({}, { status: 401, statusText: 'Unauthorized' });
       http
-        .expectOne('https://api.example.test/api/user/refresh')
+        .expectOne(`${AUTH_API}/user/refresh`)
         .flush({ success: false, message: 'Invalid or expired refresh token' }, { status: 401, statusText: 'Unauthorized' });
 
       expect(failure).toBeInstanceOf(HttpErrorResponse);
@@ -560,8 +564,7 @@ describe('AuthService', () => {
 
   // CHANGED (new): automatic access-token refresh (error interceptor + AuthService.refreshAccessToken).
   describe('access token refresh', () => {
-    const API = 'https://api.example.test/api';
-    const REFRESH_URL = `${API}/user/refresh`;
+    const REFRESH_URL = `${AUTH_API}/user/refresh`;
     const UNAUTHORIZED = { status: 401, statusText: 'Unauthorized' };
     const SELLER = {
       id: '60', email: '', firstName: 'rahul_ocean', lastName: '',

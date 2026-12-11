@@ -119,7 +119,7 @@ export class AddProduct implements OnInit {
    */
   // CHANGED (new)
   protected readonly multipleMedia = computed(
-    () => this.addProductAuth.user()?.userType?.trim().toUpperCase() !== 'SELLER',
+    () => this.addProductAuth.user()
   );
   // CHANGED (new): the Admin's picked images and videos, in the order they were added (and are sent).
   protected readonly mediaImages = signal<ProductMediaSelection[]>([]);
@@ -355,7 +355,7 @@ export class AddProduct implements OnInit {
         catchError((error: unknown) => {
           const message = this.productCatalog.getErrorMessage(error);
           state.set({ status: 'error', options: [], error: message });
-          this.toast.showError(message);
+          this.showErrorWhileSignedIn(message);
           return EMPTY;
         }),
         takeUntilDestroyed(this.dropdownDestroyRef),
@@ -610,7 +610,7 @@ export class AddProduct implements OnInit {
         void this.addProductRouter.navigateByUrl(APP_ROUTES.addProduct);
       }),
       catchError((error: unknown) => {
-        this.toast.showError(this.productCatalog.getErrorMessage(error));
+        this.showErrorWhileSignedIn(this.productCatalog.getErrorMessage(error));
         return EMPTY;
       }),
       finalize(() => {
@@ -646,7 +646,7 @@ export class AddProduct implements OnInit {
         void this.addProductRouter.navigateByUrl(APP_ROUTES.addProduct);
       }),
       catchError((error: unknown) => {
-        this.toast.showError(this.mediaSaveErrorMessage(error));
+        this.showErrorWhileSignedIn(this.mediaSaveErrorMessage(error));
         return EMPTY;
       }),
       finalize(() => {
@@ -662,6 +662,10 @@ export class AddProduct implements OnInit {
   private productFormFields(): ProductFormFields {
     const { PRODUCT_IMAGE, PRODUCT_VIDEO, ...fields } = this.createProductPayload();
     return fields;
+  }
+
+  private showErrorWhileSignedIn(message: string): void {
+    if (this.addProductAuth.user()) this.toast.showError(message);
   }
 
   /** A failed multipart save in words: a too large body and an HTML error page get a sentence of their own. */

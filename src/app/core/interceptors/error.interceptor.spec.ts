@@ -3,8 +3,9 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { API_BASE_URL } from '../config/api.config';
+import { API_BASE_URL, AUTH_API_BASE_URL, S3_API_BASE_URL } from '../config/api.config';
 import { APP_ROUTES } from '../constants/app-routes';
+import { AuthService } from '../services/auth.service';
 import { authInterceptor } from './auth.interceptor';
 import { errorInterceptor } from './error.interceptor';
 
@@ -23,6 +24,8 @@ describe('errorInterceptor', () => {
         provideHttpClientTesting(),
         provideRouter([]),
         { provide: API_BASE_URL, useValue: '/api' },
+        { provide: AUTH_API_BASE_URL, useValue: '/api' },
+        { provide: S3_API_BASE_URL, useValue: '/api' },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -59,5 +62,27 @@ describe('errorInterceptor', () => {
     await guestUnauthorized('/orders/ORD0020');
 
     expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/orders/ORD0020' } });
+  });
+
+  it('keeps a signed-in session when a request intentionally sent without its token returns 401', async () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/all');
+    const auth = TestBed.inject(AuthService);
+    auth.setSession(
+      { id: '60', email: '', firstName: 'seller', lastName: '', userName: 'seller', userType: 'SELLER', userTypeId: 1 },
+      'access-token',
+    );
+
+    const result = firstValueFrom(client.get('/api/s3/images/example')).catch((error: unknown) => error);
+    const request = http.expectOne('/api/s3/images/example');
+    expect(request.request.headers.has('Authorization')).toBe(false);
+    request.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    const error = await result;
+    expect(error).toBeInstanceOf(HttpErrorResponse);
+    expect(auth.isAuthenticated()).toBe(true);
+    expect(auth.token()).toBe('access-token');
+    http.expectNone('/api/user/refresh');
+    expect(navigate).not.toHaveBeenCalled();
   });
 });
