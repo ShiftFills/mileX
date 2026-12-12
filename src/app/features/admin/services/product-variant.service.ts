@@ -56,9 +56,19 @@ export interface ProductVariantInsertPayload {
   PRICE: number;
   STOCK_QUANTITY: number;
   PRODUCT_ID: number;
-  SELLER_ID: number;
-  SELLER_NAME: string;
+  // CHANGED: optional. A Seller login sends its own SELLER_ID and the SELLER_NAME; an Admin login sends neither field
+  // (left out, never null or empty).
+  SELLER_ID?: number;
+  SELLER_NAME?: string;
 }
+
+/**
+ * The fields of a product_variant/update that ADDS videos to a variant just created by Add Variant: the update's
+ * fields, with SELLER_ID / SELLER_NAME left out for an Admin login, as in its insert.
+ */
+// CHANGED (new)
+export type VariantVideosAddPayload = Omit<ProductVariantUpdatePayload, 'UPDATED_BY' | 'SELLER_ID' | 'SELLER_NAME'> &
+  Pick<ProductVariantInsertPayload, 'SELLER_ID' | 'SELLER_NAME'>;
 
 // CHANGED: the update body of the API spec. SIZE / COLOR / MATERIAL carry lookup IDs (the text is sent only when no
 // lookup option matches); UPDATED_BY replaces CREATED_BY. Multipart updates can append media while preserving IDs.
@@ -792,8 +802,9 @@ export class ProductVariantService {
     body.append('WEIGHT', payload.WEIGHT === null ? '' : String(payload.WEIGHT));
     body.append('PRICE', String(payload.PRICE));
     body.append('STOCK_QUANTITY', String(payload.STOCK_QUANTITY));
-    body.append('SELLER_ID', String(payload.SELLER_ID));
-    body.append('SELLER_NAME', payload.SELLER_NAME);
+    // CHANGED: only when given (a Seller login); an Admin's insert has neither field.
+    if (payload.SELLER_ID !== undefined) body.append('SELLER_ID', String(payload.SELLER_ID));
+    if (payload.SELLER_NAME !== undefined) body.append('SELLER_NAME', payload.SELLER_NAME);
     // Media parts must use a suffix that matches a requested SIZE ID; a fixed `_1` fails for every other size.
     const mediaSizes = [...new Set(payload.SIZE ?? [])];
     for (const sizeId of mediaSizes) {
@@ -946,10 +957,48 @@ export class ProductVariantService {
     }
   }
 
+  /**
+   * Adds videos to a variant that exists: PUT product_variant/update as multipart with the variant's fields and every
+   * file under the repeated `new_videos` key, the update's field that ADDS media (`videos` with VIDEO_IDS replaces, see
+   * appendReplacementMedia). For a variant created without a size: the insert keys its media parts by SIZE_ID
+   * (`videos_<SIZE_ID>`), so it cannot take them. When the answer lists `added_videos`, their number must match.
+   */
+  // CHANGED (new): a size is optional for videos too (the page refused videos without a size).
+  addVariantVideos(payload: VariantVideosAddPayload, videos: readonly File[]): Observable<string> {
+    let body: FormData;
+    try {
+      assertPositiveId(payload.VARIANT_ID, 'Variant ID');
+      assertPositiveId(payload.PRODUCT_ID, 'Product ID');
+      const updatedBy = this.auth.userId();
+      if (updatedBy === undefined) {
+        throw new Error('A valid authenticated user ID is required to update a variant.');
+      }
+      if (!videos.length) throw new RangeError('Select at least one variant video.');
+      body = new FormData();
+      this.appendVariantUpdateFields(body, payload, updatedBy);
+      for (const file of videos) body.append('new_videos', file, file.name);
+    } catch (error) {
+      return throwError(() => error);
+    }
+    return this.api.put<unknown>(API_ENDPOINTS.productVariants.update, body).pipe(
+      map((response) => {
+        const message = mapVariantMutationResponse(response, variantMutationTexts('updated'));
+        const data = isRecord(response) ? response['data'] ?? response['DATA'] : undefined;
+        const added = isRecord(data) && Array.isArray(data['added_videos']) ? data['added_videos'].length : null;
+        if (added !== null && added !== videos.length) {
+          throw new Error(`The server added ${added} of ${videos.length} videos.`);
+        }
+        return message;
+      }),
+    );
+  }
+
   /** The variant's text fields, in the order the update request has always sent them (PRODUCT_ID … UPDATED_BY). */
+  // CHANGED: also takes Add Variant's video update, whose SELLER_ID / SELLER_NAME an Admin login leaves out (an Edit
+  // Variant update always has both, so it is sent as before).
   private appendVariantUpdateFields(
     body: FormData,
-    payload: Omit<ProductVariantUpdatePayload, 'UPDATED_BY'>,
+    payload: VariantVideosAddPayload,
     updatedBy: number,
   ): void {
     body.append('PRODUCT_ID', String(payload.PRODUCT_ID));
@@ -963,8 +1012,8 @@ export class ProductVariantService {
     body.append('PRICE', String(payload.PRICE));
     body.append('STOCK_QUANTITY', String(payload.STOCK_QUANTITY));
     body.append('VARIANT_IMAGE', payload.VARIANT_IMAGE ?? '');
-    body.append('SELLER_ID', String(payload.SELLER_ID));
-    body.append('SELLER_NAME', payload.SELLER_NAME);
+    if (payload.SELLER_ID !== undefined) body.append('SELLER_ID', String(payload.SELLER_ID));
+    if (payload.SELLER_NAME !== undefined) body.append('SELLER_NAME', payload.SELLER_NAME);
     body.append('STATUS', payload.STATUS);
     body.append('UPDATED_BY', String(updatedBy));
   }

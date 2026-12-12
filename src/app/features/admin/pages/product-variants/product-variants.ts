@@ -83,6 +83,14 @@ interface PendingVariantVideoReplacement {
   preview: string | null;
 }
 
+/** An Add Variant insert: the API's answer, and why its images / videos were not uploaded after it (null = uploaded). */
+// CHANGED (new): the videos' reason too (a variant without a size gets its videos after the insert).
+interface SizeLessInsertOutcome {
+  result: ProductVariantInsertResult;
+  imageUploadError: string | null;
+  videoUploadError: string | null;
+}
+
 /** The Edit dialog's images of the variant (product_variant/images/get). */
 // CHANGED (new)
 type SavedImagesState = {
@@ -990,34 +998,43 @@ export class ProductVariants {
         PRICE: price,
         STOCK_QUANTITY: stock,
         PRODUCT_ID: productId,
-        SELLER_ID: VARIANT_SELLER_ID,
-        SELLER_NAME: VARIANT_SELLER_NAME,
+        // CHANGED: SELLER_ID and SELLER_NAME are added for a Seller login only (addVariantSeller).
       };
+      // CHANGED: videos no longer need a size. Without one they are added to the new variant after the insert
+      // (insertSizeLessVariant), as its images are.
       const videos = this.pickedVideos().map((video) => video.file);
-      if (!sizeIds.length && videos.length) {
-        this.toast.showError('Select a size to add videos. The insert API associates videos with a specific SIZE_ID.');
-        return;
-      }
 
       this.error.set(false);
       this.imageError.set('');
       this.isSubmitting.set(true);
-      const insert$ = sizeIds.length
-        ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-          switchMap((sellerId) => this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId }, files, videos)),
-          map((result) => ({ result, imageUploadError: null as string | null })),
+      const insert$: Observable<SizeLessInsertOutcome> = sizeIds.length
+        ? this.addVariantSeller().pipe(
+          switchMap((seller) => this.variantService.insertVariant({ ...payload, ...seller }, files, videos)),
+          map((result) => ({ result, imageUploadError: null, videoUploadError: null })),
         )
-        : this.insertSizeLessVariant(payload, files);
+        : this.insertSizeLessVariant(payload, files, videos);
       insert$.pipe(
-        tap(({ result, imageUploadError }) => {
+        tap(({ result, imageUploadError, videoUploadError }) => {
           const expectedCount = sizeIds.length || 1;
-          if (imageUploadError) {
-            this.toast.showError(`${sentence(result.message)} The variant was added, but its images could not be uploaded. ${sentence(imageUploadError)}`);
+          // CHANGED: the videos' failure too (a variant without a size gets them after the insert).
+          const notUploaded = [
+            ...(videoUploadError ? [{ kind: 'videos', reason: videoUploadError }] : []),
+            ...(imageUploadError ? [{ kind: 'images', reason: imageUploadError }] : []),
+          ];
+          if (notUploaded.length) {
+            const reasons = notUploaded.length === 1
+              ? sentence(notUploaded[0].reason)
+              : notUploaded.map(({ kind, reason }) => `${kind === 'videos' ? 'Videos' : 'Images'}: ${sentence(reason)}`).join(' ');
+            this.toast.showError(
+              `${sentence(result.message)} The variant was added, but its ${notUploaded.map(({ kind }) => kind).join(' and ')} ` +
+                `could not be uploaded. ${reasons}`,
+            );
           } else if (result.variantIds.length && result.variantIds.length !== expectedCount) {
             this.toast.showError(`${sentence(result.message)} The API returned ${result.variantIds.length} of ${expectedCount} created variant IDs.`);
           } else {
-            const imageMessage = sizeIds.length ? '' : ` ${countLabel(files.length, 'image')} uploaded.`;
-            this.toast.showSuccess(`${sentence(result.message)}${imageMessage}`);
+            const uploaded = [countLabel(files.length, 'image'), ...(videos.length ? [countLabel(videos.length, 'video')] : [])];
+            const mediaMessage = sizeIds.length ? '' : ` ${uploaded.join(' and ')} uploaded.`;
+            this.toast.showSuccess(`${sentence(result.message)}${mediaMessage}`);
           }
           this.dialog.set(null);
           this.clearPickedImages();
@@ -1141,33 +1158,81 @@ export class ProductVariants {
     ).subscribe();
   }
 
-  /** Creates a single variant without SIZE, then uploads its images through the established VARIANT_ID media route. */
+  /**
+   * The seller fields of an Add Variant request. A Seller login: its own SELLER_ID (from its seller record, as before)
+   * and SELLER_NAME. An Admin login: none, so its request leaves both fields out (never null, empty or a placeholder
+   * ID such as 1).
+   */
+  // CHANGED (new): an Admin's insert sent SELLER_ID 1 and SELLER_NAME "Arun Kumar".
+  private addVariantSeller(): Observable<Pick<ProductVariantInsertPayload, 'SELLER_ID' | 'SELLER_NAME'>> {
+    if (!this.isSeller()) return of({});
+    return this.sellerOnboarding.getSellerIdForCurrentUser(VARIANT_SELLER_ID).pipe(
+      map((sellerId) => ({ SELLER_ID: sellerId, SELLER_NAME: VARIANT_SELLER_NAME })),
+    );
+  }
+
+  /**
+   * Creates a single variant without SIZE, then adds its media to the new VARIANT_ID: the videos first, through
+   * product_variant/update's `new_videos` (addVariantVideos), then the images through the established image route.
+   * The videos go first because that update carries the variant's fields, VARIANT_IMAGE (still none) included, so it
+   * can never clear an image the image upload set. A failed upload of one kind does not stop the other.
+   */
+  // CHANGED: also the videos (they needed a size before).
   private insertSizeLessVariant(
     payload: ProductVariantInsertPayload,
     files: readonly File[],
-  ): Observable<{ result: ProductVariantInsertResult; imageUploadError: string | null }> {
+    videos: readonly File[] = [],
+  ): Observable<SizeLessInsertOutcome> {
     return this.variantService.loadProductVariants(payload.PRODUCT_ID).pipe(
       map((variants) => new Set(variants.map((variant) => variant.id))),
       catchError(() => of(null as ReadonlySet<string> | null)),
-      switchMap((before) => this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-        switchMap((sellerId) => this.variantService.insertVariant({ ...payload, SELLER_ID: sellerId })),
-        switchMap((result) => {
-          const variantIds$ = result.variantIds.length === 1
-            ? of(result.variantIds)
-            : this.variantService.findCreatedVariantIds(payload.PRODUCT_ID, before, payload.VARIANT_NAME, []);
-          return variantIds$.pipe(
-            switchMap((variantIds) => {
-              const variantId = variantIds[0];
-              if (!variantId) {
-                return of({ result, imageUploadError: 'The new variant ID was not returned, so its images could not be associated.' });
-              }
-              return this.variantService.insertVariantImages(payload.PRODUCT_ID, variantId, files).pipe(
-                map(() => ({ result, imageUploadError: null })),
-                catchError((error: unknown) => of({ result, imageUploadError: this.variantService.getErrorMessage(error) })),
-              );
-            }),
-          );
-        }),
+      switchMap((before) => this.addVariantSeller().pipe(
+        switchMap((seller) => this.variantService.insertVariant({ ...payload, ...seller }).pipe(
+          switchMap((result) => {
+            const variantIds$ = result.variantIds.length === 1
+              ? of(result.variantIds)
+              : this.variantService.findCreatedVariantIds(payload.PRODUCT_ID, before, payload.VARIANT_NAME, []);
+            return variantIds$.pipe(
+              switchMap((variantIds) => {
+                const variantId = variantIds[0];
+                if (!variantId) {
+                  const unknownId = (kind: string) => `The new variant ID was not returned, so its ${kind} could not be associated.`;
+                  return of<SizeLessInsertOutcome>({
+                    result,
+                    imageUploadError: unknownId('images'),
+                    videoUploadError: videos.length ? unknownId('videos') : null,
+                  });
+                }
+                const uploadError = (error: unknown) => of(this.variantService.getErrorMessage(error));
+                const videoUpload$ = videos.length
+                  ? this.variantService.addVariantVideos({
+                    VARIANT_ID: variantId,
+                    PRODUCT_ID: payload.PRODUCT_ID,
+                    VARIANT_NAME: payload.VARIANT_NAME,
+                    BARCODE: payload.BARCODE,
+                    ...(payload.COLOR !== undefined ? { COLOR: payload.COLOR } : {}),
+                    ...(payload.MATERIAL !== undefined ? { MATERIAL: payload.MATERIAL } : {}),
+                    WEIGHT: payload.WEIGHT,
+                    PRICE: payload.PRICE,
+                    STOCK_QUANTITY: payload.STOCK_QUANTITY,
+                    VARIANT_IMAGE: null,
+                    // As in the insert: a Seller's SELLER_ID and SELLER_NAME, none for an Admin.
+                    ...seller,
+                    // A new variant is active (Add Variant has no status field).
+                    STATUS: 'ACTIVE',
+                  }, videos).pipe(map(() => null), catchError(uploadError))
+                  : of(null);
+                return videoUpload$.pipe(
+                  switchMap((videoUploadError) => this.variantService.insertVariantImages(payload.PRODUCT_ID, variantId, files).pipe(
+                    map(() => null),
+                    catchError(uploadError),
+                    map((imageUploadError): SizeLessInsertOutcome => ({ result, imageUploadError, videoUploadError })),
+                  )),
+                );
+              }),
+            );
+          }),
+        )),
       )),
     );
   }

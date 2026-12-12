@@ -203,7 +203,9 @@ export class AllProducts {
     () => this.auth.user()?.userType?.trim().toUpperCase() === 'SELLER',
   );
   // CHANGED (new): Delete is an Admin action; a Seller's listing has no Delete.
-  protected readonly canDeleteProducts = computed(() => !this.isSeller());
+  // CHANGED: an Admin and a Seller both get Delete in the row menu (the user's requirement, 2026-12-12). Only those two
+  // logins reach this screen (roleMatchGuard), so every row menu has it; the popup and products/delete are unchanged.
+  protected readonly canDeleteProducts = computed(() => true);
   /** The product whose Delete was clicked (the confirmation popup is open while set). */
   // CHANGED (new)
   protected readonly deleteTarget = signal<AdminProductRow | null>(null);
@@ -763,7 +765,7 @@ export class AllProducts {
     this.variantDialog.set(null);
   }
 
-  /** Delete in a row's menu: opens the confirmation popup. Nothing is sent until the Admin confirms. */
+  /** Delete in a row's menu: opens the confirmation popup. Nothing is sent until the Admin or Seller confirms. */
   // CHANGED (new)
   protected openDelete(product: AdminProductRow): void {
     this.openActionMenuId.set(null);

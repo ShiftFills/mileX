@@ -39,8 +39,14 @@ Path aliases: `@core/*`, `@shared`, `@shared/*`, `@features/*`, `@layouts/*`, `@
 
 The API base URL is provided by `src/environments/environment.ts` for production builds and
 `src/environments/environment.development.ts` for development builds. Development uses `/api` and
-the Angular dev-server proxy configured in `proxy.conf.json`; set the production environment's
+the Angular dev-server proxy configured in `proxy.conf.mjs`; set the production environment's
 `apiUrl` to the deployed API base URL before release.
+
+The dev proxy also keeps the backend's refresh cookie apart per account (login and refresh send an
+`X-Milex-Auth-Tab` header with a key of the user name in development), so an Admin tab and a Seller tab of one browser
+each stay signed in, and tabs of one account share a cookie. Run only one `ng serve` on port 4200. A
+production build talks to the backend directly; per-tab logins there need the backend to return the refresh token in the
+login / refresh JSON (`REFRESHTOKEN`) and accept it in the `user/refresh` body, which the app already uses when present.
 
 The shared `ApiService` owns HTTP methods and base-URL joining. Endpoint paths are centralized in
 `src/app/core/constants/api-endpoints.ts`; product response mapping and paged requests live in

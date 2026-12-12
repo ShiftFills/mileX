@@ -1,0 +1,15 @@
+@if (blocked(); as block) {
+  <div class="session-prompt" role="alert">
+    <p class="session-prompt__text">
+      <strong>Your session could not be renewed.</strong>
+      @if (block.otherUserName) {
+        This browser is now signed in as <b>{{ block.otherUserName }}</b> in another tab or window.
+      } @else {
+        Another account signed in on this browser in another tab or window.
+      }
+      Sign in again to continue@if (userName()) { as <b>{{ userName() }}</b>}.
+    </p>
+    <app-button class="session-prompt__action" size="small" (clicked)="signInAgain()">Sign in again</app-button>
+    <button type="button" class="session-prompt__close" aria-label="Dismiss" (click)="dismiss()">×</button>
+  </div>
+}

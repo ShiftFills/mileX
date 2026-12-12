@@ -4,9 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { APP_ROUTES } from '../constants/app-routes';
 import { STORAGE_KEYS } from '../constants/storage-keys';
-import { API_BASE_URL, AUTH_API_BASE_URL } from '../config/api.config';
+import { API_BASE_URL, AUTH_API_BASE_URL, AUTH_TAB_COOKIES, AUTH_TAB_HEADER } from '../config/api.config';
 import { authInterceptor } from '../interceptors/auth.interceptor';
-import { errorInterceptor } from '../interceptors/error.interceptor';
+import { SESSION_ACCOUNT_SWITCHED_MESSAGE, errorInterceptor } from '../interceptors/error.interceptor';
 import { ApiService } from './api.service';
 import { AuthService, CustomerRegistrationPayload } from './auth.service';
 
@@ -781,6 +781,7 @@ describe('AuthService', () => {
       expect(navigate()).not.toHaveBeenCalled();
     });
 
+    // CHANGED: the caller's 401 now says why (another account's refresh cookie), and the tab is marked as not renewable.
     it('does not replace or clear a session when a refresh response has a different user identity', () => {
       const outcome = get('/products/get');
       http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
@@ -788,10 +789,48 @@ describe('AuthService', () => {
 
       http.expectNone(`${API}/products/get`);
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
+      expect((outcome.error as HttpErrorResponse).error).toEqual({ success: false, message: SESSION_ACCOUNT_SWITCHED_MESSAGE });
       expect(service.isAuthenticated()).toBe(true);
       expect(service.token()).toBe(OLD_TOKEN);
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(OLD_TOKEN));
+      expect(service.renewalBlocked()).toEqual({ otherUserName: 'rahul_ocean' });
       expect(navigate()).not.toHaveBeenCalled();
+    });
+
+    // CHANGED (new): the "Sign in again" prompt goes away once the tab can renew again, or on sign-out or login.
+    it('clears the renewal block after a successful refresh, a sign-out or a new login', () => {
+      const blockOnce = (): void => {
+        get('/products/get');
+        http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+        http.expectOne(REFRESH_URL).flush({
+          success: true, USER_ID: 95, USER_NAME: 'sanjay_maplecraft482', USER_TYPE: 'SELLER', USER_TYPE_ID: 1,
+          SELLER_ID: 4, ACCESSTOKEN: tokenWithClaims({ USER_ID: 95, SELLER_ID: 4 }),
+        });
+        expect(service.renewalBlocked()).toEqual({ otherUserName: 'sanjay_maplecraft482' });
+      };
+
+      // The cookie belongs to this account again (it signed in on the other tab): the next refresh works.
+      blockOnce();
+      const later = get('/products/get');
+      http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush(refreshResponse());
+      http.expectOne(`${API}/products/get`).flush({ ok: true });
+      expect(later.body).toEqual({ ok: true });
+      expect(service.renewalBlocked()).toBeNull();
+
+      blockOnce();
+      service.dismissRenewalNotice();
+      expect(service.renewalBlocked()).toBeNull();
+      expect(service.isAuthenticated()).toBe(true);
+
+      blockOnce();
+      service.clearSession();
+      expect(service.renewalBlocked()).toBeNull();
+
+      service.setSession(SELLER, OLD_TOKEN);
+      blockOnce();
+      service.setSession(SELLER, NEW_TOKEN);
+      expect(service.renewalBlocked()).toBeNull();
     });
 
     it('keeps the session when the refresh request cannot reach the server, and refreshes on a later 401', () => {
@@ -839,6 +878,8 @@ describe('AuthService', () => {
       expect(service.token()).toBe(newerLoginToken);
       expect(service.isAuthenticated()).toBe(true);
       expect(navigate()).not.toHaveBeenCalled();
+      // CHANGED (new): a session that changed in this tab is not another account's cookie: no "Sign in again" prompt.
+      expect(service.renewalBlocked()).toBeNull();
     });
 
     it('never refreshes after logout, for a guest request, or for a failed login', () => {
@@ -855,6 +896,164 @@ describe('AuthService', () => {
       login.flush({ success: false, message: 'Invalid credentials' }, UNAUTHORIZED);
 
       http.expectNone(REFRESH_URL);
+    });
+
+    // CHANGED (new): a refresh token the backend may return in the JSON is kept per tab and sent back in the body.
+    describe('refresh token in the JSON (REFRESHTOKEN)', () => {
+      const loginResponse = (refreshToken?: string): Record<string, unknown> => ({
+        success: true, USER_ID: 60, USER_NAME: 'rahul_ocean', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, SELLER_ID: 24,
+        ACCESSTOKEN: OLD_TOKEN, ...(refreshToken ? { REFRESHTOKEN: refreshToken } : {}),
+      });
+
+      it('keeps the login\'s refresh token for this tab, sends it in the refresh body and keeps a rotated one', () => {
+        service.clearSession();
+        loginWith(loginResponse('rt-login'));
+        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-login'));
+        expect(localStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+
+        get('/products/get');
+        http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+        const refresh = http.expectOne(REFRESH_URL);
+        expect(refresh.request.body).toEqual({ REFRESHTOKEN: 'rt-login' });
+        refresh.flush({ ...refreshResponse(), REFRESHTOKEN: 'rt-rotated' });
+        http.expectOne(`${API}/products/get`).flush({});
+        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-rotated'));
+
+        // A refresh answer without one keeps the stored token.
+        get('/orders');
+        http.expectOne(`${API}/orders`).flush({}, UNAUTHORIZED);
+        const second = http.expectOne(REFRESH_URL);
+        expect(second.request.body).toEqual({ REFRESHTOKEN: 'rt-rotated' });
+        second.flush(refreshResponse(tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 3 })));
+        http.expectOne(`${API}/orders`).flush({});
+        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-rotated'));
+      });
+
+      it('drops it at sign-out and at a login that brings none, and then sends an empty body as before', () => {
+        service.clearSession();
+        loginWith(loginResponse('rt-login'));
+        service.clearSession();
+        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+
+        loginWith(loginResponse('rt-again'));
+        loginWith(loginResponse());
+        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+
+        get('/products/get');
+        http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+        const refresh = http.expectOne(REFRESH_URL);
+        expect(refresh.request.body).toBeNull();
+        refresh.flush(refreshResponse());
+        http.expectOne(`${API}/products/get`).flush({});
+      });
+    });
+  });
+
+  // CHANGED (new): in development (ng serve), each login names its account so the proxy keeps a refresh cookie per
+  // account: an Admin tab and a Seller tab renew independently, and tabs of one account share a cookie as before.
+  describe('per-tab refresh cookie (development proxy)', () => {
+    const SAME_ORIGIN_AUTH = '/api';
+    const SELLER_LOGIN = {
+      success: true, USER_ID: 60, USER_NAME: 'rahul_ocean', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, SELLER_ID: 24,
+      ACCESSTOKEN: tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 1 }),
+    };
+    const ADMIN_LOGIN = {
+      success: true, USER_ID: 12, USER_NAME: 'Shilpa123', USER_TYPE: 'ADMIN', USER_TYPE_ID: 3, ADMIN_ID: 2,
+      ACCESSTOKEN: tokenWithClaims({ USER_ID: 12, ADMIN_ID: 2, iat: 1 }),
+    };
+    const SELLER_USER = {
+      id: '60', email: '', firstName: 'rahul_ocean', lastName: '', userName: 'rahul_ocean', userType: 'SELLER', userTypeId: 1,
+    };
+
+    function configureWith(authApi: string, tabCookies: boolean): void {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
+          provideHttpClientTesting(),
+          { provide: API_BASE_URL, useValue: API },
+          { provide: AUTH_API_BASE_URL, useValue: authApi },
+          { provide: AUTH_TAB_COOKIES, useValue: tabCookies },
+          { provide: Router, useValue: { url: '/admin/products/all', navigate: vi.fn() } },
+        ],
+      });
+      service = TestBed.inject(AuthService);
+      http = TestBed.inject(HttpTestingController);
+    }
+
+    function signIn(
+      authApi: string, userName = 'rahul_ocean', response: Record<string, unknown> = SELLER_LOGIN,
+    ): { tabHeader: string | null } {
+      service.login(userName, 'Secret@123').subscribe();
+      const login = http.expectOne(`${authApi}/user/login`);
+      const tabHeader = login.request.headers.get(AUTH_TAB_HEADER);
+      login.flush(response);
+      return { tabHeader };
+    }
+
+    function refreshTabHeader(authApi: string, response: Record<string, unknown> = SELLER_LOGIN): string | null {
+      TestBed.inject(ApiService).get('/products/get').subscribe({ error: () => undefined });
+      http.expectOne(`${API}/products/get`).flush({}, { status: 401, statusText: 'Unauthorized' });
+      const refresh = http.expectOne(`${authApi}/user/refresh`);
+      const header = refresh.request.headers.get(AUTH_TAB_HEADER);
+      const claims = claimsOf(response['ACCESSTOKEN'] as string);
+      refresh.flush({ ...response, ACCESSTOKEN: tokenWithClaims({ ...claims, iat: 2 }) });
+      http.expectOne(`${API}/products/get`).flush({});
+      return header;
+    }
+
+    function claimsOf(token: string): Record<string, unknown> {
+      return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
+    }
+
+    it('names each login by its account, stores the key for this tab, and sends it with the refresh', () => {
+      configureWith(SAME_ORIGIN_AUTH, true);
+      const seller = signIn(SAME_ORIGIN_AUTH).tabHeader;
+      expect(seller).toMatch(/^[0-9a-f]{16}$/);
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBe(JSON.stringify(seller));
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(seller);
+
+      // The same account again (in this tab or another; any case, spaces trimmed): the same cookie, so a newer login or
+      // renewal of it never leaves another of its tabs with an older refresh token.
+      expect(signIn(SAME_ORIGIN_AUTH, '  Rahul_Ocean ').tabHeader).toBe(seller);
+
+      // Another account gets a cookie of its own, so the Seller's tabs keep theirs.
+      const admin = signIn(SAME_ORIGIN_AUTH, 'Shilpa123', ADMIN_LOGIN).tabHeader;
+      expect(admin).toMatch(/^[0-9a-f]{16}$/);
+      expect(admin).not.toBe(seller);
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH, ADMIN_LOGIN)).toBe(admin);
+
+      service.clearSession();
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
+    });
+
+    it('keeps the key after a page reload', () => {
+      configureWith(SAME_ORIGIN_AUTH, true);
+      const key = signIn(SAME_ORIGIN_AUTH).tabHeader;
+      configureWith(SAME_ORIGIN_AUTH, true);
+      expect(service.isAuthenticated()).toBe(true);
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
+    });
+
+    it('sends no key header to a cross-origin auth URL or when the build has no per-tab proxy', () => {
+      configureWith(AUTH_API, true);
+      expect(signIn(AUTH_API).tabHeader).toBeNull();
+      expect(refreshTabHeader(AUTH_API)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
+
+      configureWith(SAME_ORIGIN_AUTH, false);
+      expect(signIn(SAME_ORIGIN_AUTH).tabHeader).toBeNull();
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBeNull();
+    });
+
+    it('refreshes a tab signed in before this change with the key its account gets at login', () => {
+      configureWith(SAME_ORIGIN_AUTH, true);
+      const key = signIn(SAME_ORIGIN_AUTH).tabHeader;
+      service.clearSession();
+
+      service.setSession(SELLER_USER, tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 1 }));
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
     });
   });
 

@@ -217,6 +217,16 @@ describe('EditProduct', () => {
   const el = () => fixture.nativeElement as HTMLElement;
   const render = () => fixture.detectChanges();
   const navigate = () => TestBed.inject(Router).navigateByUrl;
+  /** A successful Update Product: its message shows first (a toast, kept across screens), then All Products opens. */
+  // CHANGED (new)
+  const expectListingAfter = (message: string) => {
+    expect(toast.showSuccess).toHaveBeenCalledWith(message);
+    expect(toast.showError).not.toHaveBeenCalled();
+    expect(navigate()).toHaveBeenCalledTimes(1);
+    expect(navigate()).toHaveBeenCalledWith('/admin/products/all');
+    expect(toast.showSuccess.mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(navigate()).mock.invocationCallOrder[0]);
+  };
   const tileImages = () => [...el().querySelectorAll('.saved-grid__item .saved-grid__preview img')].map((img) => img.getAttribute('src'));
   /** Every products/images|videos/update request: its kind, PRODUCT_ID and each [record ID, file name] in order. */
   // CHANGED (new): file names, as toEqual finds any two File objects equal.
@@ -353,7 +363,8 @@ describe('EditProduct', () => {
     });
 
     // CHANGED (new): the saved image and video are listed like an Admin's.
-    it('shows the saved image and video; its PRODUCT_IMAGE can be replaced, nothing can be deleted', () => {
+    // CHANGED: no Delete here because neither has a record ID (as for an Admin), not because of the Seller login.
+    it('shows the saved image and video; its PRODUCT_IMAGE can be replaced, nothing without a record ID can be deleted', () => {
       const imageUrl = productImageUrl(LEGACY_IMAGE);
       expect(component.savedImages()).toEqual([LEGACY_IMAGE_RECORD]);
       expect(component.savedVideos()).toEqual([LEGACY_VIDEO_RECORD]);
@@ -458,7 +469,8 @@ describe('EditProduct', () => {
         PRODUCT_ID: 1, PRODUCT_NAME: 'Wireless Earbuds', STOCK_QUANTITY: 64,
         PRODUCT_IMAGE: LEGACY_IMAGE, SELLER_ID: 42,
       }));
-      expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully');
+      // CHANGED: then All Products, after the message.
+      expectListingAfter('Product updated successfully');
     });
 
     // CHANGED (new)
@@ -562,14 +574,63 @@ describe('EditProduct', () => {
 
     // CHANGED (new): a Seller's product with image and video records (scenarios 2–6 and 9).
     describe('with image and video records', () => {
+      const dialog = () => el().querySelector('.media-delete-dialog') as HTMLElement | null;
+
       beforeEach(() => openProduct('11', (id) => recordProduct(id)));
 
-      it('lists every saved image and video with Replace and no Delete', () => {
+      // CHANGED: a Seller deletes saved media too (the user's requirement, 2026-12-12); it had no Delete.
+      it('lists every saved image and video with Replace and Delete', () => {
         expect(tileImages()).toEqual([FRONT.imageUrl, SIDE.imageUrl]);
         expect([...el().querySelectorAll('.saved-grid input[type=file]')].map((input) => input.getAttribute('aria-label')))
           .toEqual(['Replace product image 1', 'Replace product image 2']);
         expect(el().querySelector('.saved-videos input[type=file]')?.getAttribute('aria-label')).toBe('Replace product video 1');
-        expect(el().querySelector('.saved-grid__action--danger')).toBeNull();
+        expect([...el().querySelectorAll('.saved-grid__action--danger')].map((button) => button.getAttribute('aria-label')))
+          .toEqual(['Delete product image 1', 'Delete product image 2', 'Delete product video 1']);
+      });
+
+      // CHANGED (new): the Seller's Delete opens the same confirmation and sends the same request as the Admin's.
+      it('deletes one image only after the confirmation, then drops it and reads the list again', () => {
+        catalog.loadProductById.mockImplementation((id: string | number) => of(recordProduct(Number(id), { IMAGE_RECORDS: [SIDE] })));
+        (el().querySelectorAll<HTMLButtonElement>('.saved-grid .saved-grid__action--danger')[0]).click();
+        render();
+
+        expect(component.mediaToDelete()).toMatchObject({ kind: 'image', id: 10 });
+        expect(dialog()?.textContent).toContain('Delete Image 1 of “Wireless Earbuds”?');
+        expect(catalog.deleteProductMedia).not.toHaveBeenCalled();
+
+        component.confirmDeleteMedia();
+        render();
+        expect(catalog.deleteProductMedia).toHaveBeenCalledTimes(1);
+        expect(catalog.deleteProductMedia).toHaveBeenCalledWith('image', 11, 10);
+        expect(toast.showSuccess).toHaveBeenCalledWith('The product image was deleted successfully.');
+        expect(dialog()).toBeNull();
+        expect(component.savedImages()).toEqual([SIDE]);
+        expect(component.savedVideos()).toEqual([DEMO]);
+      });
+
+      // CHANGED (new)
+      it('deletes one video with its video ID', () => {
+        catalog.loadProductById.mockImplementation((id: string | number) => of(recordProduct(Number(id), { VIDEO_RECORDS: [] })));
+        (el().querySelector<HTMLButtonElement>('.saved-videos .saved-grid__action--danger'))!.click();
+        render();
+        expect(component.mediaToDelete()).toMatchObject({ kind: 'video', id: 5 });
+
+        component.confirmDeleteMedia();
+        expect(catalog.deleteProductMedia).toHaveBeenCalledWith('video', 11, 5);
+        expect(component.savedVideos()).toEqual([]);
+        expect(component.savedImages()).toEqual([FRONT, SIDE]);
+      });
+
+      // CHANGED (new): as for an Admin, the product's only image keeps a disabled Delete.
+      it("keeps the product's only image: its Delete is disabled and asks nothing", async () => {
+        await openProduct('12', (id) => recordProduct(id, { IMAGE_RECORDS: [FRONT] }));
+        expect(component.savedImages()).toEqual([FRONT]);
+        const deleteButton = el().querySelector<HTMLButtonElement>('.saved-grid .saved-grid__action--danger');
+        expect(deleteButton?.disabled).toBe(true);
+
+        component.askDeleteMedia('image', FRONT, 0);
+        expect(component.mediaToDelete()).toBeNull();
+        expect(catalog.deleteProductMedia).not.toHaveBeenCalled();
       });
 
       // CHANGED: all the images in one request and the video in another (it was one request per file).
@@ -622,7 +683,34 @@ describe('EditProduct', () => {
         expect(catalog.updateProduct).toHaveBeenCalledWith(expect.objectContaining({
           PRODUCT_ID: 11, STOCK_QUANTITY: 70, PRODUCT_IMAGE: FRONT.path, PRODUCT_VIDEO: DEMO.path, SELLER_ID: 42,
         }));
-        expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully. 1 image replaced.');
+        // CHANGED: then All Products, after the message (the screen used to stay when files were sent).
+        expectListingAfter('Product updated successfully. 1 image replaced.');
+      });
+
+      // CHANGED (new)
+      it('opens All Products after the files alone were replaced too', () => {
+        component.pickReplacement('video', DEMO, fileEvent(mp4('demo-2.mp4')));
+        component.saveProduct();
+
+        expect(sentFiles()).toEqual([['video', 11, [[5, 'demo-2.mp4']]]]);
+        expectListingAfter('The product video was replaced successfully.');
+      });
+
+      // CHANGED (new)
+      it('stays for another try when a file request fails, even after the details were saved', () => {
+        catalog.replaceProductMedia.mockReturnValue(throwError(() => new Error('Image not found')));
+        catalog.getErrorMessage.mockReturnValue('Image not found');
+        component.updateValue('stockQuantity', inputEvent('70'));
+        component.pickReplacement('image', SIDE, fileEvent(png('side-2.png')));
+        component.saveProduct();
+
+        expect(catalog.updateProduct).toHaveBeenCalledTimes(1);
+        expect(toast.showError).toHaveBeenCalledWith(
+          'Product updated successfully. 1 image could not be replaced. Image 2: Image not found. Update the product again to retry.',
+        );
+        expect(toast.showSuccess).not.toHaveBeenCalled();
+        expect(component.replacementFor('image', SIDE)).toMatchObject({ error: 'Image not found' });
+        expect(navigate()).not.toHaveBeenCalled();
       });
 
       // CHANGED (new): no Add images / Add videos for a Seller either (no products/images|videos/insert).
@@ -843,8 +931,8 @@ describe('EditProduct', () => {
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:new-side.png');
       expect(component.mediaRefresh()).toBe('idle');
       expect(component.saved()).toBe(true);
-      // The screen stays, showing the new image.
-      expect(navigate()).not.toHaveBeenCalled();
+      // CHANGED: then All Products, after the message (the screen used to stay, showing the new image).
+      expectListingAfter('The product image was replaced successfully.');
     });
 
     // Scenario 3.
@@ -909,10 +997,10 @@ describe('EditProduct', () => {
         PRODUCT_ID: 1, STOCK_QUANTITY: 80, PRODUCT_IMAGE: FRONT.path, PRODUCT_VIDEO: DEMO.path,
       }));
       expect(catalog.updateProduct.mock.calls[0][0]).not.toHaveProperty('SELLER_ID');
-      expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully. 2 images and 1 video replaced.');
       expect(catalog.loadProductById).toHaveBeenCalledTimes(2);
       expect(component.saved()).toBe(true);
-      expect(navigate()).not.toHaveBeenCalled();
+      // CHANGED: then All Products, after the message (the screen used to stay when files were sent).
+      expectListingAfter('Product updated successfully. 2 images and 1 video replaced.');
       expect(catalog.insertProduct).not.toHaveBeenCalled();
       expect(catalog.insertProductWithMedia).not.toHaveBeenCalled();
     });
@@ -1114,7 +1202,8 @@ describe('EditProduct', () => {
           ['image', 4, [[10, '1.png'], [11, '2.png'], [12, '3.png']]],
           ['video', 4, [[5, 'clip-2.mp4'], [6, 'demo-2.mp4']]],
         ]);
-        expect(toast.showSuccess).toHaveBeenCalledWith('3 images and 2 videos were replaced successfully.');
+        // CHANGED: then All Products, after the message.
+        expectListingAfter('3 images and 2 videos were replaced successfully.');
         expect(catalog.insertProduct).not.toHaveBeenCalled();
       });
 

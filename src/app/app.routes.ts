@@ -80,6 +80,7 @@ export const routes: Routes = [
         pathMatch: 'full',
         title: 'MileX',
         // CHANGED: a signed-in Admin is sent to the Admin landing page instead of the storefront Home.
+        // CHANGED: a signed-in Seller is sent to the Seller Dashboard (Home is never shown to a Seller).
         canActivate: [storefrontHomeGuard],
         loadChildren: () => import('@features/home/home.routes').then((m) => m.HOME_ROUTES),
       },

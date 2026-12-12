@@ -7,7 +7,7 @@ import { API_BASE_URL, AUTH_API_BASE_URL, S3_API_BASE_URL } from '../config/api.
 import { APP_ROUTES } from '../constants/app-routes';
 import { AuthService } from '../services/auth.service';
 import { authInterceptor } from './auth.interceptor';
-import { errorInterceptor } from './error.interceptor';
+import { SESSION_ACCOUNT_SWITCHED_MESSAGE, errorInterceptor } from './error.interceptor';
 
 // CHANGED (new): a guest's 401 from a call a public page makes (e.g. product_variant/get on the Product View) reaches
 // that page as its own error: no token refresh, no sign-out and no redirect. The page decides what to show.
@@ -18,6 +18,8 @@ describe('errorInterceptor', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    // CHANGED (new): the session is kept in sessionStorage; another spec's sign-in must not make a "guest" signed in.
+    sessionStorage.clear();
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
@@ -33,7 +35,12 @@ describe('errorInterceptor', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    http.verify();
+    // CHANGED (new): no session from these tests reaches the next spec.
+    localStorage.clear();
+    sessionStorage.clear();
+  });
 
   /** A guest on `page` makes a request that the backend answers with 401; resolves to the error the caller gets. */
   async function guestUnauthorized(page: string): Promise<unknown> {
@@ -133,6 +140,40 @@ describe('errorInterceptor', () => {
     http.expectNone('/api/user/refresh');
   });
 
+  // CHANGED (new): a Seller's token refresh keeps the Seller where they are: no navigation (never to Home), the same
+  // session and role, only the new access token.
+  it('keeps a Seller on their page after a successful token refresh, with no navigation', async () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const navigateByUrl = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/seller/dashboard');
+    const auth = TestBed.inject(AuthService);
+    const makeToken = (version: number): string =>
+      `header.${btoa(JSON.stringify({ USER_ID: 60, SELLER_ID: 95, TOKEN_VERSION: version }))}.signature`;
+    auth.setSession(
+      { id: '60', email: '', firstName: 'Seller', lastName: '', userName: 'seller', userType: 'SELLER', userTypeId: 1 },
+      makeToken(1),
+    );
+
+    const result = firstValueFrom(client.get<{ status: string }>('/api/seller_onboarding/get'));
+    http.expectOne('/api/seller_onboarding/get').flush(
+      { success: false, message: 'Access token is invalid or expired' },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    http.expectOne('/api/user/refresh').flush({
+      success: true,
+      data: { USER_ID: 60, SELLER_ID: 95, USER_NAME: 'seller', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, ACCESSTOKEN: makeToken(2) },
+    });
+    const retry = http.expectOne('/api/seller_onboarding/get');
+    expect(retry.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(2)}`);
+    retry.flush({ status: 'SUCCESS' });
+
+    expect((await result).status).toBe('SUCCESS');
+    expect(auth.token()).toBe(makeToken(2));
+    expect(auth.user()).toMatchObject({ id: '60', userType: 'SELLER' });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(navigateByUrl).not.toHaveBeenCalled();
+  });
+
   it('keeps the local session when refresh returns a token for a different account or role', async () => {
     vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/variants');
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
@@ -160,9 +201,50 @@ describe('errorInterceptor', () => {
       },
     });
 
-    expect(await result).toBeInstanceOf(HttpErrorResponse);
+    const error = await result;
+    expect(error).toBeInstanceOf(HttpErrorResponse);
+    // CHANGED (new): the caller's 401 says why, instead of the raw "Access token is invalid or expired".
+    expect((error as HttpErrorResponse).status).toBe(401);
+    expect((error as HttpErrorResponse).error).toEqual({ success: false, message: SESSION_ACCOUNT_SWITCHED_MESSAGE });
     expect(auth.isAuthenticated()).toBe(true);
     expect(auth.token()).toBe(makeToken({ USER_ID: 60, SELLER_ID: 95 }));
+    expect(auth.renewalBlocked()).toEqual({ otherUserName: 'admin' });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // CHANGED (new): the case in the user's DevTools (2026-12-12): an Admin tab whose refresh returned a Seller. Every
+  // request that fails meanwhile gets the clear message; the Admin stays signed in on the same page.
+  it('keeps an Admin signed in when the refresh returns a Seller, and every failed request says why', async () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/all');
+    const auth = TestBed.inject(AuthService);
+    const adminToken = `header.${btoa(JSON.stringify({ USER_ID: 12, ADMIN_ID: 1 }))}.signature`;
+    auth.setSession(
+      { id: '12', email: '', firstName: 'Shilpa123', lastName: '', userName: 'Shilpa123', userType: 'ADMIN', userTypeId: 3 },
+      adminToken,
+    );
+
+    const brands = firstValueFrom(client.get('/api/adminbrand/get')).catch((error: unknown) => error);
+    const products = firstValueFrom(client.get('/api/products/get')).catch((error: unknown) => error);
+    http.expectOne('/api/adminbrand/get').flush(
+      { success: false, message: 'Access token is invalid or expired' }, { status: 401, statusText: 'Unauthorized' },
+    );
+    http.expectOne('/api/products/get').flush({ success: false, message: 'Access token is invalid or expired' });
+    http.expectOne('/api/user/refresh').flush({
+      success: true, message: 'Token refreshed successfully',
+      USER_ID: 95, USER_NAME: 'sanjay_maplecraft482', USER_TYPE: 'SELLER', USER_TYPE_ID: 1,
+      CUSTOMER_ID: null, SELLER_ID: 4, ADMIN_ID: null,
+      ACCESSTOKEN: `header.${btoa(JSON.stringify({ USER_ID: 95, SELLER_ID: 4 }))}.signature`,
+    });
+
+    for (const error of await Promise.all([brands, products])) {
+      expect(error).toBeInstanceOf(HttpErrorResponse);
+      expect((error as HttpErrorResponse).error).toEqual({ success: false, message: SESSION_ACCOUNT_SWITCHED_MESSAGE });
+    }
+    http.expectNone('/api/user/refresh');
+    expect(auth.user()).toMatchObject({ id: '12', userType: 'ADMIN' });
+    expect(auth.token()).toBe(adminToken);
+    expect(auth.renewalBlocked()).toEqual({ otherUserName: 'sanjay_maplecraft482' });
     expect(navigate).not.toHaveBeenCalled();
   });
 });

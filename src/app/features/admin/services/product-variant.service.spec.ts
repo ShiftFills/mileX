@@ -335,6 +335,35 @@ describe('ProductVariantService variant writes and images', () => {
     expect(result?.variantIds).toEqual([41]);
   });
 
+  // CHANGED (new): an Admin's insert leaves both seller fields out (no part, no key); a Seller's still sends them.
+  it('sends SELLER_ID and SELLER_NAME only when the payload has them', () => {
+    const { SELLER_ID: _sellerId, SELLER_NAME: _sellerName, ...adminBody } = insertBody;
+    const image = new File(['image'], 'front.png', { type: 'image/png' });
+
+    const inserted = { success: true, message: 'Product variant inserted successfully', data: [{ VARIANT_ID: 41 }] };
+
+    service.insertVariant(adminBody, [image]).subscribe();
+    const multipart = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
+    const parts = multipart.request.body as FormData;
+    expect([parts.has('SELLER_ID'), parts.has('SELLER_NAME')]).toEqual([false, false]);
+    expect([parts.get('PRODUCT_ID'), parts.get('CREATED_BY'), parts.get('SIZE')]).toEqual(['4', '60', '[1,2]']);
+    multipart.flush(inserted);
+
+    service.insertVariant({ ...adminBody, SIZE: undefined }).subscribe();
+    const json = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
+    expect(json.request.body).not.toBeInstanceOf(FormData);
+    expect(json.request.body).not.toHaveProperty('SELLER_ID');
+    expect(json.request.body).not.toHaveProperty('SELLER_NAME');
+    expect(json.request.body).toMatchObject({ PRODUCT_ID: 4, VARIANT_NAME: 'Lenovo Laptop', CREATED_BY: 60 });
+    json.flush(inserted);
+
+    service.insertVariant(insertBody, [image]).subscribe();
+    const seller = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
+    const sellerParts = seller.request.body as FormData;
+    expect([sellerParts.getAll('SELLER_ID'), sellerParts.getAll('SELLER_NAME')]).toEqual([['3'], ['Lenovo Seller']]);
+    seller.flush(inserted);
+  });
+
   it('reads the created VARIANT_IDs when the insert answer reports them', () => {
     const answers: Record<string, unknown>[] = [
       { status: 'SUCCESS', data: [{ VARIANT_ID: 11, SIZE: 1 }, { VARIANT_ID: '12', SIZE: 2 }] },

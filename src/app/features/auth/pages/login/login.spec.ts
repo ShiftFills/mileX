@@ -159,6 +159,42 @@ describe('Login', () => {
     });
   });
 
+  // CHANGED (new): a Seller never lands on Home after signing in, even when Login was opened with a return URL to Home
+  // or to another storefront page (e.g. after a session expired there).
+  it('sends a seller to All Products even when the return URL is Home or a storefront page', async () => {
+    for (const [returnUrl, userId] of [['/', 61], ['/cart', 62]] as const) {
+      const route = TestBed.inject(ActivatedRoute);
+      Object.defineProperty(route, 'snapshot', {
+        configurable: true,
+        value: { ...route.snapshot, queryParamMap: convertToParamMap({ returnUrl }) },
+      });
+      const returnFixture = TestBed.createComponent(Login);
+      returnFixture.detectChanges();
+      const userName = returnFixture.nativeElement.querySelector('#login-username') as HTMLInputElement;
+      const password = returnFixture.nativeElement.querySelector('#login-password') as HTMLInputElement;
+      userName.value = 'dhiya_seller';
+      userName.dispatchEvent(new Event('input', { bubbles: true }));
+      password.value = 'Seller@123';
+      password.dispatchEvent(new Event('input', { bubbles: true }));
+      returnFixture.detectChanges();
+
+      (returnFixture.nativeElement.querySelector('form') as HTMLFormElement).dispatchEvent(
+        new SubmitEvent('submit', { bubbles: true, cancelable: true }),
+      );
+      http.expectOne('/api/user/login').flush({
+        success: true,
+        USER_ID: userId,
+        USER_NAME: 'dhiya_seller',
+        USER_TYPE: 'SELLER',
+        USER_TYPE_ID: 1,
+        ACCESSTOKEN: tokenFor(userId),
+      });
+      await returnFixture.whenStable();
+
+      expect(TestBed.inject(Router).url, returnUrl).toBe('/admin/products/all');
+    }
+  });
+
   it('routes an administrator to the existing Admin dashboard after login', async () => {
     const userName = fixture.nativeElement.querySelector('#login-username') as HTMLInputElement;
     const password = fixture.nativeElement.querySelector('#login-password') as HTMLInputElement;

@@ -417,7 +417,8 @@ describe('AllProducts', () => {
     });
 
     // CHANGED (new): Delete is an Admin action; the Seller's row menu is unchanged (Edit only).
-    it('shows no Delete in a seller\'s row menu', () => {
+    // CHANGED: a Seller gets Delete too (the user's requirement, 2026-12-12), the same menu as an Admin's.
+    it('shows Edit and Delete in a seller\'s row menu', () => {
       loadLookups();
       resolveSeller(44);
       expectSellerPage(44, 5, 0).flush(response(API_PRODUCTS, 2));
@@ -429,7 +430,48 @@ describe('AllProducts', () => {
         fixture.nativeElement.querySelectorAll('.product-action-menu button') as NodeListOf<HTMLButtonElement>,
         (item) => item.textContent?.trim(),
       );
-      expect(items).toEqual(['Edit']);
+      expect(items).toEqual(['Edit', 'Delete']);
+    });
+
+    // CHANGED (new): the Seller's Delete asks first, sends the same products/delete as an Admin's (the row's own IDs),
+    // then reads the seller's own page again.
+    it('lets a seller delete a product after the confirmation, then reads the seller\'s page again', () => {
+      const toast = TestBed.inject(ToastService);
+      const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
+      const popup = (): HTMLElement | null => root().querySelector('.product-delete-dialog');
+      const popupButton = (label: string): HTMLButtonElement =>
+        Array.from(popup()!.querySelectorAll('.product-edit-actions app-button button') as NodeListOf<HTMLButtonElement>)
+          .find((button) => button.textContent?.replace(/\s+/g, ' ').trim() === label)!;
+      const deleteRequests = () => http.match((req) => req.url.endsWith('/products/delete'));
+      loadLookups();
+      resolveSeller(44);
+      expectSellerPage(44, 5, 0).flush(response(API_PRODUCTS, 2));
+      fixture.detectChanges();
+
+      (root().querySelectorAll('.more-actions')[1] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (root().querySelector('.product-action-menu__delete') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(popup()?.textContent).toContain('Are you sure you want to delete “Wireless Mouse”?');
+      expect(deleteRequests()).toEqual([]);
+
+      popupButton('Delete').click();
+      fixture.detectChanges();
+      const [request, ...others] = deleteRequests();
+      expect(others).toEqual([]);
+      expect(request!.request.method).toBe('DELETE');
+      expect(request!.request.body).toEqual({ PRODUCT_ID: 4, CATEGORY_ID: 2, SUB_CATEGORY_ID: 6, BRAND_ID: 2 });
+
+      request!.flush(JSON.stringify({ status: true, message: 'Product deleted successfully' }));
+      fixture.detectChanges();
+      expect(toast.current()).toEqual({ type: 'success', message: 'Product deleted successfully' });
+      expect(popup()).toBeNull();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+
+      expectSellerPage(44, 5, 0).flush(response([API_PRODUCTS[0]], 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+      toast.dismiss();
     });
 
     it('uses whichever SELLER_ID the logged-in seller resolves to', () => {

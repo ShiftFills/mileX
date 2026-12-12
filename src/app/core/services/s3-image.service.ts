@@ -205,7 +205,7 @@ export class S3ImageService {
   /**
    * Explains once, in the console, an image URL request that never reached the S3 API, since the screens then
    * only show their "no image" placeholder: a dev server without the S3 proxy route (it answers "Cannot GET
-   * /api/s3/..."; `ng serve` reads proxy.conf.json only when it starts), or a blocked request (status 0: network
+   * /api/s3/..."; `ng serve` reads proxy.conf.mjs only when it starts), or a blocked request (status 0: network
    * error, or CORS when the S3 API is called directly and does not allow this origin). A missing image or any
    * other API answer is not reported.
    */
@@ -218,7 +218,7 @@ export class S3ImageService {
     console.error(
       notProxied
         ? `Product images: the S3 API base "${this.s3Api.baseUrl}" is not proxied by this dev server (${error.url ?? ''} → 404). ` +
-          'Restart "ng serve" so it loads the S3 route in proxy.conf.json.'
+          'Restart "ng serve" so it loads the S3 route in proxy.conf.mjs.'
         : `Product images: the S3 API at "${this.s3Api.baseUrl}" could not be reached (${error.url ?? ''}). ` +
           'The request failed or was blocked (CORS: the S3 server must allow this origin when it is called directly).',
     );

@@ -22,6 +22,7 @@ import {
 } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
+import { AuthService } from '@core/services/auth.service';
 import { AddProduct, REQUIRED_FIELDS } from '../add-product/add-product';
 
 const DIMENSION_FIELDS = ['weight', 'length', 'width', 'height'] as const;
@@ -171,7 +172,7 @@ function distinctReasons(files: readonly { error?: string }[]): string {
  * CHANGED: an Admin and a Seller login see every saved image and video. Replace picks a new file for one of them, and
  * "Replace selected" picks the files of every ticked one at once. Update Product sends the edited details
  * (products/update, JSON, no files), then all picked images in one products/images/update and all picked videos in one
- * products/videos/update (each ID with its file, in the same order). An Admin also deletes one at once
+ * products/videos/update (each ID with its file, in the same order). An Admin and a Seller also delete one at once
  * (products/images|videos/delete).
  *
  * CHANGED: no Add images / Add videos, and never products/images|videos/insert (the backend has no such route: a 404,
@@ -205,6 +206,8 @@ export class EditProduct extends AddProduct {
   private readonly injector = inject(Injector);
   private readonly editProductCatalog = inject(ProductCatalogService);
   private readonly editToast = inject(ToastService);
+  // CHANGED (new): the login type, for Delete (canDeleteMedia).
+  private readonly editAuth = inject(AuthService);
   // CHANGED (new)
   protected readonly imageDisplay = inject(ProductImageDisplayService);
   private readonly selectedProductIds = new Subject<string>();
@@ -271,9 +274,13 @@ export class EditProduct extends AddProduct {
   /** True once a field was changed by hand: only then does an update with picked files also send the details. */
   // CHANGED (new)
   private readonly detailsEdited = signal(false);
-  /** Deleting a saved image or video is the Admin's only (as deleting a product is). */
+  /** An Admin and a Seller login both delete a saved image or video (the user's requirement, 2026-12-12). */
   // CHANGED (new)
-  protected readonly canDeleteMedia = computed(() => this.multipleMedia());
+  // CHANGED: Admin and Seller, read from the login type (it followed Add Product's multipleMedia, Admin only at first).
+  protected readonly canDeleteMedia = computed(() => {
+    const userType = this.editAuth.user()?.userType?.trim().toUpperCase();
+    return userType === 'ADMIN' || userType === 'SELLER';
+  });
   /** True while a save, a delete or a refresh runs: the media actions and the update wait. */
   // CHANGED (new)
   protected readonly mediaLocked = computed(
@@ -635,7 +642,7 @@ export class EditProduct extends AddProduct {
     this.editToast.showError(`${replacement.file.name}: This file could not be read as an image. Choose another file.`);
   }
 
-  /** Opens the confirmation for deleting one saved image or video (nothing is sent yet). Admin only. */
+  /** Opens the confirmation for deleting one saved image or video (nothing is sent yet). Admin and Seller. */
   // CHANGED (new)
   // CHANGED: not the product's only image (see canDeleteImage).
   protected askDeleteMedia(kind: ProductMediaKind, media: ProductImageRecord | ProductVideoRecord, index: number): void {
@@ -866,9 +873,10 @@ export class EditProduct extends AddProduct {
    *    file under `images`, in the same order (the list's).
    * 3. Every picked video in ONE PUT products/videos/update, the same way (PRODUCT_VIDEO_IDS JSON array, `videos`).
    * When a request fails, its files are kept (marked) for another try and the other request still goes. A failed
-   * details update sends no file. When no file was sent the listing opens again, as before; otherwise the screen stays
-   * and reads its images and videos again.
+   * details update sends no file. When every request succeeded, the success message shows (a toast, which stays on the
+   * next screen) and All Products opens, for both logins. When one failed, the screen stays with its error.
    */
+  // CHANGED: All Products opens after every successful update (it stayed on this screen when files had been sent).
   // CHANGED: one update for both logins (an Admin's used to send the details only, a Seller's their single image and
   // video); the picked files are sent here (an Admin's Replace used to send its file at once).
   // CHANGED: one request for all the images and one for all the videos (there was one request per file).
@@ -883,7 +891,7 @@ export class EditProduct extends AddProduct {
         return;
       }
       this.editToast.showSuccess(outcome.message);
-      if (!outcome.filesSent) void this.router.navigateByUrl('/admin/products/all');
+      void this.router.navigateByUrl('/admin/products/all');
     });
   }
 
@@ -1023,7 +1031,8 @@ export class EditProduct extends AddProduct {
   /**
    * After the update: with no file sent, the success message (Update Product then opens the listing, as before).
    * Otherwise the sent files leave the list of picks, the ones whose request failed stay marked with its reason, and the
-   * product's images and videos are read again (the screen stays, so the new files show).
+   * product's images and videos are read again (so the new files show where the screen stays: after a failure, and in
+   * Edit Products; a successful Update Product opens the listing).
    */
   // CHANGED (new)
   // CHANGED: results per request (all images, all videos).

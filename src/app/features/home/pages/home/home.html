@@ -49,7 +49,8 @@
                 } @else if (categoryImages.loading(category)) {
                   <span class="deal-category__image-loading" aria-hidden="true"></span>
                 } @else {
-                  <img src="images/latest-gadgets.svg" alt="" loading="lazy" decoding="async" />
+                  <!-- CHANGED: no image (none saved, or it cannot be shown): an empty area of the image's size (was a stock image). -->
+                  <span class="deal-category__image-empty" aria-hidden="true"></span>
                 }
                 <h2>{{ category.label }}</h2>
                 <span class="deal-category__discount">Shop now</span>

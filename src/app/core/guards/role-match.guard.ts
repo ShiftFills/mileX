@@ -25,15 +25,19 @@ function defaultRouteFor(userType: string | undefined): string {
 }
 
 /**
- * The storefront Home is for customers and visitors. A signed-in Admin opening it (the URL, a reload with a
- * saved session, or the logo in the Admin area) goes to the Admin landing page instead, the same page Login
- * sends Admins to. Customers, Sellers and visitors see Home as before.
+ * The storefront Home is for customers and visitors only. A signed-in Admin or Seller opening it (the URL, a reload
+ * with a saved session, the logo or a Home link, a Cancel that goes to `/`) is sent to their own landing page
+ * instead, before Home is shown: an Admin to the Admin dashboard, a Seller to the Seller Dashboard. Customers and
+ * visitors see Home as before.
  */
 // CHANGED (new)
+// CHANGED: a signed-in Seller never sees Home either (the user's requirement, 2026-12-12); it goes to the Seller
+// Dashboard, whose own guard then opens the page for the seller's account status.
 export const storefrontHomeGuard: CanActivateFn = () => {
   const auth = inject(AuthService);
   const userType = auth.user()?.userType;
-  return auth.isAuthenticated() && userType?.trim().toUpperCase() === 'ADMIN'
+  const role = userType?.trim().toUpperCase();
+  return auth.isAuthenticated() && (role === 'ADMIN' || role === 'SELLER')
     ? inject(Router).parseUrl(defaultRouteFor(userType))
     : true;
 };

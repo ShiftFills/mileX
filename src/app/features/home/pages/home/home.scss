@@ -112,7 +112,8 @@
   }
 
   img,
-  &__image-loading {
+  &__image-loading,
+  &__image-empty {
     width: min(100%, 8rem);
     height: 7.5rem;
     margin-bottom: 0.65rem;
@@ -125,6 +126,11 @@
     border-radius: 0.4rem;
     background: var(--color-bg);
     opacity: 0.55;
+  }
+
+  // CHANGED (new): a category without an image keeps the image's place, empty, so every card lines up.
+  &__image-empty {
+    display: block;
   }
 
   h2 {
@@ -300,7 +306,8 @@
     min-height: 12rem;
 
     img,
-    .deal-category__image-loading {
+    .deal-category__image-loading,
+    .deal-category__image-empty {
       height: 6.5rem;
     }
   }

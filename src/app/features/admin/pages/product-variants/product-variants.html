@@ -123,7 +123,7 @@
                       <button type="button" class="size-chip" [class.is-selected]="sizeSelected(option.id)" [attr.aria-pressed]="sizeSelected(option.id)" [disabled]="isSubmitting()" (click)="toggleSize(option.id)">{{ option.name }}</button>
                     }
                   </div>
-                  <small class="size-field__hint">Optional. Each selected size creates one variant. Video uploads need a selected size.</small>
+                  <small class="size-field__hint">Optional. Each selected size creates one variant.</small>
                 }
                 @if (variantLookups().sizes.status === 'error') { <span class="form-error" role="alert">{{ variantLookups().sizes.error }}</span><app-button variant="outline" size="compact" [disabled]="isSubmitting()" (clicked)="retryVariantLookup('sizes')">Retry sizes</app-button> }
               </div>

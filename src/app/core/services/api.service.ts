@@ -114,7 +114,12 @@ export class ApiService {
    */
   // CHANGED: optional withCredentials (default off, so every other POST is unchanged).
   // CHANGED: optional baseUrl (default API_BASE_URL).
-  post<T>(path: string, body: unknown, options: { withCredentials?: boolean } & BaseUrlOption = {}): Observable<T> {
+  // CHANGED: optional extra headers (login and refresh send AUTH_TAB_HEADER in development).
+  post<T>(
+    path: string,
+    body: unknown,
+    options: { withCredentials?: boolean; headers?: Record<string, string> } & BaseUrlOption = {},
+  ): Observable<T> {
     const { baseUrl, ...httpOptions } = options;
     return this.http.post<T>(this.url(path, baseUrl), body, httpOptions);
   }

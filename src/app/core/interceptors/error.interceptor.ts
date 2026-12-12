@@ -5,7 +5,16 @@ import { Observable, catchError, mergeMap, of, switchMap, throwError } from 'rxj
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { APP_ROUTES } from '../constants/app-routes';
 import { API_BASE_URL, AUTH_API_BASE_URL } from '../config/api.config';
-import { AuthService } from '../services/auth.service';
+import { AuthService, SessionAccountMismatchError } from '../services/auth.service';
+
+/**
+ * What a page shows instead of "Access token is invalid or expired" when this tab's session cannot be renewed because
+ * the browser's refresh cookie belongs to another account (signed in on another tab or window). The app also shows a
+ * "Sign in again" prompt (SessionPrompt).
+ */
+// CHANGED (new)
+export const SESSION_ACCOUNT_SWITCHED_MESSAGE =
+  'Your session could not be renewed because another account signed in on this browser. Sign in again to continue.';
 
 /**
  * Areas whose pages only make sense for a signed-in user. A 401 while the user is on one of
@@ -99,6 +108,17 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
 
     return token$.pipe(
       catchError((refreshError: unknown) => {
+        // CHANGED (new): the refresh answered for another account. The session is kept (no sign-out, no navigation);
+        // the caller gets the same 401 with a message that says why and what to do, instead of the raw token error.
+        if (refreshError instanceof SessionAccountMismatchError) {
+          return throwError(() => new HttpErrorResponse({
+            error: { success: false, message: SESSION_ACCOUNT_SWITCHED_MESSAGE },
+            headers: error.headers,
+            status: error.status,
+            statusText: error.statusText,
+            url: error.url ?? req.url,
+          }));
+        }
         // Only a definite refresh-session rejection ends the session. Network/server errors and
         // malformed or unrelated responses leave it intact so the user can retry later.
         if (isInvalidRefreshSession(refreshError)) endSession(sentToken, sentSessionVersion);

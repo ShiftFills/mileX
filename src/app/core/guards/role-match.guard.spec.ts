@@ -1,31 +1,46 @@
 // CHANGED: Seller tests now use real paths (`/admin/products/new` etc.), allow all product routes, and check other admin routes stay blocked.
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import {
   ActivatedRouteSnapshot, CanMatchFn, Router, RouterStateSnapshot, Route, UrlSegment, UrlTree, provideRouter,
 } from '@angular/router';
+import { of } from 'rxjs';
+import { SellerAccountRecord, SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { routes } from '../../app.routes';
 import { AuthService } from '../services/auth.service';
 import { roleMatchGuard, storefrontHomeGuard } from './role-match.guard';
 
+// CHANGED (new): an access token whose USER_ID claim AuthService reads (for the Seller Dashboard's account lookup).
+function tokenFor(userId: number): string {
+  return `header.${btoa(JSON.stringify({ USER_ID: userId })).replace(/=/g, '')}.signature`;
+}
+
 // CHANGED (new): a signed-in Admin never sees the storefront Home.
+// CHANGED: a signed-in Seller never sees it either (the user's requirement, 2026-12-12).
 describe('storefrontHomeGuard', () => {
   let authenticated: boolean;
   let userType: string | undefined;
+  // CHANGED (new): the seller record the Seller Dashboard's guard reads (an active seller unless a test says otherwise).
+  let sellerRecord: SellerAccountRecord | null;
 
   beforeEach(() => {
     authenticated = true;
     userType = 'ADMIN';
+    sellerRecord = { userId: 60, sellerId: 44, sellerStatus: 'ACTIVE' };
     TestBed.configureTestingModule({
       providers: [
-        // The app's real route table, so the navigations below use the actual Home and Admin routes.
+        // The app's real route table, so the navigations below use the actual Home, Admin and Seller routes.
         provideRouter(routes),
         {
           provide: AuthService,
           useValue: {
             isAuthenticated: () => authenticated,
             user: () => (userType ? { userType } : null),
+            userId: () => (userType ? 60 : undefined),
           },
         },
+        { provide: SellerOnboardingService, useValue: { getSellerForUser: () => of(sellerRecord) } },
       ],
     });
   });
@@ -39,8 +54,17 @@ describe('storefrontHomeGuard', () => {
     expect(TestBed.inject(Router).serializeUrl(runGuard() as UrlTree)).toBe('/admin/dashboard');
   });
 
-  it('lets Customers, Sellers and visitors see Home', () => {
-    for (const role of ['CUSTOMER', 'SELLER', 'customer']) {
+  // CHANGED (new)
+  it('sends a signed-in Seller to the Seller Dashboard, whatever the case of the user type', () => {
+    for (const role of ['SELLER', 'seller', ' Seller ']) {
+      userType = role;
+      expect(TestBed.inject(Router).serializeUrl(runGuard() as UrlTree), role).toBe('/seller/dashboard');
+    }
+  });
+
+  // CHANGED: Sellers are no longer let through.
+  it('lets Customers and visitors see Home', () => {
+    for (const role of ['CUSTOMER', 'customer']) {
       userType = role;
       expect(runGuard()).toBe(true);
     }
@@ -55,15 +79,100 @@ describe('storefrontHomeGuard', () => {
     expect(router.url).toBe('/admin/dashboard');
   });
 
-  it('keeps Home for a Customer, a Seller and a visitor', async () => {
+  // CHANGED (new): the first navigation (opening the app at `/`), a Home link or logo from another page, and `/` with
+  // a query all end on the Seller Dashboard, never on Home.
+  it('opens the Seller Dashboard when a signed-in Seller navigates to Home', async () => {
+    userType = 'SELLER';
     const router = TestBed.inject(Router);
-    for (const [signedIn, role] of [[true, 'CUSTOMER'], [true, 'SELLER'], [false, undefined]] as const) {
+    await router.navigateByUrl('/');
+    expect(router.url).toBe('/seller/dashboard');
+
+    for (const from of ['/help', '/products', '/admin/products/all']) {
+      await router.navigateByUrl(from);
+      await router.navigateByUrl('/');
+      expect(router.url, from).toBe('/seller/dashboard');
+    }
+    await router.navigateByUrl('/?ref=logo');
+    expect(router.url).toBe('/seller/dashboard');
+  });
+
+  // CHANGED (new): a seller whose account is not active yet still never lands on Home: the Seller Dashboard's guard
+  // sends them on to their status page.
+  it('sends a Seller whose account is pending from Home to the verification page, not Home', async () => {
+    userType = 'SELLER';
+    sellerRecord = { userId: 60, sellerId: 44, sellerStatus: 'PENDING' };
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/');
+    expect(router.url).toBe('/seller/verification-pending');
+  });
+
+  // CHANGED: a Seller is no longer among those who keep Home.
+  it('keeps Home for a Customer and a visitor', async () => {
+    const router = TestBed.inject(Router);
+    for (const [signedIn, role] of [[true, 'CUSTOMER'], [false, undefined]] as const) {
       authenticated = signedIn;
       userType = role;
       await router.navigateByUrl('/help');
       await router.navigateByUrl('/');
       expect(router.url).toBe('/');
     }
+  });
+});
+
+// CHANGED (new): a page refresh starts the app again with the Seller session read back from storage; the first
+// navigation must keep the Seller in the seller area, and `/` must still open the Seller Dashboard.
+describe('Seller session after a page refresh (app routes)', () => {
+  const seller = {
+    id: '60', email: '', firstName: 'Seller', lastName: '', userName: 'seller', userType: 'SELLER', userTypeId: 1,
+  };
+
+  /** A fresh app (new injector, new AuthService that reads the saved session), as after a browser reload. */
+  function startApp(): void {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter(routes),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: SellerOnboardingService,
+          useValue: { getSellerForUser: () => of({ userId: 60, sellerId: 44, sellerStatus: 'ACTIVE' }) },
+        },
+      ],
+    });
+  }
+
+  async function reloadAt(url: string): Promise<string> {
+    startApp();
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl(url);
+    return router.url;
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    startApp();
+    TestBed.inject(AuthService).setSession(seller, tokenFor(60));
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it('restores the Seller session and stays on the Seller Dashboard', async () => {
+    expect(await reloadAt('/seller/dashboard')).toBe('/seller/dashboard');
+    expect(TestBed.inject(AuthService).user()).toMatchObject({ id: '60', userType: 'SELLER' });
+    expect(TestBed.inject(AuthService).isAuthenticated()).toBe(true);
+  });
+
+  it('stays on the seller\'s product page', async () => {
+    expect(await reloadAt('/admin/products/all')).toBe('/admin/products/all');
+  });
+
+  it('opens the Seller Dashboard, not Home, when the reload is at `/`', async () => {
+    expect(await reloadAt('/')).toBe('/seller/dashboard');
   });
 });
 
