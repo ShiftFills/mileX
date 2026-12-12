@@ -30,7 +30,6 @@ import {
   ProductVariantLookupOption,
   ProductVariant,
   ProductVariantInsertPayload,
-  ProductVariantInsertResult,
   ProductVariantPage,
   ProductVariantService,
   ProductVariantUpdatePayload,
@@ -81,14 +80,6 @@ interface PendingVariantVideoReplacement {
   videoId: number;
   file: File;
   preview: string | null;
-}
-
-/** An Add Variant insert: the API's answer, and why its images / videos were not uploaded after it (null = uploaded). */
-// CHANGED (new): the videos' reason too (a variant without a size gets its videos after the insert).
-interface SizeLessInsertOutcome {
-  result: ProductVariantInsertResult;
-  imageUploadError: string | null;
-  videoUploadError: string | null;
 }
 
 /** The Edit dialog's images of the variant (product_variant/images/get). */
@@ -987,7 +978,7 @@ export class ProductVariants {
         this.error.set(true);
         return;
       }
-      // The insert keys each repeated media part to the matching selected SIZE ID.
+      // The insert keys each repeated media part to the matching selected SIZE ID (`images_null` / `videos_null` without one).
       const payload: ProductVariantInsertPayload = {
         VARIANT_NAME: v.name.trim(),
         BARCODE: v.barcode.trim() || null,
@@ -998,43 +989,23 @@ export class ProductVariants {
         PRICE: price,
         STOCK_QUANTITY: stock,
         PRODUCT_ID: productId,
-        // CHANGED: SELLER_ID and SELLER_NAME are added for a Seller login only (addVariantSeller).
+        // CHANGED: SELLER_ID and SELLER_NAME are added for a Seller login only (variantSellerFields).
       };
-      // CHANGED: videos no longer need a size. Without one they are added to the new variant after the insert
-      // (insertSizeLessVariant), as its images are.
+      // CHANGED: videos no longer need a size. With or without one, the images and videos go in the one insert request
+      // (a variant without a size made a JSON insert, then a video update and an image upload).
       const videos = this.pickedVideos().map((video) => video.file);
 
       this.error.set(false);
       this.imageError.set('');
       this.isSubmitting.set(true);
-      const insert$: Observable<SizeLessInsertOutcome> = sizeIds.length
-        ? this.addVariantSeller().pipe(
-          switchMap((seller) => this.variantService.insertVariant({ ...payload, ...seller }, files, videos)),
-          map((result) => ({ result, imageUploadError: null, videoUploadError: null })),
-        )
-        : this.insertSizeLessVariant(payload, files, videos);
-      insert$.pipe(
-        tap(({ result, imageUploadError, videoUploadError }) => {
+      this.variantSellerFields(VARIANT_SELLER_ID, VARIANT_SELLER_NAME).pipe(
+        switchMap((seller) => this.variantService.insertVariant({ ...payload, ...seller }, files, videos)),
+        tap((result) => {
           const expectedCount = sizeIds.length || 1;
-          // CHANGED: the videos' failure too (a variant without a size gets them after the insert).
-          const notUploaded = [
-            ...(videoUploadError ? [{ kind: 'videos', reason: videoUploadError }] : []),
-            ...(imageUploadError ? [{ kind: 'images', reason: imageUploadError }] : []),
-          ];
-          if (notUploaded.length) {
-            const reasons = notUploaded.length === 1
-              ? sentence(notUploaded[0].reason)
-              : notUploaded.map(({ kind, reason }) => `${kind === 'videos' ? 'Videos' : 'Images'}: ${sentence(reason)}`).join(' ');
-            this.toast.showError(
-              `${sentence(result.message)} The variant was added, but its ${notUploaded.map(({ kind }) => kind).join(' and ')} ` +
-                `could not be uploaded. ${reasons}`,
-            );
-          } else if (result.variantIds.length && result.variantIds.length !== expectedCount) {
+          if (result.variantIds.length && result.variantIds.length !== expectedCount) {
             this.toast.showError(`${sentence(result.message)} The API returned ${result.variantIds.length} of ${expectedCount} created variant IDs.`);
           } else {
-            const uploaded = [countLabel(files.length, 'image'), ...(videos.length ? [countLabel(videos.length, 'video')] : [])];
-            const mediaMessage = sizeIds.length ? '' : ` ${uploaded.join(' and ')} uploaded.`;
-            this.toast.showSuccess(`${sentence(result.message)}${mediaMessage}`);
+            this.toast.showSuccess(sentence(result.message));
           }
           this.dialog.set(null);
           this.clearPickedImages();
@@ -1057,6 +1028,7 @@ export class ProductVariants {
     const selected = this.selected();
     const variantId = Number(selected?.id);
     const productId = selected?.productId;
+    // CHANGED: used for a Seller login only (variantSellerFields); an Admin's update sends no seller fields.
     const sellerId = selected?.sellerId ?? VARIANT_UPDATE_SELLER_ID;
     // Some product_variant/get responses omit SELLER_NAME. Keep the same established fallback used for inserts so
     // that a missing display-only field does not block updates to an otherwise valid variant.
@@ -1077,7 +1049,8 @@ export class ProductVariants {
       !selected ||
       !Number.isSafeInteger(variantId) || variantId <= 0 ||
       productId === null || productId === undefined || !Number.isSafeInteger(productId) || productId <= 0 ||
-      !Number.isSafeInteger(sellerId) || sellerId <= 0 ||
+      // CHANGED: checked for a Seller only, whose request carries it.
+      (this.isSeller() && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) ||
       !v.name.trim() || !v.status.trim() ||
       !Number.isFinite(price) || price < 0 ||
       !Number.isSafeInteger(stock) || stock < 0 ||
@@ -1103,8 +1076,7 @@ export class ProductVariants {
       PRICE: price,
       STOCK_QUANTITY: stock,
       VARIANT_IMAGE: selected.imagePath.trim() || null,
-      SELLER_ID: sellerId,
-      SELLER_NAME: sellerName,
+      // CHANGED: SELLER_ID and SELLER_NAME are added for a Seller login only (variantSellerFields).
       STATUS: v.status.trim(),
     };
 
@@ -1117,17 +1089,20 @@ export class ProductVariants {
     // replacements the details are sent only when they changed, as before.
     const imageIds = replacements.map(({ imageId, file }) => ({ id: imageId, file }));
     const videoIds = videoReplacements.map(({ videoId, file }) => ({ id: videoId, file }));
+    // CHANGED: the seller fields come from variantSellerFields: a Seller's as before, none for an Admin (an Admin's
+    // update sent the row's SELLER_ID, else 1, and its SELLER_NAME, else "Arun Kumar").
+    const seller$ = this.variantSellerFields(sellerId, sellerName);
     const saveDetails: Observable<string> = imageIds.length || videoIds.length
-      ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-        switchMap((resolvedSellerId) => this.variantService.replaceVariantMedia(
-          { ...payload, SELLER_ID: resolvedSellerId },
+      ? seller$.pipe(
+        switchMap((seller) => this.variantService.replaceVariantMedia(
+          { ...payload, ...seller },
           { images: imageIds, videos: videoIds },
         )),
         map((result) => result.message),
       )
       : this.variantDetailsChanged(selected, v)
-        ? this.sellerOnboarding.getSellerIdForCurrentUser(payload.SELLER_ID).pipe(
-          switchMap((resolvedSellerId) => this.variantService.updateVariant({ ...payload, SELLER_ID: resolvedSellerId })),
+        ? seller$.pipe(
+          switchMap((seller) => this.variantService.updateVariant({ ...payload, ...seller })),
         )
         : of('');
     saveDetails.pipe(
@@ -1159,81 +1134,19 @@ export class ProductVariants {
   }
 
   /**
-   * The seller fields of an Add Variant request. A Seller login: its own SELLER_ID (from its seller record, as before)
-   * and SELLER_NAME. An Admin login: none, so its request leaves both fields out (never null, empty or a placeholder
-   * ID such as 1).
+   * The seller fields of an Add or Edit Variant request. A Seller login: its own SELLER_ID (from its seller record, as
+   * before; `defaultSellerId` only satisfies getSellerIdForCurrentUser) and `sellerName`. An Admin login: none, so its
+   * request leaves both fields out (never null, empty or a placeholder ID such as 1).
    */
-  // CHANGED (new): an Admin's insert sent SELLER_ID 1 and SELLER_NAME "Arun Kumar".
-  private addVariantSeller(): Observable<Pick<ProductVariantInsertPayload, 'SELLER_ID' | 'SELLER_NAME'>> {
+  // CHANGED (new): an Admin's insert sent SELLER_ID 1 and SELLER_NAME "Arun Kumar"; its update, the row's seller
+  // (else the same fallbacks).
+  private variantSellerFields(
+    defaultSellerId: number,
+    sellerName: string,
+  ): Observable<Pick<ProductVariantInsertPayload, 'SELLER_ID' | 'SELLER_NAME'>> {
     if (!this.isSeller()) return of({});
-    return this.sellerOnboarding.getSellerIdForCurrentUser(VARIANT_SELLER_ID).pipe(
-      map((sellerId) => ({ SELLER_ID: sellerId, SELLER_NAME: VARIANT_SELLER_NAME })),
-    );
-  }
-
-  /**
-   * Creates a single variant without SIZE, then adds its media to the new VARIANT_ID: the videos first, through
-   * product_variant/update's `new_videos` (addVariantVideos), then the images through the established image route.
-   * The videos go first because that update carries the variant's fields, VARIANT_IMAGE (still none) included, so it
-   * can never clear an image the image upload set. A failed upload of one kind does not stop the other.
-   */
-  // CHANGED: also the videos (they needed a size before).
-  private insertSizeLessVariant(
-    payload: ProductVariantInsertPayload,
-    files: readonly File[],
-    videos: readonly File[] = [],
-  ): Observable<SizeLessInsertOutcome> {
-    return this.variantService.loadProductVariants(payload.PRODUCT_ID).pipe(
-      map((variants) => new Set(variants.map((variant) => variant.id))),
-      catchError(() => of(null as ReadonlySet<string> | null)),
-      switchMap((before) => this.addVariantSeller().pipe(
-        switchMap((seller) => this.variantService.insertVariant({ ...payload, ...seller }).pipe(
-          switchMap((result) => {
-            const variantIds$ = result.variantIds.length === 1
-              ? of(result.variantIds)
-              : this.variantService.findCreatedVariantIds(payload.PRODUCT_ID, before, payload.VARIANT_NAME, []);
-            return variantIds$.pipe(
-              switchMap((variantIds) => {
-                const variantId = variantIds[0];
-                if (!variantId) {
-                  const unknownId = (kind: string) => `The new variant ID was not returned, so its ${kind} could not be associated.`;
-                  return of<SizeLessInsertOutcome>({
-                    result,
-                    imageUploadError: unknownId('images'),
-                    videoUploadError: videos.length ? unknownId('videos') : null,
-                  });
-                }
-                const uploadError = (error: unknown) => of(this.variantService.getErrorMessage(error));
-                const videoUpload$ = videos.length
-                  ? this.variantService.addVariantVideos({
-                    VARIANT_ID: variantId,
-                    PRODUCT_ID: payload.PRODUCT_ID,
-                    VARIANT_NAME: payload.VARIANT_NAME,
-                    BARCODE: payload.BARCODE,
-                    ...(payload.COLOR !== undefined ? { COLOR: payload.COLOR } : {}),
-                    ...(payload.MATERIAL !== undefined ? { MATERIAL: payload.MATERIAL } : {}),
-                    WEIGHT: payload.WEIGHT,
-                    PRICE: payload.PRICE,
-                    STOCK_QUANTITY: payload.STOCK_QUANTITY,
-                    VARIANT_IMAGE: null,
-                    // As in the insert: a Seller's SELLER_ID and SELLER_NAME, none for an Admin.
-                    ...seller,
-                    // A new variant is active (Add Variant has no status field).
-                    STATUS: 'ACTIVE',
-                  }, videos).pipe(map(() => null), catchError(uploadError))
-                  : of(null);
-                return videoUpload$.pipe(
-                  switchMap((videoUploadError) => this.variantService.insertVariantImages(payload.PRODUCT_ID, variantId, files).pipe(
-                    map(() => null),
-                    catchError(uploadError),
-                    map((imageUploadError): SizeLessInsertOutcome => ({ result, imageUploadError, videoUploadError })),
-                  )),
-                );
-              }),
-            );
-          }),
-        )),
-      )),
+    return this.sellerOnboarding.getSellerIdForCurrentUser(defaultSellerId).pipe(
+      map((sellerId) => ({ SELLER_ID: sellerId, SELLER_NAME: sellerName })),
     );
   }
 

@@ -314,13 +314,24 @@ describe('ProductVariantService variant writes and images', () => {
     });
   });
 
-  it('rejects media on insert when there is no requested SIZE to match', () => {
-    const errors: unknown[] = [];
+  // CHANGED: a size-less variant's media go in the insert under `images_null` / `videos_null` (they were refused), the
+  // keys the backend names: "Insert media fields must use images_SIZE_ID, videos_SIZE_ID, images_null or videos_null".
+  it('sends a size-less variant\'s images and videos in the same multipart insert, under the _null keys', () => {
+    let result: ProductVariantInsertResult | undefined;
     const image = new File(['image'], 'size-less.png', { type: 'image/png' });
-    service.insertVariant({ ...insertBody, SIZE: undefined }, [image]).subscribe({ error: (error: unknown) => errors.push(error) });
-    expect(errors).toHaveLength(1);
-    expect((errors[0] as Error).message).toContain('at least one requested SIZE');
-    http.expectNone((request) => request.url.endsWith('/product_variant/insert'));
+    const video = new File(['video'], 'size-less.mp4', { type: 'video/mp4' });
+    service.insertVariant({ ...insertBody, SIZE: undefined }, [image], [video]).subscribe((value) => (result = value));
+
+    const request = http.expectOne((req) => req.urlWithParams.endsWith('/api/product_variant/insert'));
+    expect(request.request.method).toBe('POST');
+    const body = request.request.body as FormData;
+    expect([body.get('PRODUCT_ID'), body.get('VARIANT_NAME'), body.get('CREATED_BY')]).toEqual(['4', 'Lenovo Laptop', '60']);
+    expect(body.has('SIZE')).toBe(false);
+    expect((body.getAll('images_null') as File[]).map((file) => file.name)).toEqual(['size-less.png']);
+    expect((body.getAll('videos_null') as File[]).map((file) => file.name)).toEqual(['size-less.mp4']);
+    expect([...new Set([...body.keys()].filter((key) => /^(images|videos)/.test(key)))]).toEqual(['images_null', 'videos_null']);
+    request.flush({ status: 'SUCCESS', message: 'Variant added', data: { VARIANT_ID: 41 } });
+    expect(result?.variantIds).toEqual([41]);
   });
 
   it('creates a size-less variant using the existing JSON insert contract', () => {
@@ -440,6 +451,36 @@ describe('ProductVariantService variant writes and images', () => {
     expect((body.getAll('images') as File[]).map((file) => file.name)).toEqual(['new.jpg']);
     expect((body.getAll('videos') as File[]).map((file) => file.name)).toEqual(['new.mp4']);
     request.flush({ status: 'SUCCESS', message: 'Variant updated' });
+  });
+
+  // CHANGED (new): an Admin's update leaves both seller fields out (no key, no part); a Seller's still sends them.
+  it('sends SELLER_ID and SELLER_NAME in an update only when the payload has them', () => {
+    const adminUpdate = {
+      VARIANT_ID: 11, VARIANT_NAME: 'Lenovo Laptop', BARCODE: null, WEIGHT: null, PRICE: 65000, STOCK_QUANTITY: 10,
+      VARIANT_IMAGE: null, PRODUCT_ID: 4, STATUS: 'ACTIVE',
+    };
+    const updated = { status: 'SUCCESS', message: 'Product variant updated successfully' };
+
+    service.updateVariant(adminUpdate).subscribe();
+    const json = http.expectOne((req) => req.url.endsWith('/api/product_variant/update'));
+    expect(json.request.body).toEqual({ ...adminUpdate, UPDATED_BY: 60 });
+    expect(json.request.body).not.toHaveProperty('SELLER_ID');
+    expect(json.request.body).not.toHaveProperty('SELLER_NAME');
+    json.flush(updated);
+
+    const image = new File(['image'], 'new.jpg', { type: 'image/jpeg' });
+    service.replaceVariantMedia(adminUpdate, { images: [{ id: 8, file: image }], videos: [] }).subscribe();
+    const multipart = http.expectOne((req) => req.url.endsWith('/api/product_variant/update'));
+    const parts = multipart.request.body as FormData;
+    expect([parts.has('SELLER_ID'), parts.has('SELLER_NAME')]).toEqual([false, false]);
+    expect([parts.get('VARIANT_ID'), parts.get('STATUS'), parts.get('UPDATED_BY'), parts.get('IMAGE_IDS')]).toEqual(['11', 'ACTIVE', '60', '[8]']);
+    multipart.flush({ ...updated, data: { updated_images: 1, updated_videos: 0 } });
+
+    service.replaceVariantMedia({ ...adminUpdate, SELLER_ID: 3, SELLER_NAME: 'Lenovo Seller' }, { images: [{ id: 8, file: image }], videos: [] }).subscribe();
+    const seller = http.expectOne((req) => req.url.endsWith('/api/product_variant/update'));
+    const sellerParts = seller.request.body as FormData;
+    expect([sellerParts.getAll('SELLER_ID'), sellerParts.getAll('SELLER_NAME')]).toEqual([['3'], ['Lenovo Seller']]);
+    seller.flush({ ...updated, data: { updated_images: 1, updated_videos: 0 } });
   });
 
   it('loads one variant\'s images and maps S3 keys, image URLs, legacy paths and entries without an image', () => {

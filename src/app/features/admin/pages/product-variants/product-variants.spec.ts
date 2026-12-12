@@ -34,15 +34,6 @@ function flushSavedImages(
   ).flush({ status: 'SUCCESS', message: 'Variant images fetched successfully', PRODUCT_ID: productId, VARIANT_ID: variantId, total_images: data.length, data });
 }
 
-/** Answers one product_variant/get of a product's variants (before an insert, and to find the created records). */
-// CHANGED (new)
-function flushProductVariants(http: HttpTestingController, productId: number, rows: Record<string, unknown>[]): void {
-  http.expectOne((req) =>
-    req.url.endsWith('/product_variant/get') && req.params.get('PRODUCT_ID') === String(productId) &&
-    req.params.get('VARIANT_ID') === '-1',
-  ).flush({ status: 'SUCCESS', data: rows });
-}
-
 /** Picks these files in the dialog's image picker (one pick). */
 // CHANGED (new)
 function pickImages(component: unknown, ...files: File[]): void {
@@ -80,6 +71,7 @@ interface VariantRow {
   stock: number;
   price: number;
   status: string;
+  sellerId?: number | null;
   sellerName?: string | null;
   images?: unknown[];
   videos?: { id: number | null; path: string; url: string | null }[];
@@ -461,6 +453,9 @@ describe('ProductVariants edit action', () => {
       expect(body.get('IMAGE_IDS')).toBe('[6]');
       expect((body.getAll('images') as File[]).map((file) => file.name)).toEqual(['new-back.png']);
       for (const field of ['VIDEO_IDS', 'videos', 'new_images', 'new_videos']) expect(body.has(field)).toBe(false);
+      // CHANGED: an Admin login's update has no seller parts (it sent the row's SELLER_ID 6 and SELLER_NAME).
+      expect([body.has('SELLER_ID'), body.has('SELLER_NAME')]).toEqual([false, false]);
+      expect([body.get('STATUS'), body.get('UPDATED_BY')]).toEqual(['ACTIVE', '60']);
       request.flush(updatedAnswer(1, 0));
 
       expect(toast.showSuccess).toHaveBeenCalledWith('Product variant updated successfully. 1 image replaced.');
@@ -1009,6 +1004,7 @@ describe('ProductVariants edit action', () => {
     expect(request.request.method).toBe('PUT');
     // CHANGED: the API spec's update body: UPDATED_BY (not CREATED_BY), and VARIANT_IMAGE is the variant's saved image
     // (images are no longer sent here). Values no lookup option matches are still sent as text.
+    // CHANGED: an Admin login's update has no SELLER_ID or SELLER_NAME (it sent the row's 6 and "Arun Kumar").
     expect(request.request.body).toEqual({
       VARIANT_ID: 21,
       PRODUCT_ID: 4,
@@ -1021,11 +1017,11 @@ describe('ProductVariants edit action', () => {
       PRICE: 3200,
       STOCK_QUANTITY: 80,
       VARIANT_IMAGE: 'black_leather.png',
-      SELLER_ID: 6,
-      SELLER_NAME: 'Arun Kumar',
       STATUS: 'INACTIVE',
       UPDATED_BY: 60,
     });
+    expect(request.request.body).not.toHaveProperty('SELLER_ID');
+    expect(request.request.body).not.toHaveProperty('SELLER_NAME');
     request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
     expect(component.dialog()).toBeNull();
     expect(component.isSubmitting()).toBe(false);
@@ -1060,10 +1056,9 @@ describe('ProductVariants edit action', () => {
       SIZE: 2,
       COLOR: 1,
       MATERIAL: 3,
-      SELLER_ID: 6,
       UPDATED_BY: 60,
     });
-    for (const field of ['SIZE_ID', 'COLOR_ID', 'COLOUR_ID', 'MATERIAL_ID', 'CREATED_BY']) {
+    for (const field of ['SIZE_ID', 'COLOR_ID', 'COLOUR_ID', 'MATERIAL_ID', 'CREATED_BY', 'SELLER_ID', 'SELLER_NAME']) {
       expect(request.request.body).not.toHaveProperty(field);
     }
     request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
@@ -1071,14 +1066,18 @@ describe('ProductVariants edit action', () => {
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
   });
 
-  it('updates a variant when Get omits SELLER_NAME, using the existing insert fallback', () => {
-    component.openEdit({ ...component.variants()[0], sellerName: null, images: [] });
+  // CHANGED: an Admin's update needs no seller: it is sent, without SELLER_ID / SELLER_NAME, even when Get has neither
+  // (it sent the fallbacks 1 and "Arun Kumar"). A Seller's fallback is checked in 'ProductVariants listing by role'.
+  it('updates a variant for an Admin without SELLER_ID or SELLER_NAME, even when Get omits both', () => {
+    component.openEdit({ ...component.variants()[0], sellerId: null, sellerName: null, images: [] });
     flushVariantLookups(http);
     component.form.update((form) => ({ ...form, name: `${form.name} edited` }));
     component.save();
 
     const request = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
-    expect(request.request.body).toMatchObject({ SELLER_NAME: 'Arun Kumar', SELLER_ID: 6, VARIANT_ID: 21 });
+    expect(request.request.body).toMatchObject({ VARIANT_ID: 21, PRODUCT_ID: 4, VARIANT_NAME: 'Black - Regular edited', UPDATED_BY: 60 });
+    expect(request.request.body).not.toHaveProperty('SELLER_ID');
+    expect(request.request.body).not.toHaveProperty('SELLER_NAME');
     request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
     fixture.detectChanges();
     http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
@@ -1316,24 +1315,20 @@ describe('ProductVariants edit action', () => {
         http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
       });
 
-      it('leaves them out of the JSON insert of a variant without a size (no key, not null or empty)', () => {
+      it('leaves them out of the insert of a variant without a size too (no part, not null or empty)', () => {
         fillForm([]);
         pickImages(component, png('without-size.png'));
         component.save();
 
-        flushProductVariants(http, 4, []);
         const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
-        const body = insert.request.body as Record<string, unknown>;
-        expect(Object.keys(body)).toEqual([
-          'VARIANT_NAME', 'BARCODE', 'COLOR', 'MATERIAL', 'WEIGHT', 'PRICE', 'STOCK_QUANTITY', 'PRODUCT_ID', 'CREATED_BY',
-        ]);
-        expect(body).toEqual({
-          VARIANT_NAME: 'Lenovo Laptop', BARCODE: '23222', COLOR: 1, MATERIAL: 3, WEIGHT: 1.2, PRICE: 2499,
-          STOCK_QUANTITY: 50, PRODUCT_ID: 4, CREATED_BY: 60,
+        const body = insert.request.body as FormData;
+        const fields = SENT_FIELDS.filter((field) => field !== 'SIZE');
+        expect([...new Set(body.keys())]).toEqual([...fields, 'images_null']);
+        expect(Object.fromEntries(fields.map((field) => [field, body.get(field)]))).toEqual({
+          PRODUCT_ID: '4', CREATED_BY: '60', VARIANT_NAME: 'Lenovo Laptop', BARCODE: '23222', COLOR: '1',
+          MATERIAL: '3', WEIGHT: '1.2', PRICE: '2499', STOCK_QUANTITY: '50',
         });
-        expect(JSON.stringify(body)).not.toContain('SELLER');
         insert.flush({ status: 'SUCCESS', message: 'Product variant added', data: { VARIANT_ID: 41 } });
-        http.expectOne((req) => req.url.endsWith('/product_variant/images/insert')).flush({ status: 'SUCCESS', message: 'Uploaded' });
         fixture.detectChanges();
         http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
       });
@@ -1354,44 +1349,38 @@ describe('ProductVariants edit action', () => {
       http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
     });
 
-    it('adds a size-less variant and uploads its images through the variant image endpoint', () => {
+    // CHANGED: a size-less variant's images go in its insert (they were a separate product_variant/images/insert after
+    // a JSON insert, which first read the product's variants).
+    it('adds a size-less variant with its images in the one insert request', () => {
       fillForm([]);
-      pickImages(component, png('without-size.png'));
+      pickImages(component, png('without-size.png'), png('side.png'));
       component.save();
 
-      flushProductVariants(http, 4, [{ VARIANT_ID: 21, VARIANT_NAME: 'Existing', PRODUCT_ID: 4, SIZE: 2 }]);
       const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
-      expect(insert.request.body).toMatchObject({
-        PRODUCT_ID: 4,
-        VARIANT_NAME: 'Lenovo Laptop',
-        CREATED_BY: 60,
-      });
-      expect(insert.request.body).not.toHaveProperty('SIZE');
+      expect(insert.request.method).toBe('POST');
+      const body = insert.request.body as FormData;
+      expect([body.get('PRODUCT_ID'), body.get('VARIANT_NAME'), body.get('CREATED_BY')]).toEqual(['4', 'Lenovo Laptop', '60']);
+      expect(body.has('SIZE')).toBe(false);
+      expect((body.getAll('images_null') as File[]).map((file) => file.name)).toEqual(['without-size.png', 'side.png']);
+      for (const key of ['images', 'videos', 'videos_null']) expect(body.has(key), key).toBe(false);
       insert.flush({ status: 'SUCCESS', message: 'Product variant added', data: { VARIANT_ID: 41 } });
 
-      const imageInsert = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
-      const imageBody = imageInsert.request.body as FormData;
-      expect([imageBody.get('PRODUCT_ID'), imageBody.get('VARIANT_ID')]).toEqual(['4', '41']);
-      expect((imageBody.getAll('images') as File[]).map((file) => file.name)).toEqual(['without-size.png']);
-      imageInsert.flush({ status: 'SUCCESS', message: 'Variant images uploaded' });
-
-      expect(toast.showSuccess).toHaveBeenCalledWith('Product variant added. 1 image uploaded.');
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product variant added.');
       expect(component.dialog()).toBeNull();
+      // No other variant request: no read before the insert, no image upload or update after it.
+      http.expectNone((req) => req.url.includes('/product_variant/') && !req.url.endsWith('/product_variant/get'));
       fixture.detectChanges();
       http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
-      http.expectNone((req) => req.url.endsWith('/product_variant/update'));
     });
 
     // CHANGED: a size is optional with videos too (the save was refused: "Select a size to add videos…").
+    // CHANGED: one request. The images and videos go in the insert itself (it was a JSON insert, then
+    // product_variant/update with new_videos, then product_variant/images/insert).
     describe('videos without a size', () => {
       const mp4 = (name: string) => new File(['video'], name, { type: 'video/mp4' });
-      const addedVideos = (count: number) => ({
-        success: true, message: 'Product variant updated successfully',
-        data: { VARIANT_ID: 41, updated_images: 0, updated_videos: 0, added_images: [], added_videos: Array.from({ length: count }, (_, i) => ({ VARIANT_VIDEO_ID: 90 + i })) },
-      });
 
-      /** Saves a size-less variant with one image and two videos, up to its video request (the variant exists). */
-      function saveUpToVideos() {
+      /** Saves a size-less variant with one image and two videos, and returns its one insert request. */
+      function saveSizeLess() {
         fillForm([]);
         pickImages(component, png('without-size.png'));
         pickVideos(component, mp4('closeup.mp4'), mp4('demo.mp4'));
@@ -1400,75 +1389,57 @@ describe('ProductVariants edit action', () => {
           .toBe('Optional. Each selected size creates one variant.');
         component.save();
         expect(toast.showError).not.toHaveBeenCalled();
+        // Nothing is read before the insert.
+        http.expectNone((req) => req.url.endsWith('/product_variant/get'));
+        return http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
+      }
 
-        flushProductVariants(http, 4, [{ VARIANT_ID: 21, VARIANT_NAME: 'Existing', PRODUCT_ID: 4, SIZE: 2 }]);
-        const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
-        expect(insert.request.body).toMatchObject({ PRODUCT_ID: 4, VARIANT_NAME: 'Lenovo Laptop', CREATED_BY: 60 });
-        expect(insert.request.body).not.toHaveProperty('SIZE');
-        insert.flush({ status: 'SUCCESS', message: 'Product variant added', data: { VARIANT_ID: 41 } });
-        // The videos go first; the images wait for them.
+      /** No request but the insert: no video update and no image upload. */
+      function expectInsertOnly(): void {
+        http.expectNone((req) => req.url.endsWith('/product_variant/update'));
         http.expectNone((req) => req.url.endsWith('/product_variant/images/insert'));
-        return http.expectOne((req) => req.url.endsWith('/product_variant/update'));
       }
 
-      function flushImages(): void {
-        const imageInsert = http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'));
-        const imageBody = imageInsert.request.body as FormData;
-        expect([imageBody.get('PRODUCT_ID'), imageBody.get('VARIANT_ID')]).toEqual(['4', '41']);
-        expect((imageBody.getAll('images') as File[]).map((file) => file.name)).toEqual(['without-size.png']);
-        imageInsert.flush({ status: 'SUCCESS', message: 'Variant images uploaded' });
-      }
-
-      it('creates the variant, adds its videos with new_videos on product_variant/update, then uploads its images', () => {
-        const update = saveUpToVideos();
-        expect(update.request.method).toBe('PUT');
-        const body = update.request.body as FormData;
-        expect(Object.fromEntries(['PRODUCT_ID', 'VARIANT_ID', 'VARIANT_NAME', 'BARCODE', 'COLOR', 'MATERIAL', 'WEIGHT',
-          'PRICE', 'STOCK_QUANTITY', 'VARIANT_IMAGE', 'STATUS', 'UPDATED_BY']
-          .map((field) => [field, body.get(field)]))).toEqual({
-          PRODUCT_ID: '4', VARIANT_ID: '41', VARIANT_NAME: 'Lenovo Laptop', BARCODE: '23222', COLOR: '1', MATERIAL: '3',
-          WEIGHT: '1.2', PRICE: '2499', STOCK_QUANTITY: '50', VARIANT_IMAGE: '', STATUS: 'ACTIVE', UPDATED_BY: '60',
+      it('sends the images and videos in the one product_variant/insert, and nothing else', () => {
+        const insert = saveSizeLess();
+        expect(insert.request.method).toBe('POST');
+        const body = insert.request.body as FormData;
+        expect(Object.fromEntries(['PRODUCT_ID', 'CREATED_BY', 'VARIANT_NAME', 'BARCODE', 'COLOR', 'MATERIAL', 'WEIGHT',
+          'PRICE', 'STOCK_QUANTITY'].map((field) => [field, body.get(field)]))).toEqual({
+          PRODUCT_ID: '4', CREATED_BY: '60', VARIANT_NAME: 'Lenovo Laptop', BARCODE: '23222', COLOR: '1', MATERIAL: '3',
+          WEIGHT: '1.2', PRICE: '2499', STOCK_QUANTITY: '50',
         });
-        expect((body.getAll('new_videos') as File[]).map((file) => file.name)).toEqual(['closeup.mp4', 'demo.mp4']);
-        // Adds only: nothing that replaces media, no images, and no size. An Admin's request has no seller fields.
-        for (const field of ['SIZE', 'VIDEO_IDS', 'videos', 'IMAGE_IDS', 'images', 'new_images', 'SELLER_ID', 'SELLER_NAME']) {
+        // CHANGED: the backend's keys for a variant without a size ("…images_null or videos_null").
+        expect((body.getAll('images_null') as File[]).map((file) => file.name)).toEqual(['without-size.png']);
+        expect((body.getAll('videos_null') as File[]).map((file) => file.name)).toEqual(['closeup.mp4', 'demo.mp4']);
+        // Every media part uses those two keys; nothing belongs to an update; an Admin's request has no seller fields.
+        const mediaKeys = [...new Set([...body.keys()].filter((key) => /^(images|videos)/.test(key)))];
+        expect(mediaKeys).toEqual(['images_null', 'videos_null']);
+        for (const field of ['SIZE', 'VARIANT_ID', 'new_videos', 'new_images', 'VIDEO_IDS', 'IMAGE_IDS', 'UPDATED_BY', 'SELLER_ID', 'SELLER_NAME']) {
           expect(body.has(field), field).toBe(false);
         }
-        update.flush(addedVideos(2));
-        flushImages();
+        insert.flush({ status: 'SUCCESS', message: 'Product variant added', data: { VARIANT_ID: 41 } });
+        expectInsertOnly();
 
-        expect(toast.showSuccess).toHaveBeenCalledWith('Product variant added. 1 image and 2 videos uploaded.');
+        expect(toast.showSuccess).toHaveBeenCalledWith('Product variant added.');
         expect(toast.showError).not.toHaveBeenCalled();
         expect(component.dialog()).toBeNull();
+        expect(component.pickedImages()).toEqual([]);
         expect(component.pickedVideos()).toEqual([]);
         fixture.detectChanges();
         http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
       });
 
-      it('says when the videos could not be added, still uploads the images, and keeps the new variant', () => {
-        saveUpToVideos().flush({ success: false, message: 'Video upload failed' });
-        flushImages();
+      it('keeps the dialog and the picked files when that insert fails, and sends nothing after it', () => {
+        saveSizeLess().flush({ success: false, message: 'Video upload failed' });
+        expectInsertOnly();
 
-        expect(toast.showError).toHaveBeenCalledWith(
-          'Product variant added. The variant was added, but its videos could not be uploaded. Video upload failed.',
-        );
+        expect(toast.showError).toHaveBeenCalledWith('Video upload failed');
         expect(toast.showSuccess).not.toHaveBeenCalled();
-        expect(component.dialog()).toBeNull();
-        fixture.detectChanges();
-        http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
-      });
-
-      it('reports both kinds when neither upload worked, and a server that added fewer videos than sent', () => {
-        saveUpToVideos().flush(addedVideos(1));
-        http.expectOne((req) => req.url.endsWith('/product_variant/images/insert'))
-          .flush({ status: 'FAILURE', message: 'Image upload failed' });
-
-        expect(toast.showError).toHaveBeenCalledWith(
-          'Product variant added. The variant was added, but its videos and images could not be uploaded. ' +
-            'Videos: The server added 1 of 2 videos. Images: Image upload failed.',
-        );
-        fixture.detectChanges();
-        http.expectOne((req) => req.url.endsWith('/product_variant/get')).flush({ status: 'SUCCESS', data: [] });
+        expect(component.dialog()).toBe('add');
+        expect(component.isSubmitting()).toBe(false);
+        expect(component.pickedImages()).toHaveLength(1);
+        expect(component.pickedVideos().map((video) => video.file.name)).toEqual(['closeup.mp4', 'demo.mp4']);
       });
     });
 
@@ -1618,6 +1589,49 @@ describe('ProductVariants listing by role', () => {
       .flush({ status: 'SUCCESS', data: [] });
   });
 
+  // CHANGED (new): Edit Variant keeps a Seller's SELLER_ID and SELLER_NAME (an Admin's update has neither field).
+  describe('Edit Variant seller fields', () => {
+    interface EditHarness {
+      variants(): VariantRow[];
+      openEdit(row: VariantRow): void;
+      save(): void;
+      form: WritableSignal<VariantForm>;
+    }
+    const page = (): EditHarness => fixture.componentInstance as unknown as EditHarness;
+    const SELLER_LIST_URL = '/api/product_variant/get?PRODUCT_ID=-1&VARIANT_ID=-1&SELLER_ID=24&LIMIT=10&OFFSET=0';
+
+    /** A Seller (SELLER_ID 24) edits the name of its listed `row`, and returns the update request. */
+    async function editAsSeller(row: Record<string, unknown>) {
+      await render('SELLER', 24, 24);
+      http.expectOne((req) => req.urlWithParams.endsWith(SELLER_LIST_URL)).flush({ status: 'SUCCESS', data: [row] });
+      fixture.detectChanges();
+      page().openEdit({ ...page().variants()[0], images: [] });
+      flushVariantLookups(http);
+      page().form.update((form) => ({ ...form, name: `${form.name} edited` }));
+      page().save();
+      return http.expectOne((req) => req.url.endsWith('/product_variant/update'));
+    }
+
+    afterEach(() => {
+      fixture.detectChanges();
+      http.expectOne((req) => req.urlWithParams.endsWith(SELLER_LIST_URL)).flush({ status: 'SUCCESS', data: [] });
+    });
+
+    it('sends the Seller\'s own SELLER_ID and the row\'s SELLER_NAME, as before', async () => {
+      const request = await editAsSeller({ ...variantRow(25, 24), SELLER_NAME: 'Maple Craft' });
+      expect(request.request.body).toMatchObject({ VARIANT_ID: 25, PRODUCT_ID: 16, VARIANT_NAME: 'Variant 25 edited', SELLER_ID: 24, SELLER_NAME: 'Maple Craft', UPDATED_BY: 60 });
+      expect(getCurrentSellerId).toHaveBeenCalled();
+      request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+    });
+
+    it('falls back to the existing SELLER_NAME when Get omits it', async () => {
+      const { SELLER_NAME: _omitted, ...row } = variantRow(26, 24);
+      const request = await editAsSeller(row);
+      expect(request.request.body).toMatchObject({ VARIANT_ID: 26, SELLER_ID: 24, SELLER_NAME: 'Arun Kumar' });
+      request.flush({ status: 'SUCCESS', message: 'Product variant updated successfully' });
+    });
+  });
+
   // CHANGED (new): the Add Variant product dropdown for each role.
   describe('Add Variant product dropdown', () => {
     interface DropdownHarness {
@@ -1694,9 +1708,9 @@ describe('ProductVariants listing by role', () => {
         .flush({ status: 'SUCCESS', data: [] });
     });
 
-    // CHANGED (new): without a size the Seller's JSON insert, and the update that adds its videos, keep the Seller's
-    // SELLER_ID and SELLER_NAME.
-    it('sends the Seller\'s SELLER_ID and SELLER_NAME with a variant without a size, and with its videos', async () => {
+    // CHANGED (new): without a size the Seller's one insert keeps the Seller's SELLER_ID and SELLER_NAME, next to its
+    // images and videos.
+    it('sends the Seller\'s SELLER_ID and SELLER_NAME with a variant without a size, in its one insert', async () => {
       await openSellerDropdown();
       http.expectOne((req) => req.urlWithParams.endsWith(SELLER_PRODUCTS_URL)).flush({ status: 'SUCCESS', data: [productRow(17, 'Dell Inspiron 15', 24)] });
       fixture.detectChanges();
@@ -1706,21 +1720,18 @@ describe('ProductVariants listing by role', () => {
       pickVideos(page(), new File(['video'], 'demo.mp4', { type: 'video/mp4' }));
       page().save();
 
-      flushProductVariants(http, 17, []);
       const insert = http.expectOne((req) => req.url.endsWith('/product_variant/insert'));
-      expect(insert.request.body).toMatchObject({ PRODUCT_ID: 17, VARIANT_NAME: 'Silver - 8GB', SELLER_ID: 24, SELLER_NAME: 'Arun Kumar', CREATED_BY: 60 });
-      expect(insert.request.body).not.toHaveProperty('SIZE');
+      const body = insert.request.body as FormData;
+      expect([body.get('PRODUCT_ID'), body.get('VARIANT_NAME'), body.get('CREATED_BY')]).toEqual(['17', 'Silver - 8GB', '60']);
+      expect(body.getAll('SELLER_ID')).toEqual(['24']);
+      expect(body.getAll('SELLER_NAME')).toEqual(['Arun Kumar']);
+      expect(body.has('SIZE')).toBe(false);
+      expect((body.getAll('images_null') as File[]).map((file) => file.name)).toEqual(['silver.png']);
+      expect((body.getAll('videos_null') as File[]).map((file) => file.name)).toEqual(['demo.mp4']);
       insert.flush({ status: 'SUCCESS', message: 'Product variant added', data: { VARIANT_ID: 50 } });
 
-      const update = http.expectOne((req) => req.url.endsWith('/product_variant/update'));
-      const updateBody = update.request.body as FormData;
-      expect([updateBody.get('PRODUCT_ID'), updateBody.get('VARIANT_ID')]).toEqual(['17', '50']);
-      expect(updateBody.getAll('SELLER_ID')).toEqual(['24']);
-      expect(updateBody.getAll('SELLER_NAME')).toEqual(['Arun Kumar']);
-      expect((updateBody.getAll('new_videos') as File[]).map((file) => file.name)).toEqual(['demo.mp4']);
-      update.flush({ success: true, message: 'Product variant updated successfully', data: { VARIANT_ID: 50, added_videos: [{ VARIANT_VIDEO_ID: 90 }] } });
-
-      http.expectOne((req) => req.url.endsWith('/product_variant/images/insert')).flush({ status: 'SUCCESS', message: 'Variant images uploaded' });
+      http.expectNone((req) => req.url.endsWith('/product_variant/update'));
+      http.expectNone((req) => req.url.endsWith('/product_variant/images/insert'));
       fixture.detectChanges();
       http.expectOne((req) => req.urlWithParams.endsWith('/api/product_variant/get?PRODUCT_ID=-1&VARIANT_ID=-1&SELLER_ID=24&LIMIT=10&OFFSET=0'))
         .flush({ status: 'SUCCESS', data: [] });
