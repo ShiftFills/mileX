@@ -877,7 +877,8 @@ describe('SellerVerification', () => {
     );
   });
 
-  it('approves the selected document, shows success, closes both dialogs, and refreshes the listing', async () => {
+  // CHANGED: a document decision closes the document dialog only; Seller Details stays open and reloads.
+  it('approves the selected document, shows success, closes only the document dialog, and refreshes the listing', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const toast = TestBed.inject(ToastService);
     const pendingSeller = {
@@ -920,10 +921,11 @@ describe('SellerVerification', () => {
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
     });
-    expect(getSellerDetails).toHaveBeenCalledOnce();
     expect(showSuccess).toHaveBeenCalledWith('Document approved successfully.');
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    // The open seller is reloaded, then the listing refreshes.
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
     expect(getSellers.mock.calls.length).toBeGreaterThan(1);
   });
 
@@ -1015,10 +1017,12 @@ describe('SellerVerification', () => {
       PROOF_TYPE: 'GST_CERTIFICATE',
       REJECTION_REASON: 'GST certificate is unreadable.',
     });
-    expect(getSellerDetails).toHaveBeenCalledOnce();
     expect(showSuccess).toHaveBeenCalledWith('Document rejected successfully.');
+    // CHANGED: only the document dialog (with its rejection remarks) closes; Seller Details stays and reloads.
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
   });
 
   it('closes the rejection remarks without retaining input when canceled', async () => {
@@ -1101,13 +1105,17 @@ describe('SellerVerification', () => {
     confirmButton.click();
     expect(approveDocument).toHaveBeenCalledTimes(1);
 
+    // CHANGED (new): both dialogs stay open until the API answers.
+    expect(root.querySelector('.seller-document-preview')).not.toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+
     pendingApproval.next('Document approved successfully.');
     pendingApproval.complete();
     await fixture.whenStable();
 
-    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
   });
 
   it('keeps the dialog open and allows retry when document approval fails', async () => {
@@ -1214,11 +1222,7 @@ describe('SellerVerification', () => {
 
   it('shows seller remarks and both actions only when every required document is approved', async () => {
     const service = TestBed.inject(SellerVerificationService);
-    const refreshListing = vi
-      .spyOn(service, 'getSellers')
-      .mockReturnValueOnce(
-        of({ items: sellers.slice(1), total: sellers.length - 1, hasNext: false }),
-      );
+    const refreshListing = vi.spyOn(service, 'getSellers');
     const getSellerDetails = vi
       .spyOn(service, 'getSellerDetails')
       .mockImplementation((_sellerId, requestedStatus = 'Pending') =>
@@ -1240,6 +1244,10 @@ describe('SellerVerification', () => {
     expect(root.querySelector('.seller-dialog__actions')?.textContent).not.toContain('Edit Seller');
 
     await clickDialogButton('Approve');
+    const listingCalls = refreshListing.mock.calls.length;
+    refreshListing.mockReturnValueOnce(
+      of({ items: sellers.slice(1), total: sellers.length - 1, hasNext: false }),
+    );
     await clickDialogButton('Confirm Approve');
     await fixture.whenStable();
 
@@ -1247,33 +1255,27 @@ describe('SellerVerification', () => {
       SELLER_ID: 101,
       DECISION: 'APPROVED',
     });
-    expect(root.querySelector('.seller-status')?.textContent).toContain('Approved');
-    expect(hasSellerAction('Approve')).toBe(false);
-    expect(hasSellerAction('Reject')).toBe(false);
-    expect(root.querySelector('.seller-dialog__actions')?.textContent).not.toContain('Edit Seller');
-    expect(getSellerDetails).toHaveBeenLastCalledWith(101, 'Approved');
-    expect(refreshListing).toHaveBeenCalledWith(1, 6, 'PENDING');
+    // CHANGED: the Seller Details dialog closes after the approval API succeeded; the listing refreshes once.
+    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(refreshListing).toHaveBeenCalledTimes(listingCalls + 1);
     expect(root.querySelectorAll('.sellers-table tbody tr')).toHaveLength(5);
   });
 
-  it('hides seller actions and remarks after approval using the refreshed seller status', async () => {
+  // CHANGED: the Seller Details dialog closes only once the approval API has succeeded (it used to stay open).
+  it('closes the Seller Details dialog only after the seller approval API succeeds', async () => {
     const service = TestBed.inject(SellerVerificationService);
-    const getSellerDetails = vi.spyOn(service, 'getSellerDetails')
-      .mockReturnValueOnce(of(
-        sellerWithDocumentStatuses(
-          REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
-          'Pending',
-          'Approved',
-        ),
-      ))
-      .mockReturnValueOnce(of(
-        sellerWithDocumentStatuses(
-          REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
-          'Approved',
-          'Approved',
-        ),
-      ));
-    const updateDecision = vi.spyOn(service, 'updateSellerDecision');
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(
+      sellerWithDocumentStatuses(
+        REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
+        'Pending',
+        'Approved',
+      ),
+    ));
+    const pendingDecision = new Subject<string>();
+    const updateDecision = vi.spyOn(service, 'updateSellerDecision').mockReturnValue(pendingDecision);
+    const getSellers = vi.spyOn(service, 'getSellers');
+    const showSuccess = vi.spyOn(TestBed.inject(ToastService), 'showSuccess');
     await openFirstSeller();
 
     expect(root.querySelector('.seller-document-status')?.textContent).toContain('Approved');
@@ -1287,10 +1289,106 @@ describe('SellerVerification', () => {
       SELLER_ID: 101,
       DECISION: 'APPROVED',
     });
-    expect(getSellerDetails).toHaveBeenCalledTimes(2);
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(showSuccess).not.toHaveBeenCalled();
+    const listingCalls = getSellers.mock.calls.length;
+
+    pendingDecision.next('Seller approved successfully.');
+    pendingDecision.complete();
+    await fixture.whenStable();
+
+    expect(showSuccess).toHaveBeenCalledWith('Seller approved successfully.');
+    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(getSellers).toHaveBeenCalledTimes(listingCalls + 1);
+  });
+
+  // CHANGED (new)
+  it.each([
+    ['Approve', 'Confirm Approve', 'APPROVED', 'Seller approval failed.', 'Approved' as const],
+    ['Reject', 'Confirm Reject', 'REJECTED', 'Seller rejection failed.', 'Rejected' as const],
+  ])('keeps the Seller Details dialog open when the seller %s API fails', async (action, confirm, decision, error, firstDocument) => {
+    const service = TestBed.inject(SellerVerificationService);
+    vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(
+      sellerWithDocumentStatuses([firstDocument, 'Approved', 'Approved', 'Approved', 'Approved', 'Approved']),
+    ));
+    const updateDecision = vi
+      .spyOn(service, 'updateSellerDecision')
+      .mockReturnValue(throwError(() => new Error(error)));
+    const showError = vi.spyOn(TestBed.inject(ToastService), 'showError');
+    const showSuccess = vi.spyOn(TestBed.inject(ToastService), 'showSuccess');
+    await openFirstSeller();
+
+    await clickDialogButton(action);
+    await clickDialogButton(confirm);
+
+    expect(updateDecision).toHaveBeenCalledWith({ SELLER_ID: 101, DECISION: decision });
+    expect(showError).toHaveBeenCalledWith(error);
+    expect(showSuccess).not.toHaveBeenCalled();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(root.querySelector('.seller-decision-confirm')).not.toBeNull();
+    expect(
+      Array.from(root.querySelectorAll('.seller-dialog__notice')).some((notice) => notice.textContent?.includes(error)),
+    ).toBe(true);
+  });
+
+  // CHANGED (new)
+  it('reloads Seller Details after a document approval so the seller can then be approved in the same dialog', async () => {
+    const service = TestBed.inject(SellerVerificationService);
+    const getSellerDetails = vi.spyOn(service, 'getSellerDetails')
+      .mockReturnValueOnce(of(
+        sellerWithDocumentStatuses(['Pending', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved']),
+      ))
+      .mockReturnValue(of(
+        sellerWithDocumentStatuses(REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const)),
+      ));
+    // The refreshed listing no longer has the seller (its documents are no longer pending).
+    vi.spyOn(service, 'getSellers').mockReturnValue(
+      of({ items: sellers.slice(1), total: sellers.length - 1, hasNext: false }),
+    );
+    const updateDecision = vi.spyOn(service, 'updateSellerDecision');
+    await openFirstSeller();
     expect(hasSellerAction('Approve')).toBe(false);
-    expect(hasSellerAction('Reject')).toBe(false);
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+
+    (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (root.querySelector('.seller-document-preview__footer .btn--success') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (
+      root.querySelector('.seller-document-preview__confirmation app-button:last-child button') as HTMLButtonElement
+    ).click();
+    await fixture.whenStable();
+
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(root.querySelectorAll('.sellers-table tbody tr')).toHaveLength(5);
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
+    expect(hasSellerAction('Approve')).toBe(true);
+
+    // A second document decision still reloads the open seller, although its row left the listing.
+    (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    const remarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
+    remarks.value = 'Expired certificate.';
+    remarks.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    (root.querySelector('.seller-document-preview__remarks app-button:last-child button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (
+      root.querySelector('.seller-document-preview__confirmation app-button:last-child button') as HTMLButtonElement
+    ).click();
+    await fixture.whenStable();
+
+    expect(root.querySelector('.seller-document-preview')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledTimes(3);
+
+    await clickDialogButton('Approve');
+    await clickDialogButton('Confirm Approve');
+    expect(updateDecision).toHaveBeenCalledWith({ SELLER_ID: 101, DECISION: 'APPROVED' });
+    expect(root.querySelector('.seller-dialog')).toBeNull();
   });
 
   it('shows Reject but not Approve when any required document is pending', async () => {
@@ -1374,9 +1472,9 @@ describe('SellerVerification', () => {
       DECISION: 'REJECTED',
     });
 
-    expect(root.querySelector('.seller-status')?.textContent).toContain('Rejected');
-    expect(hasSellerAction('Reject')).toBe(false);
-    expect(getSellerDetails).toHaveBeenLastCalledWith(101, 'Rejected');
+    // CHANGED: the Seller Details dialog closes after the rejection API succeeded.
+    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(getSellerDetails).toHaveBeenCalledOnce();
   });
 
   it('hides seller approval actions and remarks when the seller is already Approved', async () => {
@@ -1399,7 +1497,7 @@ describe('SellerVerification', () => {
     expect(hasSellerAction('Reject')).toBe(false);
   });
 
-  it('allows a rejected document to be approved again and closes the dialogs on success', async () => {
+  it('allows a rejected document to be approved again and closes only the document dialog on success', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const rejectedDocumentSeller = sellerWithDocumentStatuses(
       ['Rejected', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved'],
@@ -1438,12 +1536,12 @@ describe('SellerVerification', () => {
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
     });
-    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
   });
 
-  it('allows an approved document to be rejected only with remarks and closes the dialogs on success', async () => {
+  it('allows an approved document to be rejected only with remarks and closes only the document dialog on success', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const approvedDocumentSeller = sellerWithDocumentStatuses(
       REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const),
@@ -1485,9 +1583,9 @@ describe('SellerVerification', () => {
       PROOF_TYPE: 'GST_CERTIFICATE',
       REJECTION_REASON: 'Document information is outdated.',
     });
-    expect(getSellerDetails).toHaveBeenCalledOnce();
+    expect(getSellerDetails).toHaveBeenCalledTimes(2);
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('.seller-dialog')).toBeNull();
+    expect(root.querySelector('.seller-dialog')).not.toBeNull();
   });
 
   it('prevents further decisions when the seller status is already Approved or Rejected', async () => {

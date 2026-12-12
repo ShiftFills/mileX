@@ -329,12 +329,17 @@ export class SellerVerification {
   protected readonly actionNotice = signal('');
 
   protected readonly totalCount = computed(() => this.totalSellers());
-  // CHANGED: the seller is looked for in the rows shown (a search's too).
+  // CHANGED: the seller is looked for in the rows shown (a search's too). A seller whose row left the refreshed
+  // listing (after a document decision) is still reloaded from its open record, as the dialog stays open.
   private readonly detailRequest = computed(() => {
-    const selected = this.filteredRows().find((seller) => seller.id === this.activeSellerId());
-    return selected
+    const activeId = this.activeSellerId();
+    const selected = this.filteredRows().find((seller) => seller.id === activeId);
+    const record = this.detailRecord();
+    const sellerId =
+      selected?.sellerId ?? (activeId !== null && record?.id === activeId ? record.sellerId : undefined);
+    return sellerId !== undefined
       ? {
-          sellerId: selected.sellerId,
+          sellerId,
           retry: this.detailRetry(),
         }
       : null;
@@ -1187,17 +1192,14 @@ export class SellerVerification {
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
+        // CHANGED: the Seller Details dialog closes once the approval / rejection API has succeeded; the listing and
+        // summary refresh. A failed request (below) keeps the dialog and its confirmation open for a retry.
         next: (message) => {
-          const status: SellerVerificationStatus = decision === 'approve' ? 'Approved' : 'Rejected';
-          this.detailRecord.update((record) =>
-            record?.sellerId === seller.sellerId ? { ...record, status } : record,
-          );
-          this.refreshListingAfterDetailFor.set(seller.sellerId);
-          this.detailRetry.update((retry) => retry + 1);
-          this.pendingDecision.set(null);
-          this.decisionScope.set(null);
-          this.actionNotice.set(message);
+          this.isSubmitting.set(false);
           this.toast.showSuccess(message);
+          this.closeDetails();
+          this.retryCount.update((count) => count + 1);
+          this.refreshSummary();
         },
         error: (error: unknown) => {
           this.isSubmitting.set(false);
@@ -1242,13 +1244,15 @@ export class SellerVerification {
 
     this.isSubmitting.set(true);
     request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      // CHANGED: closes the document dialog only (with its rejection remarks); the Seller Details dialog stays open and
+      // reloads the seller, so the document's new status and the seller actions show. The listing and summary
+      // refresh after that reload (refreshListingAfterDetailFor).
       next: (message) => {
         this.isSubmitting.set(false);
         this.toast.showSuccess(message);
-        this.retryCount.update((count) => count + 1);
-        this.refreshSummary();
         this.closeDocumentPreview();
-        this.closeDetails();
+        this.refreshListingAfterDetailFor.set(seller.sellerId);
+        this.detailRetry.update((retry) => retry + 1);
       },
       error: (error: unknown) => {
         this.isSubmitting.set(false);

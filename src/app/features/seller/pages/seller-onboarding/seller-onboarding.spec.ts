@@ -3,7 +3,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, provideRouter } from '@angular/router';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
 import { S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
@@ -22,6 +22,8 @@ function s3ImagesMock() {
 }
 const s3Service = (mock = s3ImagesMock()) => mock as unknown as S3ImageService;
 import {
+  GstVerificationData,
+  GstVerificationResponse,
   SellerOnboardingPayload,
   SellerOnboardingResult,
   SellerDocumentsResult,
@@ -70,6 +72,9 @@ type ValidationHarness = {
   isEditing(): boolean;
   isLookupDisabled(fieldName: string): boolean;
   lookupErrorFor(fieldName: string): string | null;
+  // CHANGED (new): GST verification.
+  verifyGst: () => void;
+  gstIsVerified(): boolean;
 };
 
 describe('SellerOnboarding validation', () => {
@@ -93,8 +98,13 @@ describe('SellerOnboarding validation', () => {
   let bankInsertPayloads: unknown[];
   // CHANGED (new): the applicantUserId each update API received.
   let updateApplicantIds: (number | undefined)[];
+  // CHANGED (new): the GST numbers sent to verify_gstin and its answer.
+  let gstRequests: string[];
+  let gstResponse: Observable<GstVerificationResponse>;
 
   beforeEach(() => {
+    gstRequests = [];
+    gstResponse = of({ STATUS: 'FAILED', MESSAGE: 'No GST answer configured.' });
     accountTypeRequests = 0;
     accountTypesResult = of(ACCOUNT_TYPES);
     bankInsertPayloads = [];
@@ -140,6 +150,10 @@ describe('SellerOnboarding validation', () => {
       },
       getErrorMessage: (error: unknown) =>
         error instanceof Error ? error.message : 'Request failed',
+      verifyGstin: (gstNumber: string) => {
+        gstRequests.push(gstNumber);
+        return gstResponse;
+      },
       submitWithResult: (payload: SellerOnboardingPayload) => {
         submittedPayloads.push(payload);
         apiCallOrder.push('onboarding');
@@ -829,6 +843,210 @@ describe('SellerOnboarding validation', () => {
 
     component.markTouched('gstNumber');
     expect(component.errorFor('gstNumber')).toBe('GST number is required.');
+  });
+
+  // CHANGED (new): the GST answer fills each field the user has not entered a value in; hand-entered values stay.
+  describe('GST verification fills the business details', () => {
+    const GSTIN = '29AAPFU0939F1ZV';
+    const OTHER_GSTIN = '29AABCS1234F1Z5';
+    const GST_DATA: GstVerificationData = {
+      GST_NUMBER: GSTIN,
+      BUSINESS_NAME: 'Acme Traders',
+      BUSINESS_ADDRESS: '12 MG Road',
+      CITY: 'Bengaluru',
+      STATE: '1',
+      STATE_NAME: 'karnataka',
+      COUNTRY: '1',
+      COUNTRY_NAME: 'India',
+      PINCODE: '560001',
+    };
+    const API_VALUES = {
+      businessName: 'Acme Traders',
+      businessAddress: '12 MG Road',
+      city: 'Bengaluru',
+      pincode: '560001',
+      country: '1',
+      state: '1',
+    };
+    const VERIFIED_TOAST = {
+      type: 'success',
+      message: 'GST number verified successfully. Business details have been populated.',
+    };
+
+    const respond = (data: Record<string, unknown>) => {
+      gstResponse = of({ STATUS: 'SUCCESS', MESSAGE: 'GSTIN verified', DATA: data as GstVerificationData });
+    };
+    function enter(name: string, value: string): void {
+      const input = document.createElement('input');
+      input.value = value;
+      component.updateValue(name, { target: input } as unknown as Event);
+    }
+    function pick(name: string, value: string): void {
+      const select = document.createElement('select');
+      const option = document.createElement('option');
+      option.value = value;
+      select.append(option);
+      select.value = value;
+      component.updateValue(name, { target: select } as unknown as Event);
+    }
+    function verify(gst = GSTIN): void {
+      enter('gstNumber', gst);
+      component.verifyGst();
+    }
+
+    beforeEach(() => respond({ ...GST_DATA }));
+
+    it('fills every field the user has not touched from the GST answer', () => {
+      verify();
+
+      expect(gstRequests).toEqual([GSTIN]);
+      expect(component.values()).toMatchObject({ gstNumber: GSTIN, ...API_VALUES });
+      expect(stateCountryIds).toEqual(['1']);
+      expect(component.gstIsVerified()).toBe(true);
+      expect(toastMessages).toContainEqual(VERIFIED_TOAST);
+    });
+
+    it.each([
+      ['businessName', 'My Own Shop'],
+      ['businessAddress', '7 Park Street'],
+      ['city', 'Mysuru'],
+      ['pincode', '570001'],
+    ])('keeps a %s typed by hand and fills the other fields', (name, typed) => {
+      enter(name, typed);
+      verify();
+
+      expect(component.values()).toMatchObject({ ...API_VALUES, [name]: typed });
+      expect(component.gstIsVerified()).toBe(true);
+    });
+
+    it('keeps several hand-typed fields at once, each on its own', () => {
+      enter('businessName', 'My Own Shop');
+      enter('pincode', '570001');
+      verify();
+
+      expect(component.values()).toMatchObject({
+        ...API_VALUES,
+        businessName: 'My Own Shop',
+        pincode: '570001',
+      });
+    });
+
+    it('keeps a value typed while the verification is still running', () => {
+      const answer = new Subject<GstVerificationResponse>();
+      gstResponse = answer;
+      verify();
+      enter('businessAddress', '7 Park Street');
+      answer.next({ STATUS: 'SUCCESS', DATA: { ...GST_DATA } });
+      answer.complete();
+
+      expect(component.values()).toMatchObject({ ...API_VALUES, businessAddress: '7 Park Street' });
+      expect(component.gstIsVerified()).toBe(true);
+    });
+
+    it('fills the State when the Country picked by hand is the GST Country', () => {
+      pick('country', '1');
+      verify();
+
+      expect(component.values()).toMatchObject(API_VALUES);
+      expect(stateCountryIds).toEqual(['1', '1']);
+    });
+
+    it('keeps a Country picked by hand and leaves the GST State out when the GST Country is another', () => {
+      pick('country', '2');
+      verify();
+
+      expect(component.values()).toMatchObject({ ...API_VALUES, country: '2', state: '' });
+      // Only the user's own Country loaded States; the GST answer did not replace that list.
+      expect(stateCountryIds).toEqual(['2']);
+    });
+
+    it('keeps a State picked by hand together with its Country', () => {
+      pick('country', '1');
+      pick('state', '2');
+      verify();
+
+      expect(component.values()).toMatchObject({ ...API_VALUES, country: '1', state: '2' });
+      expect(stateCountryIds).toEqual(['1']);
+    });
+
+    it('never clears a value because the GST answer has it null, empty or missing', () => {
+      component.values.set({
+        businessName: 'Saved Name',
+        businessAddress: 'Saved address',
+        pincode: '111111',
+      });
+      enter('city', 'Typed city');
+      respond({ GST_NUMBER: GSTIN, BUSINESS_NAME: null, BUSINESS_ADDRESS: '   ', CITY: '', COUNTRY: '1' });
+      verify();
+
+      expect(component.values()).toMatchObject({
+        businessName: 'Saved Name',
+        businessAddress: 'Saved address',
+        city: 'Typed city',
+        pincode: '111111',
+        country: '1',
+      });
+      expect(component.values()['state'] ?? '').toBe('');
+      expect(stateCountryIds).toEqual([]);
+      expect(component.gstIsVerified()).toBe(true);
+    });
+
+    it('fills a field the user typed into and then cleared', () => {
+      enter('city', 'Mysuru');
+      enter('city', '');
+      verify();
+
+      expect(component.values()['city']).toBe('Bengaluru');
+    });
+
+    it('clears only the GST-filled values when the GST number changes, and keeps hand-entered ones on the next lookup', () => {
+      enter('businessName', 'My Own Shop');
+      verify();
+      enter('city', 'Mysuru');
+
+      enter('gstNumber', OTHER_GSTIN);
+
+      expect(component.gstIsVerified()).toBe(false);
+      expect(component.values()).toMatchObject({
+        businessName: 'My Own Shop',
+        city: 'Mysuru',
+        businessAddress: '',
+        pincode: '',
+        country: '',
+        state: '',
+      });
+
+      respond({
+        ...GST_DATA,
+        GST_NUMBER: OTHER_GSTIN,
+        BUSINESS_NAME: 'Other Traders',
+        BUSINESS_ADDRESS: '1 Lake Road',
+        CITY: 'Hubballi',
+        STATE: '2',
+        STATE_NAME: 'Tamil Nadu',
+      });
+      component.verifyGst();
+
+      expect(gstRequests).toEqual([GSTIN, OTHER_GSTIN]);
+      expect(component.values()).toMatchObject({
+        gstNumber: OTHER_GSTIN,
+        businessName: 'My Own Shop',
+        city: 'Mysuru',
+        businessAddress: '1 Lake Road',
+        pincode: '560001',
+        country: '1',
+        state: '2',
+      });
+    });
+
+    it('keeps the State picked by hand, and its Country, when the GST number changes', () => {
+      verify();
+      pick('state', '2');
+
+      enter('gstNumber', OTHER_GSTIN);
+
+      expect(component.values()).toMatchObject({ businessName: '', city: '', country: '1', state: '2' });
+    });
   });
 
   it('rejects dropdown values that are not among the available options', () => {

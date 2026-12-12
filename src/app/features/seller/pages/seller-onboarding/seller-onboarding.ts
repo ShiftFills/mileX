@@ -133,6 +133,10 @@ export class SellerOnboarding implements OnDestroy {
   private readonly lookupSubscriptions = new Map<LookupName, Subscription>();
   private submissionSubscription: Subscription | null = null;
   private gstVerificationSubscription: Subscription | null = null;
+  // CHANGED (new): fields the user typed or picked by hand; a GST lookup never overwrites them while they hold a value.
+  private readonly userEditedFields = new Set<string>();
+  // CHANGED (new): fields whose current value came from the GST lookup; a new GST number clears only these.
+  private readonly gstFilledFields = new Set<string>();
   private createdSeller: {
     sellerId: number;
     userId: number;
@@ -628,6 +632,8 @@ export class SellerOnboarding implements OnDestroy {
     this.createdSeller = null;
     this.reviewEditRequested = false;
     this.values.set({});
+    this.userEditedFields.clear();
+    this.gstFilledFields.clear();
     this.existingDocuments.set({});
     this.isSubmitting.set(true);
     this.submissionSubscription?.unsubscribe();
@@ -833,18 +839,16 @@ export class SellerOnboarding implements OnDestroy {
         this.gstVerificationError.set('');
         const wasVerified = this.verifiedGstNumber() !== '';
         this.verifiedGstNumber.set('');
-        if (wasVerified) {
-          this.values.update((current) => ({
-            ...current,
-            businessName: '', businessAddress: '', city: '', state: '', country: '', pincode: '',
-          }));
-        }
+        // CHANGED: clears only what the previous GST lookup filled in; values the user entered stay.
+        if (wasVerified) this.clearGstFilledFields();
       }
       if (previousValue !== value) {
         if (this.hasPersistedField(name)) this.reviewEditRequested = true;
         if (this.bankFields().some((field) => field.name === name)) this.bankDetailsSaved = false;
+        this.markUserEdited(name);
       }
       if (name === 'country') {
+        this.gstFilledFields.delete('state');
         this.values.update((current) => ({ ...current, state: '' }));
         this.states.set([]);
         this.loadLookup('state');
@@ -892,15 +896,24 @@ export class SellerOnboarding implements OnDestroy {
     ).subscribe();
   }
 
+  // CHANGED: fills each field on its own, and only when the user has not entered a value there and the API
+  // sent a non-blank one (null, empty or missing API values never clear the form).
   private patchGstDetails(data: GstVerificationData, gst: string): Observable<void> {
     const apply = (countryValue = '', stateValue = '') => {
       const patch: Record<string, string> = { gstNumber: gst };
-      if (data.BUSINESS_NAME !== undefined) patch['businessName'] = data.BUSINESS_NAME;
-      if (data.BUSINESS_ADDRESS !== undefined) patch['businessAddress'] = data.BUSINESS_ADDRESS;
-      if (data.CITY !== undefined) patch['city'] = data.CITY;
-      if (data.PINCODE !== undefined) patch['pincode'] = data.PINCODE;
-      if (countryValue) patch['country'] = countryValue;
-      if (stateValue) patch['state'] = stateValue;
+      const fill = (name: string, value: unknown) => {
+        const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+        if (text && !this.keepsUserValue(name)) patch[name] = text;
+      };
+      fill('businessName', data.BUSINESS_NAME);
+      fill('businessAddress', data.BUSINESS_ADDRESS);
+      fill('city', data.CITY);
+      fill('pincode', data.PINCODE);
+      const keptCountry = this.keptCountry();
+      if (keptCountry === null) fill('country', countryValue);
+      // The API's State belongs to the API's Country: it fills in only when the form has that Country.
+      if ((keptCountry ?? countryValue) === countryValue) fill('state', stateValue);
+      for (const name of Object.keys(patch)) if (name !== 'gstNumber') this.gstFilledFields.add(name);
       this.values.update((current) => ({ ...current, ...patch }));
       this.verifiedGstNumber.set(gst);
       this.gstVerificationError.set('');
@@ -919,11 +932,18 @@ export class SellerOnboarding implements OnDestroy {
       const country = countries.find((option) => option.value === countryId ||
         (!!data.COUNTRY_NAME && option.label.toLowerCase() === data.COUNTRY_NAME.toLowerCase()));
       if (!country) { apply(); return of(void 0); }
-      if (data.STATE === undefined || data.STATE === null) { apply(country.value); return of(void 0); }
+      // CHANGED: the States load only when the API's State can fill in (the user kept no State, nor another Country).
+      const hasState = [data.STATE, data.STATE_NAME].some((value) => value !== undefined && value !== null && String(value).trim());
+      if (!hasState || this.keepsUserValue('state') || (this.keptCountry() ?? country.value) !== country.value) {
+        apply(country.value);
+        return of(void 0);
+      }
       this.states.set([]);
       this.lookupStatus.update((status) => ({ ...status, state: 'loading' }));
       return this.sellerOnboarding.getStates(country.value).pipe(
         tap((options) => {
+          // CHANGED (new): the user picked another Country meanwhile; its own State lookup fills the list.
+          if ((this.keptCountry() ?? country.value) !== country.value) { apply(country.value); return; }
           const fieldOptions = this.toFieldOptions(options, true);
           this.states.set(fieldOptions);
           this.lookupStatus.update((status) => ({ ...status, state: 'success' }));
@@ -936,9 +956,42 @@ export class SellerOnboarding implements OnDestroy {
     }));
   }
 
+  /** True when the field holds a value the user typed or picked by hand (a blank field takes the API's value). */
+  // CHANGED (new)
+  private keepsUserValue(name: string): boolean {
+    return this.userEditedFields.has(name) && !!this.valueFor(name).trim();
+  }
+
+  /**
+   * The Country the form keeps over the GST lookup's: the user's own, or the one a State picked by hand belongs to.
+   * null when the lookup may set the Country.
+   */
+  // CHANGED (new)
+  private keptCountry(): string | null {
+    return this.keepsUserValue('country') || this.keepsUserValue('state') ? this.valueFor('country') : null;
+  }
+
+  // CHANGED (new): a value the user enters is theirs from now on; it no longer counts as filled by the GST lookup.
+  private markUserEdited(name: string): void {
+    if (name === 'gstNumber') return;
+    this.userEditedFields.add(name);
+    this.gstFilledFields.delete(name);
+  }
+
+  // CHANGED (new): a new GST number clears the previous lookup's values only; a State picked by hand keeps its
+  // Country, and clearing the Country clears its State (as choosing another Country does).
+  private clearGstFilledFields(): void {
+    if (this.keepsUserValue('state')) this.gstFilledFields.delete('country');
+    if (this.gstFilledFields.has('country')) this.gstFilledFields.add('state');
+    const cleared = Object.fromEntries([...this.gstFilledFields].map((name) => [name, '']));
+    this.gstFilledFields.clear();
+    this.values.update((current) => ({ ...current, ...cleared }));
+  }
+
   protected updateSearchableValue(name: string, value: string): void {
     if (this.isSubmitting()) return;
     if (this.valueFor(name) !== value && this.hasPersistedField(name)) this.reviewEditRequested = true;
+    if (this.valueFor(name) !== value) this.markUserEdited(name);
     this.values.update((current) => ({ ...current, [name]: value }));
     this.markTouched(name);
   }
