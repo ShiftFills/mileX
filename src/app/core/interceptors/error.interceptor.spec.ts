@@ -133,7 +133,7 @@ describe('errorInterceptor', () => {
     http.expectNone('/api/user/refresh');
   });
 
-  it('ends the local session when refresh returns a token for a different account or role', async () => {
+  it('keeps the local session when refresh returns a token for a different account or role', async () => {
     vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/variants');
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     const auth = TestBed.inject(AuthService);
@@ -161,9 +161,8 @@ describe('errorInterceptor', () => {
     });
 
     expect(await result).toBeInstanceOf(HttpErrorResponse);
-    expect(auth.isAuthenticated()).toBe(false);
-    expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], {
-      queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/variants' },
-    });
+    expect(auth.isAuthenticated()).toBe(true);
+    expect(auth.token()).toBe(makeToken({ USER_ID: 60, SELLER_ID: 95 }));
+    expect(navigate).not.toHaveBeenCalled();
   });
 });

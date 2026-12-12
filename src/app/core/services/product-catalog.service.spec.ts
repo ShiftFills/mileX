@@ -901,7 +901,8 @@ describe('ProductCatalogService', () => {
     });
 
     // CHANGED: an image's ID goes in PRODUCT_IMAGE_IDS, a JSON array (it was PRODUCT_IMAGE_ID).
-    it('PUTs a replacement image with PRODUCT_IMAGE_IDS, and a replacement video with PRODUCT_VIDEO_ID', () => {
+    // CHANGED: a video's ID goes in PRODUCT_VIDEO_IDS, a JSON array (dev rejected PRODUCT_VIDEO_ID, 2026-12-12).
+    it('PUTs a replacement image with PRODUCT_IMAGE_IDS, and a replacement video with PRODUCT_VIDEO_IDS', () => {
       let message: string | undefined;
       catalog.replaceProductMedia('image', 4, [{ mediaId: 10, file: image('new.png') }]).subscribe((value) => (message = value));
       const imageRequest = http.expectOne('/api/products/images/update');
@@ -919,13 +920,13 @@ describe('ProductCatalogService', () => {
       const videoRequest = http.expectOne('/api/products/videos/update');
       expect(videoRequest.request.method).toBe('PUT');
       expect(formEntries(videoRequest.request.body as FormData)).toEqual([
-        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_ID', '5'], ['videos', 'file:new.mp4'],
+        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_IDS', '[5]'], ['videos', 'file:new.mp4'],
       ]);
       videoRequest.flush({ status: true });
     });
 
     // CHANGED (new): several images (or videos) in one request, the Nth file for the Nth ID.
-    // CHANGED: the image IDs as one PRODUCT_IMAGE_IDS JSON array; the video IDs still repeat PRODUCT_VIDEO_ID.
+    // CHANGED: the image IDs as one PRODUCT_IMAGE_IDS JSON array, the video IDs as one PRODUCT_VIDEO_IDS JSON array.
     it('PUTs several replacements in one request: PRODUCT_ID once, then every ID and every file in the same order', () => {
       let message: string | undefined;
       catalog.replaceProductMedia('image', 4, [
@@ -947,7 +948,7 @@ describe('ProductCatalogService', () => {
         .subscribe({ error: (error: Error) => errors.push(error.message) });
       const videoRequest = http.expectOne('/api/products/videos/update');
       expect(formEntries(videoRequest.request.body as FormData)).toEqual([
-        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_ID', '5'], ['PRODUCT_VIDEO_ID', '6'],
+        ['PRODUCT_ID', '4'], ['PRODUCT_VIDEO_IDS', '[5,6]'],
         ['videos', 'file:a.mp4'], ['videos', 'file:b.mp4'],
       ]);
       videoRequest.flush({ status: false });

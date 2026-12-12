@@ -27,7 +27,10 @@ export const API_ENDPOINTS = {
       delete: 'products/images/delete',
     },
     videos: {
-      /** PUT multipart: as images.update, with PRODUCT_VIDEO_ID repeated and the files under the repeated `videos` key. */
+      /**
+       * PUT multipart: as images.update, with PRODUCT_VIDEO_IDS (one field, a JSON array such as "[7]") and the files
+       * under the repeated `videos` key.
+       */
       update: 'products/videos/update',
       /** DELETE with JSON body `{ PRODUCT_ID, PRODUCT_VIDEO_ID }`. */
       delete: 'products/videos/delete',

@@ -1418,13 +1418,15 @@ export class ProductCatalogService {
    * Replaces stored images (or videos) of a product in ONE request: PUT products/images/update (products/videos/update)
    * as multipart/form-data with PRODUCT_ID once, then the IDs of the replaced items, then each new file under the
    * repeated `images` (`videos`) key, in the same order: the Nth file replaces the Nth ID (the user's choice,
-   * 2026-12-10). Images send their IDs as ONE `PRODUCT_IMAGE_IDS` field holding a JSON array ("[10,12]"; the user
-   * confirmed the backend reads it, 2026-12-10); videos repeat `PRODUCT_VIDEO_ID`. The text fields come before the
+   * 2026-12-10). The IDs go as ONE field holding a JSON array ("[10,12]"): `PRODUCT_IMAGE_IDS` for images (the user
+   * confirmed the backend reads it, 2026-12-10) and `PRODUCT_VIDEO_IDS` for videos (dev rejects a repeated
+   * PRODUCT_VIDEO_ID with "PRODUCT_VIDEO_IDS must be a valid JSON array", 2026-12-12). The text fields come before the
    * files. Nothing is sent without a file, with an invalid ID, or with the same ID twice.
    */
   // CHANGED (new)
   // CHANGED: several replacements in one request (it took one ID and one file).
   // CHANGED: images send PRODUCT_IMAGE_IDS (a JSON array) instead of a repeated PRODUCT_IMAGE_ID.
+  // CHANGED: videos send PRODUCT_VIDEO_IDS (a JSON array) instead of a repeated PRODUCT_VIDEO_ID.
   replaceProductMedia(
     kind: ProductMediaKind,
     productId: number,
@@ -1440,8 +1442,7 @@ export class ProductCatalogService {
     }
     const body = new FormData();
     body.append('PRODUCT_ID', String(productId));
-    if (kind === 'image') body.append('PRODUCT_IMAGE_IDS', JSON.stringify(ids));
-    else for (const id of ids) body.append('PRODUCT_VIDEO_ID', String(id));
+    body.append(kind === 'image' ? 'PRODUCT_IMAGE_IDS' : 'PRODUCT_VIDEO_IDS', JSON.stringify(ids));
     for (const { file } of replacements) {
       body.append(kind === 'image' ? PRODUCT_IMAGES_FIELD : PRODUCT_VIDEOS_FIELD, file, file.name);
     }

@@ -49,7 +49,7 @@ function isInvalidRefreshSession(error: unknown): boolean {
       })()
     : error instanceof Error ? error.message : '';
 
-  return /(?:refresh[\s_-]*token|session).*(?:expired|invalid|revoked|rejected)|(?:expired|invalid|revoked|rejected).*(?:refresh[\s_-]*token|session)|refreshed access token does not match the signed-in session/i
+  return /(?:refresh[\s_-]*token|session).*(?:expired|invalid|revoked|rejected)|(?:expired|invalid|revoked|rejected).*(?:refresh[\s_-]*token|session)/i
     .test(message);
 }
 

@@ -865,7 +865,7 @@ describe('EditProduct', () => {
     });
 
     // Scenario 4.
-    it('sends a picked video with its PRODUCT_VIDEO_ID', () => {
+    it('sends a picked video with its video ID', () => {
       component.pickReplacement('video', DEMO, fileEvent(mp4('new-demo.mp4')));
       render();
       expect(el().querySelector('.saved-videos video')?.getAttribute('src')).toBe('blob:new-demo.mp4');

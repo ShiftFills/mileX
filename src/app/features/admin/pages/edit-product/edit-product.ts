@@ -862,9 +862,9 @@ export class EditProduct extends AddProduct {
    *    new file was picked for the PRODUCT_IMAGE that has no image record (uploaded to S3 first; its key is the new
    *    PRODUCT_IMAGE). Every form field, the stored PRODUCT_IMAGE / PRODUCT_VIDEO otherwise as last read, CREATED_BY
    *    (added by the service) and SELLER_ID only for a Seller login (their own; an Admin's request has none).
-   * 2. Every picked image in ONE PUT products/images/update: PRODUCT_ID, each PRODUCT_IMAGE_ID, then each file under
-   *    `images`, in the same order (the list's).
-   * 3. Every picked video in ONE PUT products/videos/update, the same way (PRODUCT_VIDEO_ID, `videos`).
+   * 2. Every picked image in ONE PUT products/images/update: PRODUCT_ID, the PRODUCT_IMAGE_IDS JSON array, then each
+   *    file under `images`, in the same order (the list's).
+   * 3. Every picked video in ONE PUT products/videos/update, the same way (PRODUCT_VIDEO_IDS JSON array, `videos`).
    * When a request fails, its files are kept (marked) for another try and the other request still goes. A failed
    * details update sends no file. When no file was sent the listing opens again, as before; otherwise the screen stays
    * and reads its images and videos again.
