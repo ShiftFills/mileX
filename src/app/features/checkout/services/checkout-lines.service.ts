@@ -3,7 +3,6 @@ import { ActivatedRoute } from '@angular/router';
 import { CART_ID_PATTERN, CHECKOUT_CART_ID_PARAM } from '@core/constants/checkout';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
-import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { CartItem } from '@shared/models';
 
 /**
@@ -33,7 +32,6 @@ export function cartRowOptions(item: CartItem): { color?: string; size?: string 
 @Injectable()
 export class CheckoutLinesService {
   private readonly cart = inject(CartService);
-  private readonly shoppingCart = inject(ShoppingCartService);
   private readonly auth = inject(AuthService);
 
   /** `?cartId=` of this page: the CART_ID of a single-product order, or null for the whole cart. */
@@ -61,11 +59,9 @@ export class CheckoutLinesService {
       return;
     }
     this.syncStatus.set('loading');
-    this.shoppingCart.getCart(customerId).subscribe({
-      next: (items) => {
-        this.cart.mergeFetchedItems(items);
-        this.syncStatus.set('idle');
-      },
+    // CHANGED: through CartService.loadCustomerCart, which shares the read started after the reload (one request).
+    this.cart.loadCustomerCart().subscribe({
+      next: () => this.syncStatus.set('idle'),
       error: (error: unknown) => {
         this.syncError.set(error instanceof Error ? error.message : 'The shopping cart could not be loaded.');
         this.syncStatus.set('error');

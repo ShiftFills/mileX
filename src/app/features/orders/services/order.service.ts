@@ -1129,6 +1129,8 @@ export function shipmentClosure(status: string): ShipmentClosure | null {
 export function shipmentStage(status: string): number | null {
   const key = statusWords(status);
   if (shipmentClosure(status)) return null;
+  // CHANGED (new): "NOT DELIVERED" says nothing of where the package is, and must never read as delivered.
+  if (/ NOT DELIVERED /.test(key)) return null;
   if (/ NOT (SHIPPED|DISPATCHED) | PENDING | ORDERED | PLACED | CONFIRMED | NEW /.test(key)) return 0;
   if (/ OUT FOR DELIVERY /.test(key)) return 4;
   if (/ DELIVERED /.test(key)) return DELIVERED_STAGE;
@@ -1136,6 +1138,29 @@ export function shipmentStage(status: string): number | null {
   if (/ (SHIPPED|DISPATCHED|PICKED UP) /.test(key)) return SHIPPED_STAGE;
   if (/ (PACKED|PACKING|PROCESSING|READY) /.test(key)) return 1;
   return null;
+}
+
+/**
+ * The shipping status says delivered (shipmentStage DELIVERED_STAGE): "DELIVERED", "Delivered". Any status before it
+ * (pending, packed, shipped, in transit, out for delivery), a closure (cancelled, returned, failed), an unknown status
+ * and no status are not.
+ */
+// CHANGED (new): the one rule for "delivered" (Cancel / Return per product, and the tracking page's closed note).
+export function isDeliveredStatus(status: string | null | undefined): boolean {
+  return !!status?.trim() && shipmentStage(status) === DELIVERED_STAGE;
+}
+
+/**
+ * A shipping status's name: ORDER_SHIPPING_STATUS_NAME, else (no name sent) the name of its ORDER_SHIPPING_STATUS_ID in
+ * the shipping-status list (shipping_status/get); '' when neither is known.
+ */
+// CHANGED (new): shared by the progress steps and each package item's own status.
+function shippingStatusName(
+  source: { shippingStatusId?: number; shippingStatus?: string },
+  statuses: readonly StatusOption[] | null,
+): string {
+  const listed = source.shippingStatusId === undefined ? undefined : statuses?.find((status) => status.id === source.shippingStatusId);
+  return source.shippingStatus?.trim() || listed?.label.trim() || '';
 }
 
 /** A shipping status for display: "IN TRANSIT" / "in_transit" -> "In Transit". */
@@ -1223,8 +1248,7 @@ export function shipmentSteps(
 ): { steps: ShipmentStep[]; currentStep: number } {
   // CHANGED: ORDER_SHIPPING_STATUS_NAME first; the list's name for ORDER_SHIPPING_STATUS_ID only when no name is sent
   // (the list's name used to win over the API's).
-  const listed = statuses?.find((status) => status.id === source.shippingStatusId);
-  const name = source.shippingStatus?.trim() || listed?.label.trim() || '';
+  const name = shippingStatusName(source, statuses);
   const stage = name ? shipmentStage(name) : null;
   // CHANGED: delivered completes every step (Delivered was shown as the current step, with the truck).
   const currentStep =
@@ -1295,6 +1319,9 @@ function shipmentItem(row: Record<string, unknown>, index: number): ShipmentItem
   const sellerId = positiveId(row['SELLER_ID']);
   const shippingId = positiveId(row['SHIPPING_ID']);
   const deliveryAddressId = positiveId(row['DELIVERY_ADDRESS_ID']);
+  // CHANGED (new): this row's own shipping status (each product of an order can be at a different one).
+  const shippingStatusId = positiveId(row['ORDER_SHIPPING_STATUS_ID']);
+  const shippingStatus = readText(row, 'ORDER_SHIPPING_STATUS_NAME');
   return {
     ...(orderId !== null ? { orderId } : {}),
     ...(productIdValue !== null ? { productId: productIdValue } : {}),
@@ -1306,6 +1333,8 @@ function shipmentItem(row: Record<string, unknown>, index: number): ShipmentItem
     ...(sellerId !== null ? { sellerId } : {}),
     ...(shippingId !== null ? { shippingId } : {}),
     ...(deliveryAddressId !== null ? { deliveryAddressId } : {}),
+    ...(shippingStatusId !== null ? { shippingStatusId } : {}),
+    ...(shippingStatus ? { shippingStatus } : {}),
     name: readText(row, 'PRODUCT_NAME') || (productId ? `Product #${productId}` : 'Product'),
     sku: readText(row, 'SKU') || readText(row, 'PRODUCT_CODE_SKU'),
     quantity: quantity !== null && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null,
@@ -1372,9 +1401,18 @@ export function mapShipmentTracking(rows: readonly unknown[], orderNumber = '', 
   };
 }
 
-/** The shipment with its steps built from the shipping-status list (see shipmentSteps). */
+/**
+ * The shipment with its steps built from the shipping-status list (see shipmentSteps), and each package item's status
+ * named from that list when its row sent only ORDER_SHIPPING_STATUS_ID.
+ */
+// CHANGED: also names the items' own statuses.
 export function withShipmentSteps(shipment: ShipmentTracking, statuses: readonly StatusOption[] | null): ShipmentTracking {
-  return { ...shipment, ...shipmentSteps(shipment, statuses) };
+  const items = shipment.items.map((item) => {
+    if (item.shippingStatus) return item;
+    const name = shippingStatusName(item, statuses);
+    return name ? { ...item, shippingStatus: name } : item;
+  });
+  return { ...shipment, ...shipmentSteps(shipment, statuses), items };
 }
 
 /** Checks the tracking envelope and returns its `count` (null when absent) and `data` rows. */

@@ -7,7 +7,6 @@ import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AddressService } from '@core/services/address.service';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
-import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { DeliveryAddressPage } from './delivery-address';
 
 function clearStorage(): void {
@@ -165,9 +164,11 @@ describe('DeliveryAddressPage checkout rows', () => {
   }
 
   /** The cart as the product page leaves it after Buy Now (shopping_cart/get already read). */
-  function cartInMemory(): void {
-    TestBed.inject(ShoppingCartService).getCart(4).subscribe((items) => TestBed.inject(CartService).mergeFetchedItems(items));
-    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: CART_ROWS });
+  // CHANGED: the read is CartService's own: it reads the signed-in customer's cart when the session starts.
+  function cartInMemory(rows: readonly unknown[] = CART_ROWS): void {
+    TestBed.inject(CartService);
+    TestBed.tick();
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: rows });
     flushProductChecks();
   }
 
@@ -250,12 +251,7 @@ describe('DeliveryAddressPage checkout rows', () => {
       ...cartRow(cartId, 7, 'Casual Shirt', '899.00', 1), PRODUCT_VARIANT_ID: variantId, VARIANT_ID: variantId,
       VARIANT_NAME: `${colour} ${size}`, COLOUR_NAME: colour, SIZE_NAME: size,
     });
-    TestBed.inject(ShoppingCartService).getCart(4).subscribe((items) => TestBed.inject(CartService).mergeFetchedItems(items));
-    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({
-      success: true,
-      data: [shirt(110, 52, 'White', 'M'), shirt(111, 55, 'Blue', 'L')],
-    });
-    flushProductChecks();
+    cartInMemory([shirt(110, 52, 'White', 'M'), shirt(111, 55, 'Blue', 'L')]);
     await open('/checkout/address');
 
     expect(summaryNames()).toEqual(['Casual Shirt', 'Casual Shirt']);

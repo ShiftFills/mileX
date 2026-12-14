@@ -16,7 +16,7 @@ import { productCategoryLabel } from '@core/constants/product-categories';
 import { AuthService } from '@core/services/auth.service';
 import { PRODUCT_FALLBACK_IMAGE, ProductCatalogService } from '@core/services/product-catalog.service';
 import { CartService } from '@core/services/cart.service';
-import { ProductImageDisplayService } from '@core/services/product-image-display.service';
+import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
 import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
@@ -106,6 +106,52 @@ function withVariant(card: Product, variant: ProductVariant): Product {
 }
 
 /**
+ * True when the row's PRODUCT_IMAGE is a stored file path the card cannot show by itself: not a one-level S3 key
+ * (signed by s3/images), not a full URL and not a legacy /uploads path. The backend's multipart products/insert stores
+ * a product's images as "products/<id>/images/<uuid>.png": s3/images answers 404 for such a key, and as a path it
+ * became the broken app-relative URL "/products/<id>/images/…", so the card showed its placeholder. products/get has
+ * the file's public IMAGE_URL in IMAGES (productMainImage).
+ */
+// CHANGED (new)
+function needsProductImage(product: Product): boolean {
+  const path = product.imagePath?.trim() ?? '';
+  return (
+    !product.imageKey &&
+    (!product.imageUrl || product.imageUrl === PRODUCT_FALLBACK_IMAGE) &&
+    !!path &&
+    !/^(?:https?:|blob:|data:)/i.test(path) &&
+    !/^\/?uploads\//i.test(path)
+  );
+}
+
+/**
+ * The main image of a products/get product for a wishlist row whose PRODUCT_IMAGE is `path`: the IMAGES entry stored
+ * under that path (its IMAGE_URL), else the image the product listing shows for it. Null when it has none.
+ */
+// CHANGED (new)
+function productMainImage(product: Product, path: string): ProductImageSource | null {
+  const stored = product.galleryImages?.find((image) => image.imagePath === path && (image.imageKey || image.imageUrl));
+  if (stored?.imageKey) return { imageKey: stored.imageKey };
+  if (stored?.imageUrl) return { imageUrl: stored.imageUrl };
+  if (product.imageKey) return { imageKey: product.imageKey };
+  return product.imageUrl && product.imageUrl !== PRODUCT_FALLBACK_IMAGE ? { imageUrl: product.imageUrl } : null;
+}
+
+/**
+ * A row card whose PRODUCT_IMAGE the card cannot show itself (needsProductImage): the product's image from products/get
+ * when it was found, else the placeholder. It never keeps the path, which would only be a broken image request.
+ */
+// CHANGED (new)
+function withProductImage(card: Product, image: ProductImageSource | null | undefined): Product {
+  if (!needsProductImage(card)) return card;
+  const shown: Product = { ...card };
+  delete shown.imagePath;
+  if (image?.imageKey) shown.imageKey = image.imageKey;
+  if (image?.imageUrl) shown.imageUrl = image.imageUrl;
+  return shown;
+}
+
+/**
  * The card of one wishlist item, from the wishlist/get row itself:
  * - The main product (saved without a variant, PRODUCT_VARIANT_ID null): the row's name, SKU, PRODUCT_IMAGE, stock,
  *   and prices priced like the product listing (SELLING_PRICE, then PRICE (MRP) struck through with its "% OFF" only
@@ -115,19 +161,25 @@ function withVariant(card: Product, variant: ProductVariant): Product {
  * - Brand from BRAND_ID.
  * - Delisted (IS_ACTIVE "INACTIVE", or a variant whose STATUS is not ACTIVE): its prices greyed out, "no longer
  *   available", no link to its page, and no Move to Cart. Otherwise stock decides: zero stock is "Out of stock".
+ * - A main product whose PRODUCT_IMAGE the card cannot show itself shows `productImage` (from products/get); a
+ *   variant card is never given the product's image.
  */
 // CHANGED: from the wishlist/get row (it combined a move_to_cart/get row with products/get and product_variant/get).
 // CHANGED: the main product has no variant; a variant's card shows its own price and SKU too.
+// CHANGED: `productImage`, the main product's image when its row's PRODUCT_IMAGE cannot be shown (needsProductImage).
 function savedItem(
   item: WishlistItem,
   variants: readonly ProductVariant[] | undefined,
   brands: ReadonlyMap<string, string>,
+  productImage: ProductImageSource | null | undefined,
 ): SavedItem {
   const { product } = item;
   const variant = item.variantId === null
     ? null
     : (variants?.find((option) => option.id === String(item.variantId) && option.productId === item.productId) ?? null);
-  const card = variant ? withVariant(product, variant) : product;
+  const card = variant
+    ? withVariant(product, variant)
+    : withProductImage(product, item.variantId === null ? productImage : undefined);
   const brand = product.brandName ?? (product.brand ? brands.get(product.brand) : undefined);
   const details = [
     ...(brand ? [`Brand: ${brand}`] : []),
@@ -243,6 +295,12 @@ export class Wishlist {
   /** product_variant/get results by PRODUCT_ID while the page is open: paging back or refreshing requests none again. */
   // CHANGED: variants only (each wishlist/get row already carries its product's details, so no products/get).
   private readonly productVariants = new Map<number, readonly ProductVariant[]>();
+  /**
+   * The main image of a saved main product whose row's PRODUCT_IMAGE the card cannot show (needsProductImage), from
+   * products/get by PRODUCT_ID while the page is open (null: products/get has none for it).
+   */
+  // CHANGED (new)
+  private readonly productImageSources = new Map<number, ProductImageSource | null>();
   /** The last page there can be, learned when a page past the end came back empty. */
   private lastPage: number | null = null;
   private request?: Subscription;
@@ -514,10 +572,17 @@ export class Wishlist {
   private fetchPage(page: number): Observable<SavedPage> {
     return this.wishlist.loadPage(PAGE_SIZE, (page - 1) * PAGE_SIZE).pipe(
       switchMap(({ items, hasNext, total }) =>
-        this.loadVariantDetails(items).pipe(
+        this.loadItemDetails(items).pipe(
           map((brands) => ({
             page,
-            items: items.map((item) => savedItem(item, this.productVariants.get(item.productId), brands)),
+            items: items.map((item) =>
+              savedItem(
+                item,
+                this.productVariants.get(item.productId),
+                brands,
+                this.productImageSources.get(item.productId),
+              ),
+            ),
             hasNext,
             ...(total !== undefined ? { total } : {}),
           })),
@@ -527,14 +592,20 @@ export class Wishlist {
   }
 
   /**
-   * The details a wishlist/get row does not carry: the brand names (cached app-wide) and, for each PRODUCT_ID with a
-   * saved variant not seen yet, product_variant/get?PRODUCT_ID=<id>&VARIANT_ID=-1 (the saved variant's name, options,
-   * image, price, seller and stock). The main product needs none. A product whose variants fail is shown from its row
-   * and requested again next time.
+   * The details a wishlist/get row does not carry:
+   * - the brand names (cached app-wide);
+   * - for each PRODUCT_ID with a saved variant not seen yet, product_variant/get?PRODUCT_ID=<id>&VARIANT_ID=-1 (the saved
+   *   variant's name, options, image, price, seller and stock). A product whose variants fail is shown from its row and
+   *   requested again next time;
+   * - for a main product whose row's PRODUCT_IMAGE the card cannot show (needsProductImage), not seen yet,
+   *   products/get?PRODUCT_ID=<id> (ProductCatalogService.loadProductOffer, active or not) for the IMAGE_URL of that
+   *   image. One that fails shows the placeholder and is requested again next time.
+   * Any other main product needs nothing.
    */
   // CHANGED: no products/get per product any more (the wishlist/get row has the product's name, image and prices).
   // CHANGED: no product_variant/get for a product saved only as the main product.
-  private loadVariantDetails(items: readonly WishlistItem[]): Observable<ReadonlyMap<string, string>> {
+  // CHANGED: renamed from loadVariantDetails; also the main product image a row cannot show (productImageSources).
+  private loadItemDetails(items: readonly WishlistItem[]): Observable<ReadonlyMap<string, string>> {
     if (!items.length) return of(new Map<string, string>());
     const brands$ = this.catalog.loadAllBrands().pipe(
       map((brands) => new Map(brands.map((brand) => [`brand-${brand.id}`, brand.label] as const))),
@@ -542,19 +613,29 @@ export class Wishlist {
     );
     const withVariants = items.filter((item) => item.variantId !== null).map((item) => item.productId);
     const missing = [...new Set(withVariants)].filter((id) => !this.productVariants.has(id));
-    if (!missing.length) return brands$;
-
-    return forkJoin({
-      brands: brands$,
-      variants: forkJoin(
-        missing.map((id) =>
-          this.variantService.loadProductVariants(id).pipe(
-            tap((variants) => this.productVariants.set(id, variants)),
-            catchError(() => of(null)),
-          ),
+    const imagePaths = new Map(
+      items
+        .filter((item) => item.variantId === null && needsProductImage(item.product))
+        .filter((item) => !this.productImageSources.has(item.productId))
+        .map((item) => [item.productId, item.product.imagePath?.trim() ?? ''] as const),
+    );
+    const lookups: Observable<unknown>[] = [
+      ...missing.map((id) =>
+        this.variantService.loadProductVariants(id).pipe(
+          tap((variants) => this.productVariants.set(id, variants)),
+          catchError(() => of(null)),
         ),
       ),
-    }).pipe(map(({ brands }) => brands));
+      ...[...imagePaths].map(([id, path]) =>
+        this.catalog.loadProductOffer(id).pipe(
+          tap((offer) => this.productImageSources.set(id, offer ? productMainImage(offer.product, path) : null)),
+          catchError(() => of(null)),
+        ),
+      ),
+    ];
+    if (!lookups.length) return brands$;
+
+    return forkJoin({ brands: brands$, details: forkJoin(lookups) }).pipe(map(({ brands }) => brands));
   }
 
   /** Reads the customer's cart again, so the header count and the cart page show the change. */

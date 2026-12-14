@@ -65,6 +65,8 @@ export interface CartItem {
   product: Product;
   quantity: number;
   apiDetails?: CartApiDetails;
+  /** CUSTOMER_ID that owns an on-device row added while signed in (not yet saved through the cart API). */
+  localCustomerId?: number;
   /** Set on a guest's row (never with apiDetails). */
   // CHANGED (new)
   guest?: GuestCartDetails;

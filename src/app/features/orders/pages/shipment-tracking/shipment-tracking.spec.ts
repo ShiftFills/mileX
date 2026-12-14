@@ -68,6 +68,12 @@ function trackingRow(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+/** The sample row once its product is delivered: Cancel / Return is offered for a delivered product only. */
+// CHANGED (new)
+function deliveredRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return trackingRow({ ORDER_SHIPPING_STATUS_ID: 4, ORDER_SHIPPING_STATUS_NAME: 'DELIVERED', ...overrides });
+}
+
 const trackingResponse = (data: unknown[]) => ({
   success: true, message: 'Shipment tracking details fetched successfully', count: data.length, data,
 });
@@ -444,7 +450,7 @@ describe('ShipmentTrackingPage', () => {
 
   // CHANGED: the product comes from return_dropdown (chosen, as it is the order's only one).
   it('opens the cancel / return dialog with the shipment item', async () => {
-    await open();
+    await open([deliveredRow()]);
     root().querySelector<HTMLButtonElement>('.btn--outline-danger')!.click();
     fixture.detectChanges();
     expect(root().querySelector('.return-form__lookup-state')).not.toBeNull();
@@ -490,7 +496,7 @@ describe('ShipmentTrackingPage', () => {
 
   // CHANGED (new): the reason list opens below its field with a search box, and the choice shows in the field.
   it('lets the customer search the reasons and shows the chosen one', async () => {
-    await open();
+    await open([deliveredRow()]);
     root().querySelector<HTMLButtonElement>('.tracking-return-button button')!.click();
     http.expectOne(RETURN_REASONS_URL).flush(RETURN_REASONS_RESPONSE);
     http.expectOne(RETURN_PRODUCTS_URL).flush(productsResponse([productRow()]));
@@ -523,9 +529,9 @@ describe('ShipmentTrackingPage', () => {
       await settle();
     };
     // CHANGED: by default the documented tracking row, which has the product's PRODUCT_VARIANT_ID and SELLER_ID, and
-    // the order's products (return_dropdown).
+    // the order's products (return_dropdown). CHANGED: the row is delivered (Cancel / Return is disabled before).
     async function openDialog(
-      rows: unknown[] = [trackingRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 })],
+      rows: unknown[] = [deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 })],
       products: unknown[] = [productRow()],
     ): Promise<void> {
       await open(rows);
@@ -609,7 +615,7 @@ describe('ShipmentTrackingPage', () => {
       expect(button.disabled).toBe(true);
 
       // The order's details are read again (only the tracking: the shipping statuses are already loaded).
-      http.expectOne(TRACKING_URL).flush(trackingResponse([trackingRow()]));
+      http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
       http.expectNone(SHIPPING_STATUSES_URL);
       await settle();
       expect(root().querySelector('.tracking__return-status')).not.toBeNull();
@@ -640,7 +646,7 @@ describe('ShipmentTrackingPage', () => {
       http.expectOne(RETURN_REQUEST_URL).flush({ STATUS: 'SUCCESS', RETURN_STATUS_NAME: 'PENDING' });
       await settle();
       expect(root().querySelector('[role="dialog"]')).toBeNull();
-      http.expectOne(TRACKING_URL).flush(trackingResponse([trackingRow()]));
+      http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
       await settle();
     });
 
@@ -655,23 +661,27 @@ describe('ShipmentTrackingPage', () => {
       expect(root().querySelector('[role="dialog"]')).not.toBeNull();
     });
 
-    // CHANGED: the seller and pickup address come from the chosen product's tracking row; without one nothing is sent.
-    it('sends nothing and explains why when the chosen product has no tracking row', async () => {
-      await openDialog([trackingRow({ PRODUCT_ID: null })]);
+    // CHANGED: the seller, pickup address and delivery status come from the chosen product's tracking row; a product
+    // without one is not delivered as far as the page knows, so it is not offered and nothing is sent (it was offered,
+    // and Submit then explained that it could not be identified).
+    it('does not offer a product that has no tracking row, and sends nothing', async () => {
+      await openDialog([deliveredRow({ PRODUCT_ID: null })]);
+      expect(text(root().querySelector('.return-form__lookup-empty'))).toBe('No products of this order can be returned.');
+      expect(trigger('return-product').disabled).toBe(true);
       await pick('return-type', 'Return/Replace');
       await pick('return-reason', 'Other');
       await submit();
 
       http.expectNone(RETURN_REQUEST_URL);
-      expect(text(root().querySelector('.return-form__submit-error'))).toBe(
-        'This product could not be identified, so it cannot be returned here. Please refresh the page and try again.',
-      );
+      expect(Array.from(root().querySelectorAll('.return-form__error'), (error) => text(error))).toEqual([
+        'Select the product you want to return.',
+      ]);
       expect(root().querySelector('[role="dialog"]')).not.toBeNull();
     });
 
     // CHANGED (new): PICKUP_ADDRESS_ID is the order's DELIVERY_ADDRESS_ID.
     it('sends nothing and explains why when the order has no delivery address ID', async () => {
-      await openDialog([trackingRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24, DELIVERY_ADDRESS_ID: null })]);
+      await openDialog([deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24, DELIVERY_ADDRESS_ID: null })]);
       await pick('return-type', 'Return/Replace');
       await pick('return-reason', 'Other');
       await submit();
@@ -685,7 +695,7 @@ describe('ShipmentTrackingPage', () => {
     // CHANGED: the product's IDs come from return_dropdown; the seller still comes from its tracking row (no guessed
     // IDs), so a row without SELLER_ID is not sent.
     it('sends nothing when the chosen product\'s tracking row has no SELLER_ID', async () => {
-      await openDialog([trackingRow({ PRODUCT_VARIANT_ID: 3 })]);
+      await openDialog([deliveredRow({ PRODUCT_VARIANT_ID: 3 })]);
       await pick('return-type', 'Return/Replace');
       await pick('return-reason', 'Other');
       await submit();
@@ -698,7 +708,7 @@ describe('ShipmentTrackingPage', () => {
 
     // CHANGED: VARIANT_ID is the chosen product's PRODUCT_VARIANT_ID; a replacement sends REFUND_METHOD null.
     it('sends VARIANT_ID null for a product ordered without a variant, and no refund method for a replacement', async () => {
-      await openDialog([trackingRow({ PRODUCT_VARIANT_ID: null, SELLER_ID: 24 })], [productRow({ PRODUCT_VARIANT_ID: null })]);
+      await openDialog([deliveredRow({ PRODUCT_VARIANT_ID: null, SELLER_ID: 24 })], [productRow({ PRODUCT_VARIANT_ID: null })]);
       await pick('return-type', 'Return/Replace');
       await pick('return-reason', 'Other');
       await submit();
@@ -710,15 +720,15 @@ describe('ShipmentTrackingPage', () => {
       http.expectNone(REFUND_METHODS_URL);
       request.flush({ STATUS: 'SUCCESS' });
       await settle();
-      http.expectOne(TRACKING_URL).flush(trackingResponse([trackingRow()]));
+      http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
       await settle();
     });
 
     // CHANGED: an order with several products (return_dropdown): only the product chosen is requested, with its own
     // ORDER_ID, PRODUCT_ID and VARIANT_ID, never mixed with another's; nothing is chosen for the customer.
     it('requests only the product chosen from a several-product order, with that product\'s own IDs', async () => {
-      const mouse = trackingRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 });
-      const laptop = trackingRow({
+      const mouse = deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 });
+      const laptop = deliveredRow({
         ORDER_ID: 30, PRODUCT_ID: 16, PRODUCT_VARIANT_ID: 25, SELLER_ID: 49, PRODUCT_NAME: 'Lenovo IdeaPad Slim 57',
         SKU: 'SKU0016', QUANTITY: 1, PRICE: '6000.00', SHIPPING_ID: 5, DELIVERY_ADDRESS_ID: 10,
       });
@@ -820,7 +830,7 @@ describe('ShipmentTrackingPage', () => {
       expect(request.request.body).toMatchObject({ RETURN_OPTION: 2, REFUND_METHOD: 3 });
       request.flush({ STATUS: 'SUCCESS' });
       await settle();
-      http.expectOne(TRACKING_URL).flush(trackingResponse([trackingRow()]));
+      http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
       await settle();
     });
 
@@ -844,7 +854,7 @@ describe('ShipmentTrackingPage', () => {
 
     // CHANGED (new): the Product lookup's failure and empty states.
     it('offers Try again when the order\'s products cannot be loaded, and says when none can be returned', async () => {
-      await open([trackingRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 })]);
+      await open([deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 })]);
       root().querySelector<HTMLButtonElement>('.tracking-return-button button')!.click();
       http.expectOne(RETURN_REASONS_URL).flush(RETURN_REASONS_RESPONSE);
       http.expectOne(RETURN_PRODUCTS_URL).flush('down', { status: 500, statusText: 'Server Error' });
@@ -867,7 +877,7 @@ describe('ShipmentTrackingPage', () => {
 
     // CHANGED: an order with one product has it chosen (repeated tracking rows of its line are fine).
     it('chooses the only product of a one-product order', async () => {
-      const row = trackingRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 });
+      const row = deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 });
       await openDialog([row, row, row, row]);
       expect(text(trigger('return-product'))).toBe('Wireless Mosue');
       expect(text(root().querySelector('.return-product__details h3'))).toBe('Wireless Mosue');
@@ -883,9 +893,121 @@ describe('ShipmentTrackingPage', () => {
     });
   });
 
+  // CHANGED (new): Cancel / Return stays disabled until a product of the order is delivered, by each product's own
+  // tracking row (ORDER_SHIPPING_STATUS_NAME, else the shipping-status list's name of ORDER_SHIPPING_STATUS_ID).
+  describe('Cancel / Return before delivery', () => {
+    const returnButton = (): HTMLButtonElement => root().querySelector<HTMLButtonElement>('.tracking-return-button button')!;
+    const laptopRow = (status: string): Record<string, unknown> =>
+      trackingRow({
+        ORDER_ID: 30, PRODUCT_ID: 16, PRODUCT_VARIANT_ID: 25, SELLER_ID: 49, PRODUCT_NAME: 'Lenovo IdeaPad Slim 57',
+        SKU: 'SKU0016', QUANTITY: 1, PRICE: '6000.00', SHIPPING_ID: 5, DELIVERY_ADDRESS_ID: 10,
+        ORDER_SHIPPING_STATUS_NAME: status,
+      });
+    async function refresh(rows: unknown[]): Promise<void> {
+      root().querySelector<HTMLButtonElement>('.tracking-refresh button')!.click();
+      await settle();
+      http.expectOne(TRACKING_URL).flush(trackingResponse(rows));
+      await settle();
+    }
+
+    for (const status of ['NOT SHIPPED', 'Pending', 'Processing', 'PACKED', 'Shipped', 'IN TRANSIT', 'Out for Delivery', 'OUT_FOR_DELIVERY']) {
+      it(`is disabled, and opens nothing, while the product is ${status}`, async () => {
+        await open([trackingRow({ ORDER_SHIPPING_STATUS_NAME: status })]);
+        expect(text(returnButton())).toBe('Cancel / Return');
+        expect(returnButton().disabled).toBe(true);
+        returnButton().click();
+        await settle();
+        expect(root().querySelector('[role="dialog"]')).toBeNull();
+        http.expectNone(RETURN_PRODUCTS_URL);
+        http.expectNone(RETURN_REASONS_URL);
+      });
+    }
+
+    for (const status of ['DELIVERED', 'Delivered']) {
+      it(`is enabled once the product is ${status}`, async () => {
+        await open([trackingRow({ ORDER_SHIPPING_STATUS_NAME: status })]);
+        expect(text(returnButton())).toBe('Cancel / Return');
+        expect(returnButton().disabled).toBe(false);
+      });
+    }
+
+    for (const status of ['CANCELLED', 'RETURN/REFUND', 'NOT DELIVERED']) {
+      it(`stays disabled for a product that is ${status}`, async () => {
+        await open([trackingRow({ ORDER_SHIPPING_STATUS_NAME: status })]);
+        expect(returnButton().disabled).toBe(true);
+      });
+    }
+
+    it('reads the status from the shipping-status list when the row sends only its ID', async () => {
+      await open([trackingRow({ ORDER_SHIPPING_STATUS_ID: 4, ORDER_SHIPPING_STATUS_NAME: null })]);
+      expect(returnButton().disabled).toBe(false);
+    });
+
+    it('stays disabled for a row that sends only an ID when the shipping-status list cannot be loaded', async () => {
+      await render();
+      http.expectOne(TRACKING_URL).flush(
+        trackingResponse([trackingRow({ ORDER_SHIPPING_STATUS_ID: 4, ORDER_SHIPPING_STATUS_NAME: null })]),
+      );
+      http.expectOne(SHIPPING_STATUSES_URL).flush({ message: 'Down' }, { status: 503, statusText: 'Unavailable' });
+      await settle();
+      expect(returnButton().disabled).toBe(true);
+    });
+
+    it('is enabled once Refresh reads the product as delivered, and disabled again when it is not', async () => {
+      await open([trackingRow({ ORDER_SHIPPING_STATUS_NAME: 'OUT FOR DELIVERY' })]);
+      expect(returnButton().disabled).toBe(true);
+      await refresh([deliveredRow()]);
+      expect(returnButton().disabled).toBe(false);
+      await refresh([trackingRow({ ORDER_SHIPPING_STATUS_NAME: 'RETURN/REFUND' })]);
+      expect(returnButton().disabled).toBe(true);
+    });
+
+    it('offers only the delivered products of an order whose products are at different statuses', async () => {
+      const mouse = deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 });
+      await open([mouse, laptopRow('OUT FOR DELIVERY')]);
+      expect(returnButton().disabled).toBe(false);
+
+      returnButton().click();
+      http.expectOne(RETURN_REASONS_URL).flush(RETURN_REASONS_RESPONSE);
+      http.expectOne(RETURN_PRODUCTS_URL).flush(
+        productsResponse([
+          productRow(),
+          productRow({ ORDER_ID: 30, PRODUCT_ID: 16, PRODUCT_VARIANT_ID: 25, PRODUCT_NAME: 'Lenovo IdeaPad Slim 57' }),
+        ]),
+      );
+      http.expectOne(RETURN_STATUSES_URL).flush(RETURN_STATUSES_RESPONSE);
+      await settle();
+      // The laptop is still out for delivery: only the mouse is offered (and chosen, as the only one).
+      expect(await dropdownOptions('return-product')).toEqual(['Wireless Mosue']);
+      expect(text(trigger('return-product'))).toBe('Wireless Mosue');
+      await pick('return-type', 'Return/Replace');
+      await pick('return-reason', 'Other');
+      root().querySelector<HTMLFormElement>('.return-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await settle();
+      const request = http.expectOne('/api/return_request');
+      expect(request.request.body).toMatchObject({ ORDER_ID: 33, PRODUCT_ID: 17, VARIANT_ID: 3, SELLER_ID: 24 });
+      request.flush({ STATUS: 'SUCCESS' });
+      await settle();
+      http.expectOne(TRACKING_URL).flush(trackingResponse([mouse, laptopRow('OUT FOR DELIVERY')]));
+      await settle();
+
+      // The mouse is requested and the laptop is not delivered yet: disabled, and not "Return Requested".
+      expect(text(returnButton())).toBe('Cancel / Return');
+      expect(returnButton().disabled).toBe(true);
+
+      // Refresh reads the laptop as delivered: it can be returned now, and only it is offered.
+      await refresh([mouse, laptopRow('DELIVERED')]);
+      expect(returnButton().disabled).toBe(false);
+      returnButton().click();
+      await settle();
+      http.expectNone(RETURN_PRODUCTS_URL);
+      expect(await dropdownOptions('return-product')).toEqual(['Lenovo IdeaPad Slim 57']);
+    });
+  });
+
   // CHANGED: the return types come from return_status (not the shipping statuses); read again with Try again.
   it('loads the return types again when the return statuses could not be loaded, with Try again', async () => {
-    await open();
+    await open([deliveredRow()]);
     root().querySelector<HTMLButtonElement>('.tracking-return-button button')!.click();
     http.expectOne(RETURN_REASONS_URL).flush(RETURN_REASONS_RESPONSE);
     http.expectOne(RETURN_PRODUCTS_URL).flush(productsResponse([productRow()]));
@@ -904,7 +1026,7 @@ describe('ShipmentTrackingPage', () => {
   });
 
   it('shows an empty state when the API returns no return reasons', async () => {
-    await open();
+    await open([deliveredRow()]);
     root().querySelector<HTMLButtonElement>('.btn--outline-danger')!.click();
     http.expectOne(RETURN_REASONS_URL).flush({ success: true, message: 'No reasons', data: [] });
     http.expectOne(RETURN_PRODUCTS_URL).flush(productsResponse([productRow()]));
@@ -916,7 +1038,7 @@ describe('ShipmentTrackingPage', () => {
   });
 
   it('shows a toast on a return-reason failure and allows retrying the lookup', async () => {
-    await open();
+    await open([deliveredRow()]);
     root().querySelector<HTMLButtonElement>('.btn--outline-danger')!.click();
     http.expectOne(RETURN_REASONS_URL).flush({ success: false, message: 'Return reasons are unavailable.', data: [] });
     http.expectOne(RETURN_PRODUCTS_URL).flush(productsResponse([productRow()]));

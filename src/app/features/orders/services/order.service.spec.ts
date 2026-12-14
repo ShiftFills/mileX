@@ -9,12 +9,14 @@ import {
   OrderService,
   SHIPMENT_STEPS,
   ShipmentClosure,
+  isDeliveredStatus,
   mapShipmentTracking,
   parseDeliveryAddress,
   shipmentClosure,
   shipmentStage,
   shipmentSteps,
   validIsoDate,
+  withShipmentSteps,
 } from './order.service';
 
 // CHANGED (new): the tracking API sample row (GET tracking?ORDER_NUMBER=ORD0016&LIMIT=10&OFFSET=0).
@@ -104,6 +106,34 @@ describe('shipment tracking mapping', () => {
       { orderId: 33, productId: 18, variantId: null, sellerId: 25, shippingId: 1, deliveryAddressId: 1 },
       { orderId: 33, productId: 19, variantId: undefined, sellerId: undefined, shippingId: undefined, deliveryAddressId: 1 },
     ]);
+  });
+
+  // CHANGED (new): each product of an order can be at its own shipping status (Cancel / Return is per product).
+  it('keeps each row\'s own shipping status on its item, named from the list when the row sends only the ID', () => {
+    const shipment = mapShipmentTracking([
+      trackingRow({ ORDER_SHIPPING_STATUS_ID: 4, ORDER_SHIPPING_STATUS_NAME: 'DELIVERED' }),
+      trackingRow({ PRODUCT_ID: 16, ORDER_SHIPPING_STATUS_ID: 3, ORDER_SHIPPING_STATUS_NAME: 'IN TRANSIT' }),
+      trackingRow({ PRODUCT_ID: 18, ORDER_SHIPPING_STATUS_ID: 4, ORDER_SHIPPING_STATUS_NAME: null }),
+      trackingRow({ PRODUCT_ID: 19, ORDER_SHIPPING_STATUS_ID: null, ORDER_SHIPPING_STATUS_NAME: '' }),
+    ], 'ORD0016') as ShipmentTracking;
+    const statuses = (items: ShipmentTracking['items']) =>
+      items.map(({ productId, shippingStatusId, shippingStatus }) => ({ productId, shippingStatusId, shippingStatus }));
+
+    expect(statuses(shipment.items)).toEqual([
+      { productId: 17, shippingStatusId: 4, shippingStatus: 'DELIVERED' },
+      { productId: 16, shippingStatusId: 3, shippingStatus: 'IN TRANSIT' },
+      { productId: 18, shippingStatusId: 4, shippingStatus: undefined },
+      { productId: 19, shippingStatusId: undefined, shippingStatus: undefined },
+    ]);
+    // The list names a status sent only by ID; a name the row sent is kept (the shipment's own status works the same).
+    expect(statuses(withShipmentSteps(shipment, SHIPPING_STATUSES).items)).toEqual([
+      { productId: 17, shippingStatusId: 4, shippingStatus: 'DELIVERED' },
+      { productId: 16, shippingStatusId: 3, shippingStatus: 'IN TRANSIT' },
+      { productId: 18, shippingStatusId: 4, shippingStatus: 'DELIVERED' },
+      { productId: 19, shippingStatusId: undefined, shippingStatus: undefined },
+    ]);
+    // Without the list a status sent only by ID stays unnamed.
+    expect(withShipmentSteps(shipment, null).items[2].shippingStatus).toBeUndefined();
   });
 
   it('shows no expected delivery for the impossible EXPECTED_DELIVERY_DATE "2026-11-31"', () => {
@@ -280,6 +310,21 @@ describe('shipment tracking mapping', () => {
         // Off the path, there is no step to show.
         if (closure) expect(shipmentStage(status), status).toBeNull();
       }
+    });
+
+    // CHANGED (new): Cancel / Return waits for a delivered product.
+    it('reads only a delivered status as delivered', () => {
+      for (const status of ['DELIVERED', 'Delivered', 'delivered']) expect(isDeliveredStatus(status), status).toBe(true);
+      for (const status of [
+        'NOT SHIPPED', 'Pending', 'CONFIRMED', 'Processing', 'PACKED', 'SHIPPED', 'IN TRANSIT', 'Out for Delivery',
+        'OUT_FOR_DELIVERY', 'CANCELLED', 'RETURNED', 'RETURN/REFUND', 'UNDELIVERED', 'NOT DELIVERED', 'Something new', '', '  ',
+      ]) {
+        expect(isDeliveredStatus(status), status).toBe(false);
+      }
+      expect(isDeliveredStatus(undefined)).toBe(false);
+      expect(isDeliveredStatus(null)).toBe(false);
+      // "NOT DELIVERED" has no place on the timeline either (it read as delivered).
+      expect(shipmentStage('NOT DELIVERED')).toBeNull();
     });
 
     it('adds no caption the API has no date for', () => {

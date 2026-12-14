@@ -25,10 +25,10 @@ import {
 } from '@shared/models';
 import { ShipmentMap } from '../../components/shipment-map/shipment-map';
 import {
-  DELIVERED_STAGE,
   OrderService,
   RETURN_DESCRIPTION_MAX_LENGTH,
   ShipmentClosure,
+  isDeliveredStatus,
   shipmentClosure,
   shipmentStage,
   shippingStatusLabel,
@@ -211,7 +211,7 @@ export class ShipmentTrackingPage {
       return label === PLAIN_CLOSED_STATUSES[closure] ? note : `${note} Shipping status: ${label}.`;
     }
     const orderClosure = shipment.orderStatus ? shipmentClosure(shipment.orderStatus) : null;
-    const delivered = !!shippingStatus && shipmentStage(shippingStatus) === DELIVERED_STAGE;
+    const delivered = isDeliveredStatus(shippingStatus);
     return (orderClosure === 'cancelled' || orderClosure === 'failed') && !delivered
       ? CLOSED_STATUS_NOTES[orderClosure]
       : undefined;
@@ -271,13 +271,24 @@ export class ShipmentTrackingPage {
   protected readonly returnProductsError = computed(() => this.returnProductsState().error);
   /** Order lines already requested on this page ("<order number>|<order line key>"). */
   private readonly requestedReturns = signal<ReadonlySet<string>>(new Set());
-  /** The products the dialog offers: those not yet requested on this page. */
-  protected readonly returnProducts = computed(() => {
+  /** The order's products (return_dropdown) not yet requested on this page. */
+  // CHANGED (new): split from returnProducts, which also needs the product delivered.
+  private readonly unrequestedProducts = computed(() => {
     const state = this.returnProductsState();
     const order = this.orderNumber();
     if (state.orderNumber !== order) return [];
     const requested = this.requestedReturns();
     return state.products.filter((product) => !requested.has(`${order}|${productLineKey(product)}`));
+  });
+  /**
+   * The products the dialog offers: those not yet requested on this page whose own tracking row says delivered
+   * (isDeliveredStatus). A product that is pending, packed, shipped, in transit or out for delivery, or that has no
+   * tracking row, is not offered.
+   */
+  // CHANGED: delivered products only (it offered every product of the order, delivered or not).
+  protected readonly returnProducts = computed(() => {
+    const items = this.shipment()?.items ?? [];
+    return this.unrequestedProducts().filter((product) => isDeliveredStatus(trackingItemFor(product, items)?.shippingStatus));
   });
   protected readonly returnProductOptions = computed(() => productSelectOptions(this.returnProducts()));
   /** The Product dropdown's choice ('' until one is chosen). */
@@ -308,8 +319,28 @@ export class ShipmentTrackingPage {
     () =>
       this.returnProductsStatus() === 'success' &&
       this.returnProductsState().products.length > 0 &&
-      this.returnProducts().length === 0,
+      this.unrequestedProducts().length === 0,
   );
+  /**
+   * Cancel / Return is enabled only while a product of this order is delivered (its own tracking row's shipping status,
+   * see isDeliveredStatus) and not yet requested on this page. It follows the tracking details, so it changes whenever
+   * they are read again (Refresh, and after a request). The existing rules still apply on top: the dialog offers only
+   * the products return_dropdown lists, and "Return Requested" once every one of them was requested.
+   */
+  // CHANGED (new)
+  protected readonly returnAvailable = computed(() => {
+    const items = this.shipment()?.items ?? [];
+    const state = this.returnProductsState();
+    const order = this.orderNumber();
+    const requested = this.requestedReturns();
+    const requestedItems =
+      state.orderNumber === order
+        ? state.products
+            .filter((product) => requested.has(`${order}|${productLineKey(product)}`))
+            .map((product) => trackingItemFor(product, items))
+        : [];
+    return items.some((item) => isDeliveredStatus(item.shippingStatus) && !requestedItems.includes(item));
+  });
 
   /**
    * CHANGED (new): Refund Method (refund_method, the active ones), shown and required for a refund only. It is read the
@@ -422,9 +453,9 @@ export class ShipmentTrackingPage {
   }
 
   // CHANGED: also resets and loads the Product (return_dropdown), the Return Type and the Refund Method; not offered
-  // once every product of the order was requested.
+  // once every product of the order was requested, nor before a product of it is delivered.
   protected openReturnRequest(): void {
-    if (this.allReturnsRequested()) return;
+    if (this.allReturnsRequested() || !this.returnAvailable()) return;
     this.returnProductKey.set('');
     this.returnProductError.set(false);
     this.returnType.set(null);

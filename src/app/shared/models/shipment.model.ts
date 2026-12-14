@@ -30,6 +30,14 @@ export interface ShipmentItem {
   sellerId?: number;
   shippingId?: number;
   deliveryAddressId?: number;
+  /**
+   * This product's own shipping status: its row's ORDER_SHIPPING_STATUS_ID and ORDER_SHIPPING_STATUS_NAME (the name from
+   * the shipping-status list when the row sent only the ID). Each product of an order can be at a different status;
+   * Cancel / Return is offered for a product only once its status says delivered.
+   */
+  // CHANGED (new)
+  shippingStatusId?: number;
+  shippingStatus?: string;
   name: string;
   /** SKU, or '' when the API sends none. */
   sku: string;

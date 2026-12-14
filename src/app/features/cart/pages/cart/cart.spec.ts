@@ -3,6 +3,7 @@ import { provideHttpClientTesting, HttpTestingController } from '@angular/common
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { API_BASE_URL, S3_API_BASE_URL } from '@core/config/api.config';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
@@ -12,6 +13,7 @@ import { CartItem } from '@shared/models';
 import { Cart } from './cart';
 
 function clearStorage(): void {
+  sessionStorage.clear();
   localStorage.removeItem(STORAGE_KEYS.cart);
   localStorage.removeItem(STORAGE_KEYS.guestCart); // CHANGED (new)
   localStorage.removeItem(STORAGE_KEYS.wishlist);
@@ -129,7 +131,13 @@ describe('Cart', () => {
     );
     await TestBed.configureTestingModule({
       imports: [Cart],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: API_BASE_URL, useValue: '/api' },
+        { provide: S3_API_BASE_URL, useValue: '/api' },
+      ],
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
     cart = TestBed.inject(CartService);
@@ -177,7 +185,7 @@ describe('Cart', () => {
     customerFixture.destroy();
   });
 
-  it('loads customer cart details using the CUSTOMER_ID (not the USER_ID) and preserves local items', async () => {
+  it('loads customer cart details using CUSTOMER_ID (not USER_ID) and preserves local rows', async () => {
     signInCustomer();
     const customerFixture = TestBed.createComponent(Cart);
     customerFixture.detectChanges();

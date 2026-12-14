@@ -118,6 +118,7 @@ describe('ShoppingCartService', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
@@ -238,6 +239,21 @@ describe('ShoppingCartService', () => {
       expect(item.product.imageKey).toBe(PRODUCT_KEY);
       expect(item.apiDetails?.variant).toBeUndefined();
     });
+  });
+
+  it('returns an empty cart for a successful response with no customer rows', () => {
+    let items: CartItem[] | undefined;
+    service.getCart(3).subscribe((result) => (items = result));
+
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=3').flush({
+      success: true,
+      message: 'No shopping cart records found for this customer',
+      CUSTOMER_ID: 3,
+      total_records: 0,
+      data: [],
+    });
+
+    expect(items).toEqual([]);
   });
 
   it('returns an empty list for a successful empty cart', () => {
@@ -519,6 +535,7 @@ describe('ShoppingCartService', () => {
   // failed before any request with "Cart, product, seller and customer IDs must be positive safe integers.").
   describe('removeItem (DELETE shopping_cart/delete)', () => {
     function loadRows(): CartItem[] {
+      signIn('CUSTOMER', { USER_ID: 3, CUSTOMER_ID: 3 });
       let items: CartItem[] = [];
       service.getCart(3).subscribe((result) => (items = result));
       http.expectOne((request) => request.url.endsWith('/shopping_cart/get')).flush(CART_RESPONSE);
@@ -537,6 +554,17 @@ describe('ShoppingCartService', () => {
       expect(removed).toBe(true);
     });
 
+    it('does not delete a row belonging to a different signed-in customer', () => {
+      const [headSet] = loadRows();
+      signIn('CUSTOMER', { USER_ID: 8, CUSTOMER_ID: 8 });
+
+      let error: unknown;
+      service.removeItem(headSet).subscribe({ error: (caught: unknown) => (error = caught) });
+
+      expect(error).toEqual(new Error('This cart item does not belong to the signed-in customer.'));
+      http.expectNone('/api/shopping_cart/delete');
+    });
+
     it('sends the PRODUCT_VARIANT_ID of a row with a variant', () => {
       const [, mug] = loadRows();
       service.removeItem(mug).subscribe();
@@ -548,6 +576,7 @@ describe('ShoppingCartService', () => {
 
     // CHANGED (new): the main product of a product the Admin created has no seller.
     it('reads and deletes a row without a seller (SELLER_ID null), with no SELLER_ID; an invalid one is still an error', () => {
+      signIn('CUSTOMER', { USER_ID: 3, CUSTOMER_ID: 3 });
       let items: CartItem[] = [];
       service.getCart(3).subscribe((result) => (items = result));
       http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=3').flush({ ...CART_RESPONSE, data: [{ ...CART_RESPONSE.data[0], SELLER_ID: null }] });

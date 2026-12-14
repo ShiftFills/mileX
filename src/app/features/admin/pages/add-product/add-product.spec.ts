@@ -343,7 +343,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
     // CHANGED (new): the inline confirmation under the form appears too.
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.save-message')?.textContent?.trim()).toBe('Product added successfully.');
-    expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/products/new');
+    // CHANGED: an added product opens All Products (was /admin/products/new).
+    expect(router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/admin/products/all');
     expect((fixture.componentInstance as unknown as {
       valueFor(name: string): string;
       productImages(): File[];
@@ -870,7 +871,8 @@ describe('AddProduct Pricing & Inventory validation', () => {
 
       expect(toast.showSuccess).toHaveBeenCalledWith('Product inserted successfully');
       expect(toast.showError).not.toHaveBeenCalled();
-      expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/products/new');
+      // CHANGED: an added product opens All Products (was /admin/products/new).
+      expect(router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/admin/products/all');
       expect(media.valueFor('productName')).toBe('');
       expect(media.mediaImages()).toEqual([]);
       expect(media.mediaVideos()).toEqual([]);

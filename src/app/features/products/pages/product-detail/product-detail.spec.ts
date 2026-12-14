@@ -114,16 +114,31 @@ describe('ProductDetail', () => {
   let http: HttpTestingController;
 
   /** Answers products/get?PRODUCT_ID=<id> with that product's row (the API sends one per variant). */
+  // CHANGED: and the cart read a customer's session starts, if there is one.
   function flushProduct(productId: number): void {
     http.expectOne(productUrl(productId)).flush({
       status: 'SUCCESS',
       data: PRODUCT_ROWS.filter((row) => row['PRODUCT_ID'] === productId),
     });
+    answerSessionCart();
     fixture.detectChanges();
+  }
+
+  /**
+   * Answers, with an empty cart, the shopping_cart/get CartService sends when customer 4's session starts (at sign-in,
+   * or when a page opens signed in). A read the sign-out dropped is left as it is.
+   */
+  // CHANGED (new)
+  function answerSessionCart(): void {
+    http.match('/api/shopping_cart/get?CUSTOMER_ID=4')
+      .forEach((request) => { if (!request.cancelled) request.flush({ success: true, data: [] }); });
   }
 
   beforeEach(async () => {
     localStorage.clear();
+    // CHANGED: the session is tab-scoped (sessionStorage), so a test's sign-in must not reach the next test (a signed-in
+    // session now also reads the cart).
+    sessionStorage.clear();
     await TestBed.configureTestingModule({
       imports: [ProductDetail],
       providers: [
@@ -638,6 +653,10 @@ describe('ProductDetail', () => {
       function open(): void {
         openS3Product(SHIRTS);
         http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+        // CHANGED: a customer's cart, read when the session starts (CartService): empty before the first add.
+        if (TestBed.inject(AuthService).isAuthenticated()) {
+          http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
+        }
         flushImage('products/9210.png');
         flushImage('variants/white.png');
         flushImage('variants/blue.png');
@@ -739,6 +758,8 @@ describe('ProductDetail', () => {
         fixture.componentRef.setInput('id', '7');
         fixture.detectChanges();
         http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+        // CHANGED: the cart read the sign-in starts (CartService).
+        http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
         http.expectOne(productUrl(7)).flush({
           status: 'SUCCESS',
           data: [{ ...PRODUCT_ROWS[0], PRODUCT_ID: 7, PRODUCT_NAME: 'iPhone 16 Pro', PRODUCT_IMAGE: 'products/9210.png' }],
@@ -839,6 +860,8 @@ describe('ProductDetail', () => {
     fixture.componentRef.setInput('id', '9');
     fixture.detectChanges();
     http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+    // CHANGED: the customer's cart, read when the session starts (CartService).
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
     http.expectOne(productUrl(9)).flush({
       status: 'SUCCESS',
       data: [{ ...PRODUCT_ROWS[1], PRODUCT_ID: 9, SELLER_ID: null, VARIANT_ID: undefined, PRODUCT_NAME: 'Mixer Grinder' }],
@@ -909,6 +932,8 @@ describe('ProductDetail', () => {
     TestBed.inject(WishlistService).sync();
     http.expectOne('/api/wishlist/get?LIMIT=100&OFFSET=0').flush({ status: true, data: [] });
     fixture.detectChanges();
+    // CHANGED: the customer's cart, read when the session starts (CartService).
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
     expect(heart().classList.contains('is-active')).toBe(false);
 
     // CHANGED: no variant selected: the main product, PRODUCT_VARIANT_ID null (it was the products/get row's
@@ -1330,6 +1355,9 @@ describe('ProductDetail', () => {
         { id: '3', email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
       );
+      // CHANGED: the cart read the sign-in starts (CartService).
+      fixture.detectChanges();
+      answerSessionCart();
       navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     });
 
@@ -1926,6 +1954,7 @@ describe('ProductDetail', () => {
           fixture.componentRef.setInput('id', '10');
           fixture.detectChanges();
           http.expectOne(productUrl(10)).flush({ status: 'SUCCESS', data: [{ ...PRODUCT_ROWS[4], CATEGORY_ID: 9 }] });
+          answerSessionCart(); // CHANGED: the cart read the sign-in starts (CartService).
           fixture.detectChanges();
           http.expectOne(variantUrl(10)).flush({
             status: 'SUCCESS',

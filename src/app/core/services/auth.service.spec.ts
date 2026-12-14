@@ -533,6 +533,22 @@ describe('AuthService', () => {
       expect(personalDataKeys()).not.toContain(null);
     });
 
+    it('clears customer data when CUSTOMER_ID changes even if USER_ID stays the same', () => {
+      service.setSession(
+        { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1 }),
+      );
+      storePersonalData();
+
+      service.setSession(
+        { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 4 }),
+      );
+
+      expect(service.customerId()).toBe(4);
+      expect(personalDataKeys()).toEqual([null, null, null, null]);
+    });
+
     // CHANGED: a 401 first tries a token refresh; the session is cleared once the refresh is rejected too.
     it('clears persisted authentication data after a protected API request returns 401', () => {
       service.setSession(

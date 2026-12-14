@@ -113,6 +113,7 @@ describe('Wishlist', () => {
   }
 
   /** Opens the page as a customer and answers the catalog (device wishlist) and the first wishlist/get page. */
+  // CHANGED: and the customer's cart (empty), which CartService reads when the session starts.
   async function openAsCustomer(rows: unknown[]): Promise<void> {
     signInCustomer();
     fixture = TestBed.createComponent(Wishlist);
@@ -120,10 +121,14 @@ describe('Wishlist', () => {
     http.expectOne('/api/products/get?STATUS=ACTIVE').flush({ status: 'SUCCESS', data: [] });
     http.expectOne(WISHLIST_URL()).flush(wishlistResponse(rows));
     await settle();
+    http.expectOne(CART_URL).flush({ success: true, data: [] });
   }
 
   beforeEach(async () => {
     localStorage.clear();
+    // CHANGED: the session is tab-scoped (sessionStorage), so a test's sign-in must not reach the next test (a signed-in
+    // session now also reads the cart).
+    sessionStorage.clear();
     await TestBed.configureTestingModule({
       imports: [Wishlist],
       providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
@@ -314,6 +319,99 @@ describe('Wishlist', () => {
         'https://bucket.s3.amazonaws.com/variants/brown.png?sig=1',
         './images/latest-gadgets.svg',
       ]);
+    });
+
+    // CHANGED (new): the backend's multipart products/insert stores PRODUCT_IMAGE as "products/<id>/images/<file>" (as
+    // dev's product 25, Full HD Webcam). s3/images answers 404 for that key, and as a path it became the broken URL
+    // "/products/25/images/…", so the card showed its placeholder. products/get has the file's public IMAGE_URL.
+    describe('a PRODUCT_IMAGE stored under the product\'s own S3 folder', () => {
+      const PATH = 'products/25/images/a8a0813f.png';
+      const IMAGE_URL = 'https://shiftfills.s3.ap-south-1.amazonaws.com/products/25/images/a8a0813f.png';
+      const OTHER_URL = 'https://shiftfills.s3.ap-south-1.amazonaws.com/products/25/images/14f1cee6.png';
+      const PRODUCT_URL = '/api/products/get?PRODUCT_ID=25';
+      const webcamRow = (overrides: Record<string, unknown> = {}) => wishlistRow({
+        PRODUCT_ID: 25, PRODUCT_VARIANT_ID: null, MATCHED_VARIANT_ID: null, PRODUCT_NAME: 'Full HD Webcam',
+        PRODUCT_CODE_SKU: 'SKU0025', PRODUCT_IMAGE: PATH, ...overrides,
+      });
+      /** products/get?PRODUCT_ID=25 as dev sends it: PRODUCT_IMAGE is the path of one of its IMAGES. */
+      const productRecord = (images: unknown[]) => ({
+        status: 'SUCCESS',
+        data: [{
+          PRODUCT_ID: 25, PRODUCT_NAME: 'Full HD Webcam', SELLING_PRICE: '1500.00', PRICE: '2000.00', STOCK_QUANTITY: 5,
+          IS_ACTIVE: 'ACTIVE', PRODUCT_IMAGE: PATH, IMAGES: images, VARIANTS: [],
+        }],
+      });
+      const imageOf = (card: HTMLElement): string | null | undefined => card.querySelector('img')?.getAttribute('src');
+      const noImageRequests = (): void => http.expectNone((request) => request.url.includes('/s3/images/'));
+
+      it('shows the IMAGE_URL that products/get gives for that path, and asks s3/images for nothing', async () => {
+        await openAsCustomer([webcamRow()]);
+        flushDetails([]);
+        http.expectOne(PRODUCT_URL).flush(productRecord([
+          { PRODUCT_IMAGE_ID: 37, IMAGE_PATH: 'products/25/images/14f1cee6.png', IMAGE_URL: OTHER_URL },
+          { PRODUCT_IMAGE_ID: 38, IMAGE_PATH: PATH, IMAGE_URL: IMAGE_URL },
+        ]));
+        await settle();
+        const [webcam] = cards();
+
+        expect(text(webcam.querySelector('h2'))).toBe('Full HD Webcam');
+        expect(imageOf(webcam)).toBe(IMAGE_URL);
+        noImageRequests();
+      });
+
+      it('shows the product listing\'s image when no IMAGES entry has that path', async () => {
+        await openAsCustomer([webcamRow()]);
+        flushDetails([]);
+        http.expectOne(PRODUCT_URL).flush(productRecord([
+          { PRODUCT_IMAGE_ID: 39, IMAGE_PATH: 'products/25/images/14f1cee6.png', IMAGE_URL: OTHER_URL },
+        ]));
+        await settle();
+
+        expect(imageOf(cards()[0])).toBe(OTHER_URL);
+      });
+
+      it.each([
+        ['products/get has no image for it', (request: { flush(body: unknown, options?: object): void }) =>
+          request.flush(productRecord([]))],
+        ['products/get fails', (request: { flush(body: unknown, options?: object): void }) =>
+          request.flush('Server error', { status: 500, statusText: 'Server Error' })],
+      ])('shows the empty-image placeholder, never a broken image URL, when %s', async (_case, answer) => {
+        await openAsCustomer([webcamRow()]);
+        flushDetails([]);
+        answer(http.expectOne(PRODUCT_URL));
+        await settle();
+        const [webcam] = cards();
+
+        expect(webcam.querySelector('img')).toBeNull();
+        expect(webcam.querySelector('.product-card__placeholder:not(.is-loading)')).not.toBeNull();
+        expect(text(webcam.querySelector('h2'))).toBe('Full HD Webcam');
+        noImageRequests();
+      });
+
+      it('reads products/get once per product while the page is open, and never for a saved variant', async () => {
+        // The webcam's main product, and a saved variant of a product whose variant details are not found.
+        await openAsCustomer([webcamRow(), webcamRow({ WISHLIST_ID: 7, PRODUCT_ID: 26, PRODUCT_VARIANT_ID: 40 })]);
+        flushDetails([26]);
+        http.expectOne(PRODUCT_URL).flush(productRecord([{ PRODUCT_IMAGE_ID: 38, IMAGE_PATH: PATH, IMAGE_URL }]));
+        await settle();
+        const [webcam, variant] = cards();
+
+        expect(imageOf(webcam)).toBe(IMAGE_URL);
+        // A variant card never gets the product's image: without its variant's details, the placeholder.
+        expect(variant.querySelector('img')).toBeNull();
+        http.expectNone('/api/products/get?PRODUCT_ID=26');
+
+        removeButton(variant).click();
+        await settle();
+        http.expectOne(MANAGE_URL).flush(managed(26, 40, 'REMOVE'));
+        await settle();
+        http.expectOne(WISHLIST_URL()).flush(wishlistResponse([webcamRow()]));
+        await settle();
+
+        // The page read again: the webcam's image is known, so no second products/get.
+        http.expectNone(PRODUCT_URL);
+        expect(imageOf(cards()[0])).toBe(IMAGE_URL);
+      });
     });
 
     // CHANGED (new): a product without variants broke the whole page ("without a valid product or variant ID").

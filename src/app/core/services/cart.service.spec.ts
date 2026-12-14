@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { API_BASE_URL } from '@core/config/api.config';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { CartItem } from '@shared/models';
 import { AuthService } from './auth.service';
@@ -46,9 +47,10 @@ describe('CartService', () => {
   beforeEach(() => {
     localStorage.removeItem(STORAGE_KEYS.cart);
     localStorage.removeItem(STORAGE_KEYS.guestCart);
-    TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
-    });
+    sessionStorage.clear();
+      TestBed.configureTestingModule({
+        providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+      });
     cart = TestBed.inject(CartService);
     catalog = TestBed.inject(ProductCatalogService);
     http = TestBed.inject(HttpTestingController);
@@ -97,7 +99,7 @@ describe('CartService', () => {
 
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+    providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
     });
     const restoredCart = TestBed.inject(CartService);
     const controller = TestBed.inject(HttpTestingController);
@@ -119,7 +121,7 @@ describe('CartService', () => {
 
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
     });
     const restoredCart = TestBed.inject(CartService);
     const controller = TestBed.inject(HttpTestingController);
@@ -168,7 +170,7 @@ describe('CartService', () => {
 
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
     });
     const restoredCart = TestBed.inject(CartService);
     const controller = TestBed.inject(HttpTestingController);
@@ -361,7 +363,9 @@ describe('CartService', () => {
       );
 
       TestBed.resetTestingModule();
-      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      TestBed.configureTestingModule({
+        providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+      });
       const restored = TestBed.inject(CartService);
       const controller = TestBed.inject(HttpTestingController);
 
@@ -390,7 +394,9 @@ describe('CartService', () => {
       expect(cart.guestItems().map((row) => [row.guest?.variantId, row.quantity])).toEqual([[null, 2], [6, 1]]);
 
       TestBed.resetTestingModule();
-      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      TestBed.configureTestingModule({
+        providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+      });
       const restored = TestBed.inject(CartService);
       expect(restored.guestItems().map((row) => [row.guest?.variantId, row.guest?.sellerId, row.quantity])).toEqual([
         [null, null, 2],
@@ -421,13 +427,38 @@ describe('CartService', () => {
     const SESSION_KEYS = [STORAGE_KEYS.user, STORAGE_KEYS.accessToken, STORAGE_KEYS.cartImages];
     afterEach(() => SESSION_KEYS.forEach((key) => localStorage.removeItem(key)));
 
-    function signIn(customerId: number, userId = 3): void {
+    // CHANGED: answers the cart read sign-in starts (empty unless `cartRows` are given); see startSession.
+    function signIn(customerId: number, userId = 3, cartRows: Record<string, unknown>[] = []): void {
+      startSession(customerId, userId);
+      cartRead(customerId).flush({ status: true, data: cartRows });
+    }
+
+    /** Signs in without answering the shopping_cart/get it starts (CHANGED (new)). */
+    function startSession(customerId: number, userId = 3, userType = 'CUSTOMER'): void {
       const claims = btoa(JSON.stringify({ USER_ID: userId, CUSTOMER_ID: customerId })).replace(/=/g, '');
       TestBed.inject(AuthService).setSession(
-        { id: String(userId), email: '', firstName: 'asha', lastName: '', userType: 'CUSTOMER' },
+        { id: String(userId), email: '', firstName: 'asha', lastName: '', userType },
         `header.${claims}.signature`,
       );
       TestBed.tick();
+    }
+
+    /** The one shopping_cart/get sent for `customerId` (CHANGED (new)). */
+    function cartRead(customerId: number) {
+      return http.expectOne(
+        (request) => request.url.endsWith('/shopping_cart/get') && request.params.get('CUSTOMER_ID') === String(customerId),
+      );
+    }
+
+    /** A shopping_cart/get row of `customerId` (CHANGED (new)). */
+    function apiCartRow(cartId: number, productId: number, quantity: number, customerId = 4): Record<string, unknown> {
+      return {
+        CART_ID: cartId, PRODUCT_ID: productId, SELLER_ID: 44, SKU: `CRT${cartId}`, CART_QUANTITY: quantity,
+        UNIT_PRICE: '899.00', CART_DISCOUNT: '0.00', TAX: '0.00', TOTAL_AMOUNT: String(899 * quantity), CUSTOMER_ID: customerId,
+        SAVE_FOR_LATER: 0, PRODUCT_NAME: `Product ${productId}`, PRODUCT_CODE_SKU: `SKU${productId}`,
+        PRODUCT_IMAGE: `products/${productId}.png`, MRP: '999.00', PRODUCT_DISCOUNT: '0.00', PRODUCT_STOCK_QUANTITY: 20,
+        MAXIMUM_ORDER_QUANTITY: 10,
+      };
     }
 
     function signOut(): void {
@@ -481,7 +512,9 @@ describe('CartService', () => {
     /** A new page load (the services are created again from what is saved on this device). */
     function reload(): CartService {
       TestBed.resetTestingModule();
-      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      TestBed.configureTestingModule({
+        providers: [provideHttpClient(), provideHttpClientTesting(), { provide: API_BASE_URL, useValue: '/api' }],
+      });
       const restored = TestBed.inject(CartService);
       http = TestBed.inject(HttpTestingController);
       TestBed.tick();
@@ -515,10 +548,12 @@ describe('CartService', () => {
       const local = { product: { id: '6' }, quantity: 1 };
       localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify([...JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]'), local]));
 
-      // Signed in after a reload (Home page: neither the catalog nor the cart is loaded), then logout.
+      // Signed in after a reload (Home page: the catalog is not loaded), then logout before the cart read answers.
+      // CHANGED: the reload reads the cart (for the header badge); logout drops that read.
       const restored = reload();
       TestBed.inject(AuthService).clearSession();
       TestBed.tick();
+      expect(cartRead(4).cancelled).toBe(true);
 
       expect(guestView(restored.items())).toEqual(KEPT);
       expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? 'null')).toEqual([local]);
@@ -579,6 +614,149 @@ describe('CartService', () => {
 
       expect(cart.items().map((row) => [row.product.id, row.guest?.fromCustomerId])).toEqual([['10', undefined]]);
       expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.guestCart) ?? '[]')).toHaveLength(1);
+    });
+
+    it('shows an empty cart for another customer when their API cart is empty', () => {
+      signIn(4);
+      loadCustomerCart();
+
+      signIn(7, 8);
+
+      expect(cart.items()).toEqual([]);
+      cart.mergeFetchedItems([], 7);
+      expect(cart.items()).toEqual([]);
+      expect(cart.count()).toBe(0);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]')).toEqual([]);
+    });
+
+    it('ignores a delayed cart response for a customer who is no longer signed in', () => {
+      signIn(4);
+      const oldCustomerRow = customerRow('70', '5', 32, 2, 1, 899);
+
+      signIn(7, 8);
+      cart.mergeFetchedItems([oldCustomerRow], 4);
+
+      expect(cart.items()).toEqual([]);
+      expect(cart.savedItems()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]')).toEqual([]);
+    });
+
+    it('keeps locally added signed-in rows with their customer and drops them on account switch', () => {
+      signIn(4);
+      cart.add(productById(catalog, '4'));
+      expect(cart.items()[0]?.localCustomerId).toBe(4);
+
+      signIn(7, 8);
+
+      expect(cart.items()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.cart) ?? '[]')).toEqual([]);
+    });
+
+    // CHANGED (new): the header badge after a browser reload, on every page (it used to wait for the Cart page).
+    describe('the customer\'s cart for the header badge', () => {
+      it('reads the cart after a reload, so the badge counts it before any page reads the cart', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2), apiCartRow(71, 6, 1)]);
+        answerStatus(5);
+        answerStatus(6);
+        expect(cart.badgeCount()).toBe(3);
+
+        // A reload on the Product View: no page has read the cart or loaded the catalog yet.
+        const restored = reload();
+        cartRead(4).flush({ status: true, data: [apiCartRow(70, 5, 2), apiCartRow(71, 6, 1)] });
+        answerStatus(5);
+        answerStatus(6);
+        expect(restored.badgeCount()).toBe(3);
+
+        // The page loads the catalog: the same count.
+        TestBed.inject(ProductCatalogService).load();
+        http.expectOne((request) => request.url.endsWith('/products/get')).flush(PRODUCTS_RESPONSE);
+        expect(restored.badgeCount()).toBe(3);
+        expect(restored.count()).toBe(3);
+      });
+
+      it('sends one shopping_cart/get while a read is running, and a new one after it answered', () => {
+        startSession(4);
+        const cartPage = vi.fn();
+        const checkout = vi.fn();
+        cart.loadCustomerCart().subscribe(cartPage);
+        cart.loadCustomerCart().subscribe(checkout);
+        cartRead(4).flush({ status: true, data: [apiCartRow(70, 5, 2)] });
+        answerStatus(5);
+
+        expect(cartPage).toHaveBeenCalledOnce();
+        expect(checkout).toHaveBeenCalledOnce();
+        expect(cart.badgeCount()).toBe(2);
+
+        // Read again (after a change elsewhere): an empty cart shows no count.
+        cart.loadCustomerCart().subscribe();
+        cartRead(4).flush({ status: true, data: [] });
+        expect(cart.badgeCount()).toBe(0);
+      });
+
+      it('updates the badge at once when a row\'s quantity changes or it is removed', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2), apiCartRow(71, 6, 1)]);
+        answerStatus(5);
+        answerStatus(6);
+        const [row70, row71] = cart.items();
+
+        cart.setItemQuantity(row70!, 4);
+        expect(cart.badgeCount()).toBe(5);
+        cart.removeItem(row71!);
+        expect(cart.badgeCount()).toBe(4);
+      });
+
+      it('shows only the new customer\'s count after logout and another customer\'s login', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2)]);
+        answerStatus(5);
+        signOut();
+
+        signIn(7, 8, [apiCartRow(90, 6, 1, 7)]);
+        answerStatus(6);
+
+        expect(cart.badgeCount()).toBe(1);
+        expect(cart.items().map((row) => row.apiDetails?.customerId)).toEqual([7]);
+      });
+
+      it('drops a read still running at logout or when another customer signs in', () => {
+        startSession(4);
+        signOut();
+        expect(cartRead(4).cancelled).toBe(true);
+
+        startSession(4);
+        startSession(7, 8);
+        expect(cartRead(4).cancelled).toBe(true);
+        cartRead(7).flush({ status: true, data: [apiCartRow(90, 6, 1, 7)] });
+        answerStatus(6);
+
+        expect(cart.badgeCount()).toBe(1);
+      });
+
+      it('keeps the badge as it is when the read fails, and reads again when a page asks', () => {
+        cart.addGuestItem({
+          product: { ...productById(catalog, '10'), price: 75000 }, quantity: 1,
+          guest: { variantId: null, sellerId: 9, sizeId: null, unitPrice: 75000, addedAt: 1 },
+        });
+        startSession(4);
+        cartRead(4).flush('Server error', { status: 500, statusText: 'Server Error' });
+        expect(cart.badgeCount()).toBe(1);
+
+        const failed = vi.fn();
+        cart.loadCustomerCart().subscribe({ error: failed });
+        cartRead(4).flush({ status: true, data: [apiCartRow(70, 5, 2)] });
+        answerStatus(5);
+
+        expect(failed).not.toHaveBeenCalled();
+        expect(cart.badgeCount()).toBe(3);
+      });
+
+      it('reads no cart for a guest or a Seller', () => {
+        TestBed.tick();
+        http.expectNone((request) => request.url.endsWith('/shopping_cart/get'));
+
+        startSession(9, 9, 'SELLER');
+        http.expectNone((request) => request.url.endsWith('/shopping_cart/get'));
+        expect(cart.badgeCount()).toBe(0);
+      });
     });
   });
 });

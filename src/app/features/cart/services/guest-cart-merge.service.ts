@@ -60,19 +60,21 @@ export class GuestCartMergeService {
     if (customerId === undefined) {
       return throwError(() => new Error('A valid customer ID is unavailable. Sign in again to load your cart.'));
     }
-    this.running = this.shoppingCart.getCart(customerId).pipe(
+    // CHANGED: the first read is CartService.loadCustomerCart (shared with the read sign-in starts; it also puts the
+    // rows in the cart), so signing in and opening the cart send one shopping_cart/get.
+    this.running = this.cart.loadCustomerCart().pipe(
       switchMap((existing) => {
-        const guestRows = this.cart.guestItems();
-        if (!guestRows.length) {
-          this.cart.mergeFetchedItems(existing);
-          return of(NOTHING_TO_MOVE);
+        if (this.auth.customerId() !== customerId) {
+          return throwError(() => new Error('The signed-in customer changed while the cart was loading.'));
         }
+        const guestRows = this.cart.guestItems();
+        if (!guestRows.length) return of(NOTHING_TO_MOVE);
         const result: GuestCartMergeResult = { moved: 0, alreadyInCart: [], failed: [] };
         return from(guestRows).pipe(
           concatMap((row) => this.moveRow(row, existing, result, customerId)),
           toArray(),
           switchMap(() => this.shoppingCart.getCart(customerId)),
-          tap((items) => this.cart.mergeFetchedItems(items)),
+          tap((items) => this.cart.mergeFetchedItems(items, customerId)),
           map(() => result),
         );
       }),
@@ -107,8 +109,11 @@ export class GuestCartMergeService {
     // CHANGED: with the row's image (the one the guest added it with), so the customer's cart keeps showing it.
     // CHANGED: as the Product View sends them: SELLER_ID only when the row has one (a product the Admin created has
     // none), PRODUCT_VARIANT_ID null for a main product (no variant).
-    return defer(() =>
-      this.shoppingCart.addItem({
+    return defer(() => {
+      if (this.auth.customerId() !== customerId) {
+        return throwError(() => new Error('The signed-in customer changed while the cart was loading.'));
+      }
+      return this.shoppingCart.addItem({
         PRODUCT_ID: Number(row.product.id),
         ...(guest.sellerId !== null ? { SELLER_ID: guest.sellerId } : {}),
         PRODUCT_VARIANT_ID: guest.variantId,
@@ -118,8 +123,8 @@ export class GuestCartMergeService {
         DISCOUNT: 0,
         TAX: 0,
         TOTAL_AMOUNT: guest.unitPrice * row.quantity,
-      }, cartImageChoice(row.product)),
-    ).pipe(
+      }, cartImageChoice(row.product));
+    }).pipe(
       tap(() => {
         result.moved += 1;
         this.cart.removeItem(row);

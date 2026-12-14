@@ -434,12 +434,10 @@ export class Cart {
 
     this.apiCartStatus.set('loading');
     this.apiCartError.set('');
+    // CHANGED: through CartService.loadCustomerCart, which shares the read the header badge started (one request).
     const load: Observable<GuestCartMergeResult | null> = this.cart.guestItems().length
       ? this.guestCartMerge.merge()
-      : this.shoppingCart.getCart(customerId).pipe(
-          tap((items) => this.cart.mergeFetchedItems(items)),
-          map(() => null),
-        );
+      : this.cart.loadCustomerCart().pipe(map(() => null));
     load.pipe(
       takeUntilDestroyed(this.destroyRef),
     ).subscribe({

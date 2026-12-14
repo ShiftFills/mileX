@@ -254,8 +254,9 @@
                 Reschedule
               </a></div>
             }
-            <!-- CHANGED: done once every product of the order was requested on this page. -->
-            <div class="col-12" [class.col-sm-6]="s.actions?.reschedule"><app-button class="tracking-return-button" variant="outline-danger" size="small" [disabled]="allReturnsRequested()" (clicked)="openReturnRequest()">
+            <!-- CHANGED: done once every product of the order was requested on this page; disabled until a product of
+                 the order is delivered (returnAvailable). -->
+            <div class="col-12" [class.col-sm-6]="s.actions?.reschedule"><app-button class="tracking-return-button" variant="outline-danger" size="small" [disabled]="allReturnsRequested() || !returnAvailable()" (clicked)="openReturnRequest()">
               <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="m3.8 3.8 8.4 8.4" /></svg>
               {{ allReturnsRequested() ? 'Return Requested' : 'Cancel / Return' }}
             </app-button></div>

@@ -5,7 +5,9 @@ import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from './auth.service';
 import { ProductCatalogService } from './product-catalog.service';
 import { StorageService } from './storage.service';
-import { take } from 'rxjs';
+// CHANGED: the customer's cart is read here (loadCustomerCart).
+import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
+import { Observable, ReplaySubject, Subscription, finalize, share, take, tap, throwError } from 'rxjs';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -98,6 +100,14 @@ export class CartService {
   private readonly catalog = inject(ProductCatalogService);
   // CHANGED (new): signing out keeps the cart; signing in keeps only what belongs to that account.
   private readonly auth = inject(AuthService);
+  // CHANGED (new): the signed-in customer's cart is read at start and at each sign-in (loadCustomerCart).
+  private readonly shoppingCart = inject(ShoppingCartService);
+  /** The shopping_cart/get read in flight, shared by every caller for the same CUSTOMER_ID (one request). */
+  // CHANGED (new)
+  private customerCartRead: { customerId: number; request: Observable<CartItem[]> } | null = null;
+  /** The read this service started for the session; dropped at sign-out or when another customer signs in. */
+  // CHANGED (new)
+  private sessionCartRead: Subscription | null = null;
   private readonly _items = signal<CartItem[]>([]);
   private readonly _savedItems = signal<CartItem[]>([]);
   /** Saved cart rows (ID and quantity) from storage, restored once a page loads the catalog. */
@@ -143,9 +153,15 @@ export class CartService {
   // CHANGED (new): the catalog is no longer loaded on every page just to restore the cart for this badge.
   readonly badgeCount = computed(() => {
     if (this.localItemsLoaded()) return this.count();
+    const customerId = this.auth.customerId();
     const cartProductIds = new Set(this._items().map((item) => item.product.id));
     return this.storedItems.reduce(
-      (sum, { id, quantity }) => (cartProductIds.has(id) ? sum : sum + quantity),
+      (sum, { id, quantity, customerRow, localCustomerId }) =>
+        (customerId !== undefined &&
+          (customerRow || (localCustomerId !== undefined && localCustomerId !== customerId))) ||
+        cartProductIds.has(id)
+          ? sum
+          : sum + quantity,
       this.count(),
     );
   });
@@ -188,14 +204,26 @@ export class CartService {
       // CHANGED: with the guest's rows (kept as they are).
       const localItems: CartItem[] = [
         ...this.guestItems(),
-        ...this.storedItems.flatMap(({ id, quantity }) => {
+        ...this.storedItems.flatMap(({ id, quantity, customerRow, localCustomerId }) => {
+          const currentCustomerId = this.auth.customerId();
+          if (
+            currentCustomerId !== undefined &&
+            (customerRow || (localCustomerId !== undefined && localCustomerId !== currentCustomerId))
+          ) return [];
           const product = products.get(id);
-          return product ? [{ product, quantity: Math.min(quantity, this.maxQuantity(product)) }] : [];
+          if (!product) return [];
+          return [{
+            product,
+            quantity: Math.min(quantity, this.maxQuantity(product)),
+            ...(localCustomerId !== undefined ? { localCustomerId } : {}),
+          }];
         }),
       ];
       this.localItemsLoaded.set(true);
       this.save(
-        this.fetchedItems ? this.mergeFetchedAndLocalItems(this.fetchedItems, localItems) : localItems,
+        this.fetchedItems
+          ? this.mergeFetchedAndLocalItems(this.fetchedItems, localItems, this.auth.customerId())
+          : localItems,
       );
     });
   }
@@ -223,12 +251,22 @@ export class CartService {
     const existing = items.find((item) => item.product.id === product.id);
     const nextQuantity = (existing?.quantity ?? 0) + quantity;
     if (nextQuantity > this.maxQuantity(product)) return;
+    const customerId = this.auth.customerId();
     this.save(
       existing
         ? items.map((item) =>
-            item.product.id === product.id ? { ...item, quantity: nextQuantity } : item,
+            item.product.id === product.id
+              ? { ...item, quantity: nextQuantity, ...(customerId !== undefined ? { localCustomerId: customerId } : {}) }
+              : item,
           )
-        : [...items, { product, quantity: nextQuantity }],
+        : [
+            ...items,
+            {
+              product,
+              quantity: nextQuantity,
+              ...(customerId !== undefined ? { localCustomerId: customerId } : {}),
+            },
+          ],
     );
   }
 
@@ -302,26 +340,63 @@ export class CartService {
     this.save(this._items().filter((row) => !(row.guest !== undefined && guestRowKey(row) === key)));
   }
 
+  /**
+   * Reads the signed-in customer's cart (shopping_cart/get) into the cart, so the header badge and every page show it.
+   * Called at start (a reload) and at each sign-in, and by the pages that open on the cart. A read already running for
+   * the same CUSTOMER_ID is shared, never sent twice; a reply for a customer who is no longer signed in is ignored
+   * (mergeFetchedItems). A read after an add, a removal or a quantity change must see that change, so those keep
+   * their own shopping_cart/get.
+   */
+  // CHANGED (new): the cart used to be read only by the pages that show it (Cart, checkout), so after a reload the
+  // header badge left out the customer's rows on every other page.
+  loadCustomerCart(): Observable<CartItem[]> {
+    const customerId = this.auth.customerId();
+    if (customerId === undefined) {
+      return throwError(() => new Error('A valid customer ID is unavailable. Sign in again to load your cart.'));
+    }
+    const running = this.customerCartRead;
+    if (running?.customerId === customerId) return running.request;
+    const request: Observable<CartItem[]> = this.shoppingCart.getCart(customerId).pipe(
+      tap((items) => this.mergeFetchedItems(items, customerId)),
+      finalize(() => {
+        if (this.customerCartRead?.request === request) this.customerCartRead = null;
+      }),
+      share({ connector: () => new ReplaySubject<CartItem[]>(1), resetOnRefCountZero: true }),
+    );
+    this.customerCartRead = { customerId, request };
+    return request;
+  }
+
   // CHANGED: rows of products already known to be delisted are marked at once; the others are looked up.
   // CHANGED: a row kept at sign-out that is in this customer's cart again is dropped (shown once, as the cart's row).
-  mergeFetchedItems(fetched: CartItem[]): void {
+  mergeFetchedItems(fetched: CartItem[], requestedCustomerId?: number): void {
+    if (requestedCustomerId !== undefined && requestedCustomerId !== this.auth.customerId()) return;
     const items = this.markDelisted(fetched);
     const activeItems = items.filter((item) => !item.apiDetails?.saveForLater);
     this._savedItems.set(this.uniqueByCartId(items.filter((item) => item.apiDetails?.saveForLater)));
     this.fetchedItems = activeItems;
-    const customerId = this.auth.customerId();
+    const customerId = requestedCustomerId ?? this.auth.customerId();
     const inCart = new Set(activeItems.map(customerRowKey));
     const before = this._items();
     const localItems = before.filter((item) =>
       !item.apiDetails &&
-      !(item.guest?.fromCustomerId !== undefined && item.guest.fromCustomerId === customerId && inCart.has(guestRowKey(item))));
+      (requestedCustomerId === undefined ||
+        item.guest !== undefined ||
+        item.localCustomerId === undefined ||
+        item.localCustomerId === requestedCustomerId) &&
+      !(
+        item.guest?.fromCustomerId !== undefined &&
+        item.guest.fromCustomerId === customerId &&
+        inCart.has(guestRowKey(item))
+      ));
     if (!this.localItemsLoaded()) {
-      // CHANGED: a guest's rows stay (they are moved into the cart by GuestCartMergeService, not dropped).
-      const guestItems = localItems.filter((item) => item.guest !== undefined);
-      this._items.set([...activeItems, ...guestItems]);
-      if (guestItems.length !== before.filter((item) => item.guest !== undefined).length) this.storeGuestItems(guestItems);
+      this._items.set(this.mergeFetchedAndLocalItems(activeItems, localItems, requestedCustomerId));
+      const keptGuestItems = this.guestItems();
+      if (keptGuestItems.length !== before.filter((item) => item.guest !== undefined).length) {
+        this.storeGuestItems(keptGuestItems);
+      }
     } else {
-      this.save(this.mergeFetchedAndLocalItems(activeItems, localItems));
+      this.save(this.mergeFetchedAndLocalItems(activeItems, localItems, requestedCustomerId));
     }
     this.checkProductStatuses(activeItems);
   }
@@ -394,17 +469,32 @@ export class CartService {
    *   a reload or a browser restart. They go back into the cart when that customer signs in again
    *   (GuestCartMergeService; a row the cart already has is not added twice). Rows saved for later are the account's
    *   and are no longer shown.
-   * - Signed in: rows kept from another customer's cart leave this device's cart (they are still in that customer's
-   *   own cart), so they never reach this account. A guest's own rows stay, as before.
+   * - Signed in: server rows are loaded for that customer's CUSTOMER_ID only. Cached server rows for other customer
+   *   IDs are not restored; a guest's own rows stay, as before.
+   * - A customer's cart is read at once (loadCustomerCart), also after a reload, so the header badge does not wait for
+   *   the Cart page. A failed read leaves the badge as it is (the Cart page reads again and shows the error). The read
+   *   of a previous session is dropped.
    */
   // CHANGED (new)
+  // CHANGED: reads the customer's cart (it was read only when a page that shows the cart opened).
   private onSessionChange(signedIn: boolean, customerId: number | undefined): void {
+    this.sessionCartRead?.unsubscribe();
+    this.sessionCartRead = null;
     if (signedIn) {
       const items = this._items();
-      const own = items.filter((item) => item.guest?.fromCustomerId === undefined || item.guest.fromCustomerId === customerId);
-      if (own.length !== items.length) {
-        this._items.set(own);
-        this.storeGuestItems(own);
+      const own = items.filter((item) =>
+        item.guest
+          ? item.guest.fromCustomerId === undefined || item.guest.fromCustomerId === customerId
+          : !item.apiDetails &&
+            (item.localCustomerId === undefined || item.localCustomerId === customerId),
+      );
+      this._items.set(own);
+      this._savedItems.set([]);
+      this.fetchedItems = null;
+      this.storeGuestItems(own);
+      this.retainStoredItemsForCustomer(customerId);
+      if (customerId !== undefined) {
+        this.sessionCartRead = this.loadCustomerCart().subscribe({ error: () => undefined });
       }
       return;
     }
@@ -431,7 +521,12 @@ export class CartService {
     const keptProductIds = new Set(kept.map((item) => item.product.id));
     this.save([
       ...kept,
-      ...items.filter((item) => !item.apiDetails && (item.guest !== undefined || !keptProductIds.has(item.product.id))),
+      ...items.filter(
+        (item) =>
+          !item.apiDetails &&
+          item.localCustomerId === undefined &&
+          (item.guest !== undefined || !keptProductIds.has(item.product.id)),
+      ),
     ]);
     // Rows saved on this device that no page has restored yet stay saved (without the customer's).
     if (!this.localItemsLoaded() && this.storedItems.length) {
@@ -449,13 +544,36 @@ export class CartService {
   private mergeFetchedAndLocalItems(
     fetchedItems: CartItem[],
     localItems: CartItem[],
+    customerId?: number,
   ): CartItem[] {
     const fetchedProductIds = new Set(fetchedItems.map((item) => item.product.id));
-    // CHANGED: a guest's rows are always kept (GuestCartMergeService moves them, or drops one already in the cart).
     return [
       ...fetchedItems,
-      ...localItems.filter((item) => item.guest !== undefined || !fetchedProductIds.has(item.product.id)),
+      ...localItems.filter(
+        (item) =>
+          item.guest !== undefined ||
+          ((customerId === undefined ||
+            item.localCustomerId === undefined ||
+            item.localCustomerId === customerId) &&
+            !fetchedProductIds.has(item.product.id)),
+      ),
     ];
+  }
+
+  private retainStoredItemsForCustomer(customerId: number | undefined): void {
+    const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
+    if (!Array.isArray(stored)) {
+      this.storedItems = [];
+      return;
+    }
+    const owned = stored.filter((entry) => {
+      if (!isRecord(entry)) return false;
+      const details = entry['apiDetails'];
+      if (isRecord(details)) return Number(details['customerId']) === customerId;
+      return entry['localCustomerId'] === undefined || Number(entry['localCustomerId']) === customerId;
+    });
+    this.storage.set(STORAGE_KEYS.cart, owned);
+    this.storedItems = this.readStoredItems();
   }
 
   /** A guest's rows saved in storage (STORAGE_KEYS.guestCart); invalid entries are skipped. */
@@ -491,11 +609,21 @@ export class CartService {
   }
 
   // CHANGED: `customerRow`: the entry is a customer's row (shopping_cart/get), which sign-out keeps as a guest row.
-  private readStoredItems(): { id: string; quantity: number; customerRow: boolean }[] {
+  private readStoredItems(): {
+    id: string;
+    quantity: number;
+    customerRow: boolean;
+    localCustomerId?: number;
+  }[] {
     const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
     if (!Array.isArray(stored)) return [];
 
-    return stored.flatMap((entry): { id: string; quantity: number; customerRow: boolean }[] => {
+    return stored.flatMap((entry): {
+      id: string;
+      quantity: number;
+      customerRow: boolean;
+      localCustomerId?: number;
+    }[] => {
       if (!isRecord(entry) || !isRecord(entry['product'])) return [];
 
       const id = entry['product']['id'];
@@ -509,7 +637,12 @@ export class CartService {
         return [];
       }
 
-      return [{ id, quantity, customerRow: isRecord(entry['apiDetails']) }];
+      return [{
+        id,
+        quantity,
+        customerRow: isRecord(entry['apiDetails']),
+        ...(isPositiveId(entry['localCustomerId']) ? { localCustomerId: entry['localCustomerId'] } : {}),
+      }];
     });
   }
 }

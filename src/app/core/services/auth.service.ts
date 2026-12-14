@@ -507,10 +507,15 @@ export class AuthService {
   // CHANGED: `credentials`, this login's cookie key and refresh token (each tab keeps its own; a session set without them
   // has none, so an older login's are dropped).
   setSession(user: User, token: string, credentials: SessionCredentials = {}): void {
-    // A different person is signing in: drop the previous person's cart, wishlist and addresses.
+    // A different user or customer account is signing in: drop the previous account's personal data.
     const previousUserId = this.userId();
+    const previousCustomerId = this.customerId();
     const nextUserId = idFromClaims(claimsFromToken(token), USER_ID_CLAIMS);
-    if (previousUserId !== undefined && previousUserId !== nextUserId) {
+    const nextCustomerId = idFromClaims(claimsFromToken(token), CUSTOMER_ID_CLAIMS);
+    if (
+      (previousUserId !== undefined && previousUserId !== nextUserId) ||
+      (previousCustomerId !== undefined && previousCustomerId !== nextCustomerId)
+    ) {
       this.clearUserData();
     }
 

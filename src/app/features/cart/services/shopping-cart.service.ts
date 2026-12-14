@@ -390,6 +390,9 @@ export class ShoppingCartService {
     if (!details) {
       return throwError(() => new Error('This item is not in the saved shopping cart, so it cannot be deleted through the API.'));
     }
+    if (this.auth.customerId() !== details.customerId) {
+      return throwError(() => new Error('This cart item does not belong to the signed-in customer.'));
+    }
     // CHANGED: PRODUCT_VARIANT_ID only for a row with a variant. It was always sent, so a row without one sent NaN and
     // Remove failed with "Cart, product, seller and customer IDs must be positive safe integers." before any request.
     const variantId = details.variant?.id;

@@ -607,7 +607,8 @@ export class AddProduct implements OnInit {
         this.cancel();
         this.saved.set(true);
         this.toast.showSuccess(message);
-        void this.addProductRouter.navigateByUrl(APP_ROUTES.addProduct);
+        // CHANGED: an added product opens All Products (it used to stay on Add Product); a failure stays here.
+        void this.addProductRouter.navigateByUrl(APP_ROUTES.allProducts);
       }),
       catchError((error: unknown) => {
         this.showErrorWhileSignedIn(this.productCatalog.getErrorMessage(error));
@@ -643,7 +644,8 @@ export class AddProduct implements OnInit {
         this.saved.set(true);
         this.insertResult.set(result);
         this.toast.showSuccess(result.message);
-        void this.addProductRouter.navigateByUrl(APP_ROUTES.addProduct);
+        // CHANGED: an added product opens All Products (it used to stay on Add Product); a failure stays here.
+        void this.addProductRouter.navigateByUrl(APP_ROUTES.allProducts);
       }),
       catchError((error: unknown) => {
         this.showErrorWhileSignedIn(this.mediaSaveErrorMessage(error));
