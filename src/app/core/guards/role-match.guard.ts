@@ -13,12 +13,19 @@ import { AuthService } from '../services/auth.service';
 // CHANGED: also Edit Products (`products/edit`, several products at once).
 const SELLER_ADMIN_PATH = /^(products(\/(all|new|variants|edit|[^/]+\/edit))?|orders|returns)$/;
 
+/**
+ * The landing page of a signed-in role: the Admin dashboard for an Admin, All Products for a Seller (the page Login
+ * and guestGuard open for a Seller too), the storefront Home for anyone else.
+ */
+// CHANGED: a Seller lands on All Products (was the Seller Dashboard). That page's guard sends a seller whose account is
+// not ACTIVE on to onboarding, which draws the storefront Home behind its dialog, so the Home logo, a reload of `/`
+// or the onboarding Cancel showed a Seller the Home screen (the user's report, 2026-12-15).
 function defaultRouteFor(userType: string | undefined): string {
   switch (userType?.trim().toUpperCase()) {
     case 'ADMIN':
       return APP_ROUTES.adminDashboard;
     case 'SELLER':
-      return APP_ROUTES.sellerDashboard;
+      return APP_ROUTES.allProducts;
     default:
       return APP_ROUTES.home;
   }
@@ -26,13 +33,14 @@ function defaultRouteFor(userType: string | undefined): string {
 
 /**
  * The storefront Home is for customers and visitors only. A signed-in Admin or Seller opening it (the URL, a reload
- * with a saved session, the logo or a Home link, a Cancel that goes to `/`) is sent to their own landing page
- * instead, before Home is shown: an Admin to the Admin dashboard, a Seller to the Seller Dashboard. Customers and
- * visitors see Home as before.
+ * with a saved session, back/forward, the logo or a Home link, a Cancel that goes to `/`) is sent to their own landing
+ * page instead, before Home is shown: an Admin to the Admin dashboard, a Seller to All Products. The role comes from
+ * the session (AuthService), which is restored before the first navigation. Customers and visitors see Home as before.
  */
 // CHANGED (new)
-// CHANGED: a signed-in Seller never sees Home either (the user's requirement, 2026-12-12); it goes to the Seller
-// Dashboard, whose own guard then opens the page for the seller's account status.
+// CHANGED: a signed-in Seller never sees Home either (the user's requirement, 2026-12-12).
+// CHANGED: a Seller goes to All Products (was the Seller Dashboard, which could lead on to onboarding and its Home
+// background; the user's requirement, 2026-12-15).
 export const storefrontHomeGuard: CanActivateFn = () => {
   const auth = inject(AuthService);
   const userType = auth.user()?.userType;

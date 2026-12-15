@@ -58,6 +58,14 @@ describe('CartImageChoiceService', () => {
     expect(service.apply(4, [row('7', '71')])[0].product.imageKey).toBe('variants/v71.png');
   });
 
+  // CHANGED (new): a variant whose images are only in product_variant/get IMAGES has no image in its cart row.
+  it('shows the chosen image on a variant line whose row has no image of its own', () => {
+    const WHITE = 'https://bucket.example/products/7/variants/71/images/white.png';
+    service.remember(4, { productId: 7, variantId: 71 }, { imageUrl: WHITE, imagePath: WHITE });
+    const bare = row('7', '71', undefined, { imageKey: undefined });
+    expect(images(service.apply(4, [bare]))).toEqual([{ imageKey: undefined, imagePath: WHITE, imageUrl: WHITE }]);
+  });
+
   it('keeps the newest 200 choices', () => {
     for (let id = 1; id <= 201; id++) service.remember(4, { productId: id, variantId: 1 }, { imageKey: `products/${id}.png` });
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.cartImages) ?? '{}') as Record<string, unknown>;

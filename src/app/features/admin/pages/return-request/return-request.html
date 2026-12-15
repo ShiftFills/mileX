@@ -26,15 +26,14 @@
       </div>
     }
   </section>
-  @if (!isSeller) {
-    @if (countLoadStatus() === 'loading') {
-      <div class="small text-muted mb-3" role="status">Loading return request counts…</div>
-    } @else if (countLoadStatus() === 'error') {
-      <div class="admin-list-filter-error mb-3" role="alert">
-        <span>{{ countLoadError() }}</span>
-        <button type="button" class="btn btn-link btn-sm" (click)="retryCounts()">Retry counts</button>
-      </div>
-    }
+  <!-- CHANGED: for Sellers too (they now load the counts). -->
+  @if (countLoadStatus() === 'loading') {
+    <div class="small text-muted mb-3" role="status">Loading return request counts…</div>
+  } @else if (countLoadStatus() === 'error') {
+    <div class="admin-list-filter-error mb-3" role="alert">
+      <span>{{ countLoadError() }}</span>
+      <button type="button" class="btn btn-link btn-sm" (click)="retryCounts()">Retry counts</button>
+    </div>
   }
 
   <section appCard class="admin-list-panel" aria-label="Return requests">

@@ -1113,6 +1113,43 @@ describe('ReturnRequest', () => {
       expect(root.querySelector('tbody')?.textContent).toContain('Pending');
     });
 
+    // CHANGED (new): the summary cards were left on '—' for Sellers (the count request was skipped).
+    it('loads the seller\'s return request counts with no seller ID (the token identifies the seller)', async () => {
+      orderService.getReturnRequestCounts.mockReturnValue(
+        of({ totalRequests: 4, pending: 1, inTransit: 1, approved: 2, rejected: 0 }),
+      );
+      await renderScreen();
+
+      expect(orderService.getReturnRequestCounts).toHaveBeenCalledOnce();
+      expect(orderService.getReturnRequestCounts).toHaveBeenCalledWith();
+      const values = Array.from(root.querySelectorAll('app-stat-card'), (card) => text(card.querySelector('.stat-card__value')));
+      // Total Requests, Pending, Approved, In Transit, Rejected.
+      expect(values).toEqual(['4', '1', '2', '1', '0']);
+      expect(root.textContent).not.toContain('Loading return request counts');
+    });
+
+    it('shows a seller\'s count error with Retry counts, and the counts after a retry', async () => {
+      orderService.getReturnRequestCounts
+        .mockReturnValueOnce(throwError(() => new Error('Return request counts could not be loaded.')))
+        .mockReturnValue(of({ totalRequests: 1, pending: 1, inTransit: 0, approved: 0, rejected: 0 }));
+      await renderScreen();
+
+      const alert = Array.from(root.querySelectorAll('[role="alert"]')).find((element) =>
+        element.textContent?.includes('Return request counts could not be loaded.'),
+      );
+      expect(alert).toBeTruthy();
+      expect(Array.from(root.querySelectorAll('app-stat-card .stat-card__value'), (value) => text(value))).toEqual(
+        ['—', '—', '—', '—', '—'],
+      );
+      buttonIn(alert!, 'Retry counts').click();
+      await settle();
+
+      expect(orderService.getReturnRequestCounts).toHaveBeenCalledTimes(2);
+      expect(orderService.getReturnRequestCounts).toHaveBeenLastCalledWith();
+      expect(text(root.querySelector('app-stat-card .stat-card__value'))).toBe('1');
+      expect(root.textContent).not.toContain('Return request counts could not be loaded.');
+    });
+
     it('uses whichever seller ID the logged-in seller resolves to', async () => {
       sellerOnboarding.getCurrentSellerId.mockReturnValue(of(57));
       await renderScreen();
@@ -1171,6 +1208,8 @@ describe('ReturnRequest', () => {
       expect(orderService.reviewReturnRequest).toHaveBeenCalledWith({ RETURN_ID: 2, RETURN_STATUS: 9, ACTION: 'APPROVED' });
       expect(orderService.getSellerReturnRequests).toHaveBeenCalledTimes(2);
       expect(orderService.getReturnRequests).not.toHaveBeenCalled();
+      // CHANGED: the seller's counts are read again too.
+      expect(orderService.getReturnRequestCounts).toHaveBeenCalledTimes(2);
     });
 
     it('shows an error with retry when the seller account cannot be resolved', async () => {

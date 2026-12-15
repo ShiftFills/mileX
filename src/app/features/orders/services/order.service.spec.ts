@@ -1120,6 +1120,35 @@ describe('OrderService', () => {
     http.expectNone((request) => request.url.endsWith('/return_request/get'));
   });
 
+  // CHANGED (new): Admin and Seller send the same parameterless request; the backend reads the seller from the token.
+  it('reads the return request counts with GET return_count/count and no seller ID or other parameters', () => {
+    let result: unknown;
+    service.getReturnRequestCounts().subscribe((counts) => (result = counts));
+
+    const request = http.expectOne((candidate) => candidate.url === 'https://api.example.test/api/return_count/count');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.params.keys()).toEqual([]);
+    expect(request.request.urlWithParams).not.toMatch(/SELLER/i);
+    expect(request.request.body).toBeNull();
+    request.flush({
+      success: true,
+      data: { TOTAL_REQUESTS: 6, PENDING: '1', IN_TRANSIT: 0, APPROVED: 5, REJECTED: 0 },
+    });
+
+    expect(result).toEqual({ totalRequests: 6, pending: 1, inTransit: 0, approved: 5, rejected: 0 });
+  });
+
+  it('fails the return request counts with the API message when it reports a failure', () => {
+    let failure: unknown;
+    service.getReturnRequestCounts().subscribe({ error: (error: unknown) => (failure = error) });
+
+    http
+      .expectOne((candidate) => candidate.url === 'https://api.example.test/api/return_count/count')
+      .flush({ success: false, message: 'Seller not found' });
+
+    expect((failure as Error).message).toBe('Seller not found');
+  });
+
   // CHANGED: Approve / Reject send { RETURN_ID, RETURN_STATUS, ACTION } with the current status ID and APPROVE /
   // REJECT (updateReturnRequestStatus, which sent RETURN_STATUS 'APPROVED' / 'REJECTED', is removed).
   it('reviews a return request with PUT { RETURN_ID, RETURN_STATUS, ACTION }', () => {

@@ -59,6 +59,12 @@ export interface CartApiDetails {
   totalAmount: number;
   saveForLater: boolean;
   variant?: CartVariantDetails;
+  /**
+   * PRODUCT_IMAGE when the row cannot show it by itself (the backend's "products/<id>/images/<file>" paths, which
+   * s3/images cannot sign): CartService shows the product's image from products/get (its IMAGES entry) instead.
+   */
+  // CHANGED (new)
+  productImagePath?: string;
 }
 
 export interface CartItem {

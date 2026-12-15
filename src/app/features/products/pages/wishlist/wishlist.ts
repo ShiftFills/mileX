@@ -14,11 +14,12 @@ import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { productCategoryLabel } from '@core/constants/product-categories';
 import { AuthService } from '@core/services/auth.service';
-import { PRODUCT_FALLBACK_IMAGE, ProductCatalogService } from '@core/services/product-catalog.service';
+import { PRODUCT_FALLBACK_IMAGE, ProductCatalogService, productMainImage } from '@core/services/product-catalog.service';
 import { CartService } from '@core/services/cart.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
 import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
+import { cartImageChoice } from '@features/cart/services/cart-image-choice.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 import { Alert } from '@shared/components/alert/alert';
 import { Card } from '@shared/components/card/card';
@@ -124,18 +125,8 @@ function needsProductImage(product: Product): boolean {
   );
 }
 
-/**
- * The main image of a products/get product for a wishlist row whose PRODUCT_IMAGE is `path`: the IMAGES entry stored
- * under that path (its IMAGE_URL), else the image the product listing shows for it. Null when it has none.
- */
-// CHANGED (new)
-function productMainImage(product: Product, path: string): ProductImageSource | null {
-  const stored = product.galleryImages?.find((image) => image.imagePath === path && (image.imageKey || image.imageUrl));
-  if (stored?.imageKey) return { imageKey: stored.imageKey };
-  if (stored?.imageUrl) return { imageUrl: stored.imageUrl };
-  if (product.imageKey) return { imageKey: product.imageKey };
-  return product.imageUrl && product.imageUrl !== PRODUCT_FALLBACK_IMAGE ? { imageUrl: product.imageUrl } : null;
-}
+// CHANGED: productMainImage (the main image of a products/get product for a row whose PRODUCT_IMAGE is a path) moved to
+// ProductCatalogService's file, so the cart rows use the same rule.
 
 /**
  * A row card whose PRODUCT_IMAGE the card cannot show itself (needsProductImage): the product's image from products/get
@@ -428,7 +419,8 @@ export class Wishlist {
               DISCOUNT: 0,
               TAX: 0,
               TOTAL_AMOUNT: unitPrice * MOVE_QUANTITY,
-            }),
+              // CHANGED (new): the cart row shows the card's image (the saved variant's own, else the product's).
+            }, cartImageChoice(entry.product)),
           ),
           tap(() => (added = true)),
           switchMap(() => this.wishlist.manage(productId, variantId, 'REMOVE')),

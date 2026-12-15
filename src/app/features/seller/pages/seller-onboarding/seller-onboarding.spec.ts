@@ -1871,3 +1871,57 @@ describe('SellerOnboarding Account Type dropdown (rendered)', () => {
     expect(accountTypeSelect().value).toBe('1');
   });
 });
+
+// CHANGED (new): the storefront Home is drawn behind the dialog for a visitor or customer on /sell, never for a signed-in
+// Seller (/seller/onboarding): the user's report, 2026-12-15 (Edit Seller Details over the Home page).
+describe('SellerOnboarding storefront background', () => {
+  function render(session: { authenticated: boolean; userType?: string }): HTMLElement {
+    TestBed.configureTestingModule({
+      imports: [SellerOnboarding],
+      providers: [
+        provideRouter([]),
+        {
+          provide: SellerOnboardingService,
+          useValue: {
+            getBusinessTypes: () => of([]),
+            getCountries: () => of([]),
+            getBankAccountTypes: () => of(ACCOUNT_TYPES),
+            getErrorMessage: () => 'Request failed',
+          },
+        },
+        { provide: ToastService, useValue: { showSuccess: vi.fn(), showError: vi.fn() } },
+        {
+          provide: AuthService,
+          useValue: { isAuthenticated: () => session.authenticated, userType: () => session.userType },
+        },
+      ],
+    });
+    // Home itself is not rendered here: its element shows whether the page asks for it.
+    TestBed.overrideComponent(SellerOnboarding, {
+      remove: { imports: [Home] },
+      add: { schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(SellerOnboarding);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('draws the storefront Home behind the dialog for a visitor', () => {
+    const page = render({ authenticated: false });
+    expect(page.querySelector('app-home.seller-onboarding__background')).not.toBeNull();
+    expect(page.querySelector('.seller-dialog')).not.toBeNull();
+  });
+
+  it('draws it for a signed-in customer on /sell', () => {
+    expect(render({ authenticated: true, userType: 'CUSTOMER' }).querySelector('app-home')).not.toBeNull();
+  });
+
+  it('never draws the Home screen for a signed-in Seller, only the dialog', () => {
+    for (const userType of ['SELLER', 'Seller']) {
+      TestBed.resetTestingModule();
+      const page = render({ authenticated: true, userType });
+      expect(page.querySelector('app-home'), userType).toBeNull();
+      expect(page.querySelector('.seller-dialog'), userType).not.toBeNull();
+    }
+  });
+});

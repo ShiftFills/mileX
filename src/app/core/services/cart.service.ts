@@ -1,12 +1,15 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FREE_SHIPPING_THRESHOLD } from '@core/constants/checkout';
-import { CartItem } from '@shared/models';
+import { CartItem, Product } from '@shared/models';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from './auth.service';
-import { ProductCatalogService } from './product-catalog.service';
+// CHANGED: isDisplayableImagePath and productMainImage (a cart row's product image from products/get).
+import { PRODUCT_FALLBACK_IMAGE, ProductCatalogService, isDisplayableImagePath, productMainImage } from './product-catalog.service';
 import { StorageService } from './storage.service';
 // CHANGED: the customer's cart is read here (loadCustomerCart).
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
+// CHANGED (new)
+import { withCartImage } from '@features/cart/services/cart-image-choice.service';
 import { Observable, ReplaySubject, Subscription, finalize, share, take, tap, throwError } from 'rxjs';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -15,6 +18,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isPositiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/**
+ * True when a cart row's product has an image the screens can show: an S3 key, an image URL other than the catalog's
+ * "no image" value, or a stored path they can show by itself (isDisplayableImagePath).
+ */
+// CHANGED (new)
+function showsOwnImage(product: Product): boolean {
+  return (
+    !!product.imageKey ||
+    (!!product.imageUrl && product.imageUrl !== PRODUCT_FALLBACK_IMAGE) ||
+    isDisplayableImagePath(product.imagePath)
+  );
 }
 
 /**
@@ -87,6 +103,44 @@ function guestRowFromCustomerRow(entry: unknown, addedAt: number): CartItem | nu
   });
 }
 
+/**
+ * One line of the cart as the Product View selects it: a product, its variant (null: the main product) and its size.
+ */
+// CHANGED (new): the Product View shows Go to Cart (and adds nothing again) when the cart already has the selection.
+export interface CartLine {
+  productId: string;
+  /** The PRODUCT_VARIANT_ID; null for the main product (no variant). */
+  variantId: string | null;
+  /** The SIZE sent with it (the variant's own size, or the size chosen from the size list); null without a size. */
+  sizeId: number | null;
+  /** That size's name, for a cart row that names its size (SIZE_NAME) without its ID. */
+  sizeName: string | null;
+  /** The size is the variant's own (each such variant is one colour and size), so the variant alone tells the line. */
+  sizeOfVariant: boolean;
+}
+
+/**
+ * True when a cart row is this line: a guest's row by its product, variant and size (guestRowKey's parts); a customer's
+ * row (not saved for later) by its product and variant, then its size as the guest cart merge compares it (SIZE_ID,
+ * else SIZE_NAME; a row that names no size is a line without one, or the line of a variant that has its own size).
+ * A row added by product only (no variant or size details) is never a line.
+ */
+// CHANGED (new)
+export function cartRowIsLine(row: CartItem, line: CartLine): boolean {
+  if (row.product.id !== line.productId) return false;
+  if (row.guest) {
+    const variantId = row.guest.variantId === null ? null : String(row.guest.variantId);
+    return variantId === line.variantId && row.guest.sizeId === line.sizeId;
+  }
+  const details = row.apiDetails;
+  if (!details || details.saveForLater) return false;
+  const variant = details.variant;
+  if ((variant?.id ?? null) !== line.variantId) return false;
+  if (variant?.sizeId !== undefined) return variant.sizeId === line.sizeId;
+  if (variant?.size) return line.sizeId !== null && variant.size === line.sizeName;
+  return line.sizeId === null || (line.sizeOfVariant && line.variantId !== null);
+}
+
 /** A customer's row in guestRowKey's form (product, variant, size), to find the guest row kept from it. */
 // CHANGED (new)
 function customerRowKey(item: CartItem): string {
@@ -110,6 +164,9 @@ export class CartService {
   private sessionCartRead: Subscription | null = null;
   private readonly _items = signal<CartItem[]>([]);
   private readonly _savedItems = signal<CartItem[]>([]);
+  /** The CUSTOMER_ID whose shopping_cart/get rows are in `items`; null until read, and again at each sign-in/out. */
+  // CHANGED (new)
+  private readonly readCustomerId = signal<number | null>(null);
   /** Saved cart rows (ID and quantity) from storage, restored once a page loads the catalog. */
   // CHANGED: a field (was a constructor local) so `count` can include rows that are not restored yet.
   // CHANGED: not readonly: sign-out takes the customer's rows out (they become guest rows instead).
@@ -124,6 +181,9 @@ export class CartService {
   /** Product IDs whose status was asked for this session (or is being asked for). */
   // CHANGED (new)
   private readonly checkedProductIds = new Set<string>();
+  /** The products/get product of each cart product looked up this session (checkProductStatuses), by product ID. */
+  // CHANGED (new): its image is shown on a row that has none it can show by itself (withProductImages).
+  private readonly lookedUpProducts = new Map<string, Product>();
 
   /** Active cart rows only. Rows saved for later live in `savedItems` and never reach totals. */
   readonly items = this._items.asReadonly();
@@ -168,6 +228,15 @@ export class CartService {
   readonly hasUnavailableItems = computed(() =>
     this._items().some((item) => !item.product.inStock),
   );
+  /**
+   * True once the signed-in customer's cart has been read (shopping_cart/get), so `hasLine` knows their own rows; false
+   * for a guest, and until that read (or a later one) is in.
+   */
+  // CHANGED (new)
+  readonly customerCartLoaded = computed(() => {
+    const customerId = this.auth.customerId();
+    return customerId !== undefined && this.readCustomerId() === customerId;
+  });
   // CHANGED: delisted products are left out (purchasableItems).
   readonly subtotal = computed(() =>
     this.purchasableItems().reduce((sum, item) => sum + item.product.price * item.quantity, 0),
@@ -292,6 +361,22 @@ export class CartService {
     );
   }
 
+  /**
+   * True when the cart has this line: one of the signed-in customer's rows or a guest's row (cartRowIsLine). Reads the
+   * `items` signal, so a computed that calls it follows every change of the cart. Never another customer's rows: they
+   * are dropped at sign-in (onSessionChange) and a read for another customer is ignored (mergeFetchedItems).
+   */
+  // CHANGED (new)
+  hasLine(line: CartLine): boolean {
+    return this._items().some((row) => cartRowIsLine(row, line));
+  }
+
+  /** The signed-in customer's own row (shopping_cart/get, with its CART_ID) of this line, if the cart has one. */
+  // CHANGED (new)
+  customerRowOf(line: CartLine): CartItem | undefined {
+    return this._items().find((row) => row.apiDetails !== undefined && cartRowIsLine(row, line));
+  }
+
   // ---- CHANGED (new): a guest's rows ----
 
   /**
@@ -371,11 +456,14 @@ export class CartService {
   // CHANGED: a row kept at sign-out that is in this customer's cart again is dropped (shown once, as the cart's row).
   mergeFetchedItems(fetched: CartItem[], requestedCustomerId?: number): void {
     if (requestedCustomerId !== undefined && requestedCustomerId !== this.auth.customerId()) return;
-    const items = this.markDelisted(fetched);
+    // CHANGED: rows without an image they can show get their product's image when it was looked up already.
+    const items = this.markDelisted(this.withProductImages(fetched));
     const activeItems = items.filter((item) => !item.apiDetails?.saveForLater);
     this._savedItems.set(this.uniqueByCartId(items.filter((item) => item.apiDetails?.saveForLater)));
     this.fetchedItems = activeItems;
     const customerId = requestedCustomerId ?? this.auth.customerId();
+    // CHANGED (new): this customer's cart is known now (customerCartLoaded).
+    this.readCustomerId.set(customerId ?? null);
     const inCart = new Set(activeItems.map(customerRowKey));
     const before = this._items();
     const localItems = before.filter((item) =>
@@ -413,8 +501,11 @@ export class CartService {
    * looked up once per session (products/get?PRODUCT_ID=<id>, which also returns inactive products). A product
    * reported inactive marks its rows as delisted. A failed lookup leaves the rows as they are and is asked again on
    * the next cart load.
+   * The same answer gives the product's image to its rows that have none they can show (withProductImages): no other
+   * request is made for images.
    */
   // CHANGED (new)
+  // CHANGED: the product is kept for its image (lookedUpProducts).
   private checkProductStatuses(items: readonly CartItem[]): void {
     const productIds = [
       ...new Set(items.filter((item) => item.apiDetails !== undefined).map((item) => item.product.id)),
@@ -423,13 +514,39 @@ export class CartService {
       this.checkedProductIds.add(id);
       this.catalog.loadProductOffer(id).subscribe({
         next: (offer) => {
-          if (offer?.product.isActive !== false) return;
-          this.delistedProductIds.update((ids) => new Set(ids).add(id));
-          this.save(this.markDelisted(this._items()));
+          if (offer) this.lookedUpProducts.set(id, offer.product);
+          const delisted = offer?.product.isActive === false;
+          if (delisted) this.delistedProductIds.update((ids) => new Set(ids).add(id));
+          const items = this.withProductImages(this._items());
+          if (delisted || items !== this._items()) this.save(this.markDelisted(items));
+          const saved = this.withProductImages(this._savedItems());
+          if (saved !== this._savedItems()) this._savedItems.set(saved);
         },
         error: () => this.checkedProductIds.delete(id),
       });
     }
+  }
+
+  /**
+   * The customer's rows (shopping_cart/get) that have no image they can show by themselves, with their product's
+   * primary image from products/get (lookedUpProducts): the IMAGES entry stored under the row's PRODUCT_IMAGE, else the
+   * image the product listing shows. That is a variant without its own image (no VARIANT_IMAGE, none chosen at Add to
+   * Cart) and a product whose PRODUCT_IMAGE is a "products/<id>/images/<file>" path. A row with an image, a guest's row,
+   * and a product not looked up yet (or without an image) are unchanged: the row keeps its empty image box.
+   * Returns `items` itself when no row changed.
+   */
+  // CHANGED (new)
+  private withProductImages(items: CartItem[]): CartItem[] {
+    let changed = false;
+    const shown = items.map((item) => {
+      const looked = item.apiDetails ? this.lookedUpProducts.get(item.product.id) : undefined;
+      if (!looked || showsOwnImage(item.product)) return item;
+      const image = productMainImage(looked, item.apiDetails?.productImagePath ?? '');
+      if (!image) return item;
+      changed = true;
+      return { ...item, product: withCartImage(item.product, image) };
+    });
+    return changed ? shown : items;
   }
 
   /** Delisted products' rows: `isActive: false` and out of stock, so totals skip them and checkout is blocked. */
@@ -480,6 +597,8 @@ export class CartService {
   private onSessionChange(signedIn: boolean, customerId: number | undefined): void {
     this.sessionCartRead?.unsubscribe();
     this.sessionCartRead = null;
+    // CHANGED (new): the new session's cart is not read yet.
+    this.readCustomerId.set(null);
     if (signedIn) {
       const items = this._items();
       const own = items.filter((item) =>

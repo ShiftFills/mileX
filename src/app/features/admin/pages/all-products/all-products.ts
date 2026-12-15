@@ -154,8 +154,10 @@ function mapAdminProduct(product: Product): AdminProductRow {
     name: product.name,
     sku: product.sku || '—',
     ...(product.productCodeId ? { productCodeId: product.productCodeId } : {}),
-    category: product.category,
-    brand: product.brand ?? 'Unknown',
+    // CHANGED: the names (CATEGORY_NAME, BRAND_NAME; on the product, else its VARIANTS), '—' without one. It showed
+    // product.category / product.brand, which are built from the IDs ("category-1", "brand-1").
+    category: product.categoryName || '—',
+    brand: product.brandName || '—',
     price: formatPrice(product.price),
     stock: product.stockLeft ?? null,
     status:

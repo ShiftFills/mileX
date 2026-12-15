@@ -1,4 +1,7 @@
-<app-home class="seller-onboarding__background" aria-hidden="true" inert />
+<!-- CHANGED: the storefront Home behind the dialog only for a visitor or customer (/sell), never for a signed-in Seller. -->
+@if (showsStorefrontBackdrop()) {
+  <app-home class="seller-onboarding__background" aria-hidden="true" inert />
+}
 
 <main
   class="seller-onboarding"

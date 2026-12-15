@@ -375,10 +375,17 @@ export function mapProduct(value: unknown): Product | null {
     : galleryUrls.length ? galleryUrls : undefined;
   // CHANGED (new): the product's own IMAGES for the Product View's gallery (never a variant's image).
   const galleryImages = productGalleryImages(value['IMAGES'] ?? value['images']);
-  // CHANGED (new): optional display names; absent from the response today, so nothing changes until the API sends them.
-  const categoryName = productFieldText(value['CATEGORY_NAME']).trim();
+  // CHANGED (new): optional display names.
+  // CHANGED: products/get sends CATEGORY_NAME and BRAND_NAME on the product and on each of its VARIANTS; without the
+  // product's own, the first variant that has one gives it (the variants share the product's category and brand).
+  const variantRecords = Array.isArray(rawVariants) ? rawVariants.filter(isRecord) : [];
+  const displayName = (key: string): string =>
+    productFieldText(value[key]).trim() ||
+    variantRecords.map((variant) => productFieldText(variant[key]).trim()).find(Boolean) ||
+    '';
+  const categoryName = displayName('CATEGORY_NAME');
   const subCategoryName = productFieldText(value['SUB_CATEGORY_NAME']).trim();
-  const brandName = productFieldText(value['BRAND_NAME']).trim();
+  const brandName = displayName('BRAND_NAME');
   // CHANGED (new): an S3 image key from PRODUCT_IMAGE; legacy "uploads/..." paths are not included.
   const productImage = productFieldText(value['PRODUCT_IMAGE']).trim();
   const imageKey = isS3ImageKey(productImage) ? productImage : '';
@@ -487,6 +494,34 @@ function productGalleryImages(value: unknown): ProductGalleryImage[] {
     seen.add(id);
     return [image];
   });
+}
+
+/**
+ * True for a stored image path a screen can show by itself: an S3 key ("<folder>/<file name>", signed by s3/images),
+ * a full URL, or a legacy "uploads/..." path (served through /uploads). False for an empty value and for the
+ * backend's own "products/<id>/images/<file>" paths: s3/images answers 404 for them, and as a path they become a
+ * broken app-relative URL. Their public URL is the products/get IMAGES entry's IMAGE_URL (productMainImage).
+ */
+// CHANGED (new): the cart rows' PRODUCT_IMAGE (shopping_cart/get) is read by this rule.
+export function isDisplayableImagePath(path: string | null | undefined): boolean {
+  const value = path?.trim() ?? '';
+  return !!value && (isS3ImageKey(value) || /^(?:https?:|blob:|data:)/i.test(value) || /^\/?uploads\//i.test(value));
+}
+
+/**
+ * The main image of a products/get product whose PRODUCT_IMAGE is `path`: the IMAGES entry stored under that path (its
+ * S3 key or IMAGE_URL), else the image the product listing shows for it. Null when it has none.
+ */
+// CHANGED: moved here from the Wishlist screen, so the cart shows the same image for such a product; an empty `path`
+// (a row without PRODUCT_IMAGE) matches no IMAGES entry.
+export function productMainImage(product: Product, path: string): { imageKey?: string; imageUrl?: string } | null {
+  const stored = path
+    ? product.galleryImages?.find((image) => image.imagePath === path && (image.imageKey || image.imageUrl))
+    : undefined;
+  if (stored?.imageKey) return { imageKey: stored.imageKey };
+  if (stored?.imageUrl) return { imageUrl: stored.imageUrl };
+  if (product.imageKey) return { imageKey: product.imageKey };
+  return product.imageUrl && product.imageUrl !== PRODUCT_FALLBACK_IMAGE ? { imageUrl: product.imageUrl } : null;
 }
 
 /** The first of `fields` the record has a non-empty text or number in, trimmed ('' when none). */

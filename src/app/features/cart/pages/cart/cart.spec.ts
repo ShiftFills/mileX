@@ -19,6 +19,8 @@ function clearStorage(): void {
   localStorage.removeItem(STORAGE_KEYS.wishlist);
   localStorage.removeItem(STORAGE_KEYS.user);
   localStorage.removeItem(STORAGE_KEYS.accessToken);
+  // CHANGED (new): the images lines were added with (a test's choices must not reach the next test).
+  localStorage.removeItem(STORAGE_KEYS.cartImages);
   sessionStorage.removeItem(STORAGE_KEYS.user);
   sessionStorage.removeItem(STORAGE_KEYS.accessToken);
 }
@@ -462,6 +464,87 @@ describe('Cart', () => {
         .map((row) => row.querySelector('.cart-item__image')?.getAttribute('src'));
       expect(images).toEqual([signed(WHITE), signed(KEY)]);
       customerFixture.destroy();
+    });
+
+    // CHANGED (new): the reported row: dev product 4 "Wi-Fi 6 Router", variant 5, whose VARIANT_IMAGE is null (its images
+    // are only in product_variant/get IMAGES) and whose PRODUCT_IMAGE is the backend's "products/4/images/<uuid>.png".
+    describe('a variant whose cart row has no image of its own', () => {
+      const NESTED = 'products/4/images/ef802eac.png';
+      const MAIN_URL = 'https://bucket.example/products/4/images/ef802eac.png';
+      const WHITE_URL = 'https://bucket.example/products/4/variants/5/images/bd953f1b.png';
+      const ROUTER = 'Wi-Fi 6 Router';
+      const routerRow = cartRow({
+        CART_ID: 90, PRODUCT_ID: 4, PRODUCT_NAME: ROUTER, PRODUCT_CODE_SKU: 'SKU0004', PRODUCT_IMAGE: NESTED,
+        PRODUCT_VARIANT_ID: 5, VARIANT_ID: 5, VARIANT_NAME: 'Wi-Fi 6 Router White', VARIANT_IMAGE: null, CART_QUANTITY: 3,
+      });
+
+      /**
+       * Opens the Cart screen (signing the customer in first, unless `again`) and answers its shopping_cart/get with the
+       * router row; the product lookup is left open.
+       */
+      async function openRouterCart(again = false): Promise<{ customerFixture: ComponentFixture<Cart>; customerRoot: HTMLElement }> {
+        if (!again) signInCustomer();
+        const customerFixture = TestBed.createComponent(Cart);
+        customerFixture.detectChanges();
+        http.expectOne((req) => req.url.endsWith('/shopping_cart/get')).flush({ success: true, data: [routerRow] });
+        for (const request of http.match(WISHLIST_SYNC_URL)) request.flush({ status: true, data: [] });
+        await customerFixture.whenStable();
+        customerFixture.detectChanges();
+        return { customerFixture, customerRoot: customerFixture.nativeElement as HTMLElement };
+      }
+      /** products/get?PRODUCT_ID=4, the product lookup CartService makes for each cart product once per session. */
+      async function answerRouterLookup(customerFixture: ComponentFixture<Cart>): Promise<void> {
+        http.expectOne((req) => req.url.endsWith('/products/get') && req.params.get('PRODUCT_ID') === '4').flush({
+          status: true,
+          data: [{
+            PRODUCT_ID: 4, PRODUCT_NAME: ROUTER, SELLING_PRICE: '2799.00', IS_ACTIVE: 'ACTIVE', PRODUCT_IMAGE: NESTED,
+            IMAGES: [
+              { PRODUCT_IMAGE_ID: 5, IMAGE_PATH: 'products/4/images/083eba6b.png', IMAGE_URL: 'https://bucket.example/products/4/images/083eba6b.png' },
+              { PRODUCT_IMAGE_ID: 4, IMAGE_PATH: NESTED, IMAGE_URL: MAIN_URL },
+            ],
+          }],
+        });
+        await customerFixture.whenStable();
+        customerFixture.detectChanges();
+      }
+
+      it('shows the variant image it was added with, also when the Cart screen is opened again', async () => {
+        // Kept on this device by Add to Cart / Buy Now on the Product View (the selected variant's first image).
+        localStorage.setItem('milex.cartImages', JSON.stringify({
+          [`${CUSTOMER_ID}:4:5:`]: { imageUrl: WHITE_URL, imagePath: WHITE_URL, savedAt: 1 },
+        }));
+        const { customerFixture, customerRoot } = await openRouterCart();
+        expect(imageOf(customerRoot, ROUTER)?.getAttribute('src')).toBe(WHITE_URL);
+        await answerRouterLookup(customerFixture);
+        expect(imageOf(customerRoot, ROUTER)?.getAttribute('src')).toBe(WHITE_URL);
+        expect(imageRequests()).toHaveLength(0);
+        customerFixture.destroy();
+
+        const { customerFixture: again, customerRoot: againRoot } = await openRouterCart(true);
+        http.expectNone((req) => req.params.has('PRODUCT_ID'));
+        expect(imageOf(againRoot, ROUTER)?.getAttribute('src')).toBe(WHITE_URL);
+        again.destroy();
+      });
+
+      it("shows the product's primary image without one, from the product lookup the cart already makes", async () => {
+        const { customerFixture, customerRoot } = await openRouterCart();
+        // Until the lookup answers: the empty image box, never a broken "/products/4/images/…" URL.
+        expect(imageOf(customerRoot, ROUTER)?.tagName).toBe('SPAN');
+        expect(customerRoot.querySelector(`img[src="/${NESTED}"]`)).toBeNull();
+
+        await answerRouterLookup(customerFixture);
+        // The IMAGES entry stored under PRODUCT_IMAGE (not the first one); no S3 signing request.
+        expect(imageOf(customerRoot, ROUTER)?.getAttribute('src')).toBe(MAIN_URL);
+        expect(imageRequests()).toHaveLength(0);
+        customerFixture.destroy();
+
+        // Back on the Cart screen: shown at once, without asking for the product again.
+        const { customerFixture: again, customerRoot: againRoot } = await openRouterCart(true);
+        http.expectNone((req) => req.params.has('PRODUCT_ID'));
+        expect(imageOf(againRoot, ROUTER)?.getAttribute('src')).toBe(MAIN_URL);
+        expect(againRoot.querySelector('.cart-items img[src="./images/latest-gadgets.svg"]')).toBeNull();
+        again.destroy();
+      });
     });
 
     // CHANGED (new): a line shows the image the customer had in the Product View's big image when they added it.

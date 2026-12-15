@@ -1081,6 +1081,38 @@ describe('ProductCatalogService', () => {
     expect(catalog.products()[1]).not.toHaveProperty('brandName');
   });
 
+  // CHANGED (new): products/get also sends the names inside VARIANTS.
+  it('takes CATEGORY_NAME and BRAND_NAME from the first variant that has them when the product has none', () => {
+    catalog.load();
+    http.expectOne((request) => request.url.endsWith('/products/get')).flush({
+      status: 'SUCCESS',
+      data: [
+        {
+          PRODUCT_ID: 5, PRODUCT_NAME: 'Shirt', SELLING_PRICE: '799.00', CATEGORY_ID: 3, BRAND_ID: 7,
+          CATEGORY_NAME: null, BRAND_NAME: ' ',
+          VARIANTS: [
+            { VARIANT_ID: 1, SELLING_PRICE: '799.00', CATEGORY_NAME: '', BRAND_NAME: null },
+            { VARIANT_ID: 2, SELLING_PRICE: '899.00', CATEGORY_NAME: ' Fashion ', BRAND_NAME: 'MileX' },
+            { VARIANT_ID: 3, SELLING_PRICE: '999.00', CATEGORY_NAME: 'Other', BRAND_NAME: 'Other' },
+          ],
+        },
+        // The product's own names win over its variants'.
+        {
+          PRODUCT_ID: 6, PRODUCT_NAME: 'Laptop', SELLING_PRICE: '799.00', CATEGORY_NAME: 'Electronics', BRAND_NAME: 'Lenovo',
+          VARIANTS: [{ VARIANT_ID: 4, SELLING_PRICE: '799.00', CATEGORY_NAME: 'Other', BRAND_NAME: 'Other' }],
+        },
+        { PRODUCT_ID: 7, PRODUCT_NAME: 'Mug', SELLING_PRICE: '99.00', VARIANTS: [{ VARIANT_ID: 5, SELLING_PRICE: '99.00' }] },
+      ],
+    });
+
+    expect(catalog.products()[0]).toMatchObject({
+      category: 'category-3', brand: 'brand-7', categoryName: 'Fashion', brandName: 'MileX',
+    });
+    expect(catalog.products()[1]).toMatchObject({ categoryName: 'Electronics', brandName: 'Lenovo' });
+    expect(catalog.products()[2]).not.toHaveProperty('categoryName');
+    expect(catalog.products()[2]).not.toHaveProperty('brandName');
+  });
+
   it('loads a paginated product page with LIMIT and OFFSET and maps API metadata', () => {
     let response: unknown;
     catalog.loadPage(3, 5).subscribe((page) => (response = page));

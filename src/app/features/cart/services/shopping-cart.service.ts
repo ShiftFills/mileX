@@ -6,6 +6,8 @@ import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
 // CHANGED (new): PRODUCT_IMAGE can be an S3 key ("products/<file>"), shown through the S3 image API.
 import { isS3ImageKey } from '@core/services/s3-image.service';
+// CHANGED (new): which PRODUCT_IMAGE values a row can show by itself.
+import { isDisplayableImagePath } from '@core/services/product-catalog.service';
 // CHANGED (new): a row's VARIANT_IMAGE is read like the product page reads it (S3 key, or a legacy file name).
 import { variantImageSource } from '@features/products/components/product-variant-selector/product-variant-selector';
 // CHANGED (new): the image the customer added each line with (the Product View's big image).
@@ -72,24 +74,33 @@ function imageUrl(value: unknown): string {
 }
 
 /**
- * The image of a cart row: a variant uses only its own VARIANT_IMAGE; a main-product row uses PRODUCT_IMAGE. An S3 key
- * is kept as `imageKey` (the page loads its signed URL, `imageUrl` is then the stock placeholder); otherwise it is a
- * storefront URL. A variant without an image uses the placeholder rather than the product's image.
+ * The image of a cart row: a variant's own VARIANT_IMAGE when it has one, else the product's primary image
+ * (PRODUCT_IMAGE), which is also the image of a main-product row. An S3 key is kept as `imageKey` (the page loads its
+ * signed URL; `imageUrl` is then the "no image" value, which is never shown); a full URL or a legacy "uploads/..." path
+ * is a storefront URL. A PRODUCT_IMAGE no screen can show by itself (the backend's "products/<id>/images/<file>" paths,
+ * see isDisplayableImagePath) is returned as `productImagePath`: CartService shows that product's products/get image
+ * instead. A row with no image at all keeps its empty image box.
  */
 // CHANGED (new): the rows showed PRODUCT_IMAGE only, so every variant of a product showed the product's image.
-function rowImage(record: Record<string, unknown>, hasVariant: boolean): { imageKey?: string; imageUrl: string } {
-  const variantImage = variantImageSource({ imagePath: text(record['VARIANT_IMAGE']) ?? '' });
+// CHANGED: a variant without its own image shows the product's primary image (it showed an empty box), and a
+// "products/<id>/images/<file>" PRODUCT_IMAGE is no longer turned into a broken "/products/<id>/images/…" URL.
+function rowImage(
+  record: Record<string, unknown>,
+  hasVariant: boolean,
+): { imageKey?: string; imageUrl: string; productImagePath?: string } {
   if (hasVariant) {
+    const variantImage = variantImageSource({ imagePath: text(record['VARIANT_IMAGE']) ?? '' });
     if (variantImage.imageKey) return { imageKey: variantImage.imageKey, imageUrl: FALLBACK_IMAGE };
     if (variantImage.imageUrl) return { imageUrl: variantImage.imageUrl };
-    return { imageUrl: FALLBACK_IMAGE };
   }
-  // CHANGED (new): an S3 key is kept as imageKey (the page loads its signed URL) instead of being turned into
-  // the broken relative URL "/products/<file>". Legacy paths ("uploads/products/...") keep their URL as before.
+  // An S3 key is kept as imageKey (the page loads its signed URL) instead of being turned into the broken relative URL
+  // "/products/<file>". Legacy paths ("uploads/products/...") keep their URL as before.
   const productImage = text(record['PRODUCT_IMAGE']);
-  return productImage && isS3ImageKey(productImage)
-    ? { imageKey: productImage, imageUrl: FALLBACK_IMAGE }
-    : { imageUrl: imageUrl(productImage) };
+  if (!productImage) return { imageUrl: FALLBACK_IMAGE };
+  if (isS3ImageKey(productImage)) return { imageKey: productImage, imageUrl: FALLBACK_IMAGE };
+  return isDisplayableImagePath(productImage)
+    ? { imageUrl: imageUrl(productImage) }
+    : { imageUrl: FALLBACK_IMAGE, productImagePath: productImage };
 }
 
 function optionalVariant(record: Record<string, unknown>): CartVariantDetails | undefined {
@@ -163,8 +174,8 @@ function mapCartItem(value: unknown): CartItem {
     variant?.material,
   ].filter(Boolean).join(' · ');
   const description = text(value['PRODUCT_DESCRIPTION']);
-  // A variant row shows only its variant image; a missing variant image stays an empty placeholder.
-  const { imageKey, imageUrl: rowImageUrl } = rowImage(value, variant !== undefined);
+  // CHANGED: a variant row shows its variant image, else the product's primary image (see rowImage).
+  const { imageKey, imageUrl: rowImageUrl, productImagePath } = rowImage(value, variant !== undefined);
   const product: Product = {
     id: String(productId),
     name,
@@ -200,6 +211,8 @@ function mapCartItem(value: unknown): CartItem {
     totalAmount,
     saveForLater: isSuccessFlag(value['SAVE_FOR_LATER']),
     ...(variant ? { variant } : {}),
+    // CHANGED (new): a PRODUCT_IMAGE the row cannot show by itself; CartService shows its products/get image.
+    ...(productImagePath ? { productImagePath } : {}),
   };
 
   return { product, quantity, apiDetails };

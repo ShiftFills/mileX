@@ -80,7 +80,7 @@ export const routes: Routes = [
         pathMatch: 'full',
         title: 'MileX',
         // CHANGED: a signed-in Admin is sent to the Admin landing page instead of the storefront Home.
-        // CHANGED: a signed-in Seller is sent to the Seller Dashboard (Home is never shown to a Seller).
+        // CHANGED: a signed-in Seller is sent to All Products (Home is never shown to a Seller).
         canActivate: [storefrontHomeGuard],
         loadChildren: () => import('@features/home/home.routes').then((m) => m.HOME_ROUTES),
       },
@@ -111,7 +111,7 @@ export const routes: Routes = [
         loadChildren: () => import('@features/cart/cart.routes').then((m) => m.CART_ROUTES),
       },
       // CHANGED: the Refund screen reads the signed-in customer's refunds, so it is for customer logins only, as My
-      // Orders is (a visitor is sent to Login and back; an Admin or Seller to their own dashboard).
+      // Orders is (a visitor is sent to Login and back; an Admin to the Admin dashboard, a Seller to All Products).
       {
         path: 'refund',
         canMatch: [roleMatchGuard],
@@ -120,7 +120,7 @@ export const routes: Routes = [
       },
       // Full-width order history (no account sidebar).
       // CHANGED: My Orders (the list, order details and shipment tracking) is for customer logins only. A visitor
-      // is sent to Login (and back here after it); an Admin or Seller is sent to their own dashboard.
+      // is sent to Login (and back here after it); an Admin to the Admin dashboard, a Seller to All Products.
       {
         path: 'orders',
         canMatch: [roleMatchGuard],

@@ -830,6 +830,10 @@ describe('ProductDetail', () => {
     );
 
     component.addToCart();
+    // CHANGED (new): pressed before the new session's cart read was in, so Add to Cart waits for it (one read, shared
+    // with the session's) to know the product is not in the cart yet.
+    http.expectNone('/api/shopping_cart/insert');
+    http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [] });
     const insert = http.expectOne('/api/shopping_cart/insert');
     // CHANGED: SIZE null, as product 3 has no sizes.
     expect(insert.request.body).toEqual({
@@ -1052,6 +1056,8 @@ describe('ProductDetail', () => {
       const toast = TestBed.inject(ToastService);
 
       component.addToCart();
+      // CHANGED (new): the new session's cart read first (Add to Cart waits for it).
+      answerSessionCart();
       const insert = http.expectOne('/api/shopping_cart/insert');
       // The error interceptor ends a session it cannot renew before the request fails.
       auth.clearSession();
@@ -1077,6 +1083,8 @@ describe('ProductDetail', () => {
       const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
 
       component.addToCart();
+      // CHANGED (new): the new session's cart read first (Add to Cart waits for it).
+      answerSessionCart();
       http.expectOne('/api/shopping_cart/insert').flush(ACCESS_TOKEN_REQUIRED, { status: 401, statusText: 'Unauthorized' });
 
       expect(TestBed.inject(ToastService).current()).toEqual({
@@ -1231,7 +1239,9 @@ describe('ProductDetail', () => {
 
       // CHANGED: the option, size and quantity go to the guest's cart on this device, kept after a reload (it was
       // Login, then added).
-      it('adds the option, size and quantity to the guest\'s cart and opens it; never more than the stock', () => {
+      // CHANGED: the same option and size is not added again: its button is Go to Cart (it added to the quantity, up to
+      // the stock).
+      it('adds the option, size and quantity to the guest\'s cart and opens it; then Go to Cart, never a second add', () => {
         const navigate = openAsGuestWithOptions();
         chooseOption('size', 'M');
         component.changeQuantity(1);
@@ -1251,13 +1261,17 @@ describe('ProductDetail', () => {
           }),
         ]);
 
-        // Two more of the same variant and size would be 4, but only 3 are in stock.
+        // The same variant and size is in the cart now: Go to Cart instead of Add to Cart, which only opens the cart.
+        fixture.detectChanges();
+        expect(actionButtons().map((button) => button.textContent?.trim())).toEqual(['Go to Cart', 'Buy Now']);
         actionButtons()[0].click();
-        expect(TestBed.inject(ToastService).current()).toEqual({
-          type: 'error', message: 'Your cart already has as many of Wireless Mouse (Brown) as can be ordered.',
-        });
+        expect(navigate).toHaveBeenCalledTimes(2);
+        expect(navigate).toHaveBeenLastCalledWith(['/cart']);
         expect(TestBed.inject(CartService).guestItems().map((row) => row.quantity)).toEqual([2]);
-        expect(navigate).toHaveBeenCalledTimes(1);
+        // Another option (Grey, its size L) is not in the cart: Add to Cart again.
+        chooseOption('colour', 'Grey');
+        chooseOption('size', 'L');
+        expect(actionButtons()[0].textContent?.trim()).toBe('Add to Cart');
         http.expectNone((request) => request.url.includes('/shopping_cart/'));
       });
 
@@ -1316,19 +1330,22 @@ describe('ProductDetail', () => {
       });
 
       // CHANGED (new): a second size of the same variant is its own row; the same size adds to its quantity.
-      it('keeps one row per variant and size in the guest\'s cart', () => {
-        openAsGuestWithOptions(CHARCOAL_SHIRT);
+      // CHANGED: the same size is not added again (its button is Go to Cart, which opens the cart).
+      it('keeps one row per variant and size in the guest\'s cart, and never adds the same size twice', () => {
+        const navigate = openAsGuestWithOptions(CHARCOAL_SHIRT);
         chooseOption('size', 'M');
         actionButtons()[0].click();
         chooseOption('size', 'L');
         actionButtons()[0].click();
         chooseOption('size', 'M');
+        expect(actionButtons()[0].textContent?.trim()).toBe('Go to Cart');
         actionButtons()[0].click();
 
         expect(TestBed.inject(CartService).guestItems().map(({ guest, quantity }) => [guest?.sizeId, quantity])).toEqual([
-          [2, 2],
+          [2, 1],
           [3, 1],
         ]);
+        expect(navigate).toHaveBeenLastCalledWith(['/cart']);
       });
     });
   });
@@ -2303,6 +2320,209 @@ describe('ProductDetail', () => {
 
   // CHANGED (new): Buy Now adds the item, reads its cart row back and opens checkout for that row only
   // (/checkout/address?cartId=…, then Payment). A guest signs in first and the page carries on afterwards.
+  // CHANGED (new): a selection already in the cart shows Go to Cart instead of Add to Cart, and is never added again.
+  describe('Go to Cart', () => {
+    let navigate: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    });
+
+    const buttonLabels = (): string[] => actionButtons().map((button) => (button.textContent ?? '').trim());
+
+    function signInAs(customerId: number): void {
+      TestBed.inject(AuthService).setSession(
+        { id: String(customerId), email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: customerId, CUSTOMER_ID: customerId }),
+      );
+    }
+
+    /** A shopping_cart/get row of customer 4: product `productId`'s main product (`variantId` null) or a variant. */
+    const cartRow = (cartId: number, productId: number, variantId: number | null, extra: Record<string, unknown> = {}) => ({
+      CART_ID: cartId, PRODUCT_ID: productId, CUSTOMER_ID: 4, VARIANT_ID: variantId, PRODUCT_VARIANT_ID: variantId,
+      CART_QUANTITY: 1, PRODUCT_NAME: `Product ${productId}`, UNIT_PRICE: '749.00', SAVE_FOR_LATER: 0, ...extra,
+    });
+    const GALAXY_IN_CART = cartRow(70, 3, null, { UNIT_PRICE: '75000.00' });
+
+    /** Answers the products/get?PRODUCT_ID=<id> status checks the cart makes for the rows it reads. */
+    function flushProductChecks(): void {
+      for (const request of http.match((req) => req.url === '/api/products/get' && !req.params.has('STATUS') && req.params.has('PRODUCT_ID'))) {
+        request.flush({ status: 'SUCCESS', data: PRODUCT_ROWS.filter((row) => String(row['PRODUCT_ID']) === request.request.params.get('PRODUCT_ID')) });
+      }
+    }
+
+    /** A new Product View of `productId` (the services, and so the cart, stay as they are). */
+    function createPage(productId: number): void {
+      fixture = TestBed.createComponent(ProductDetail);
+      component = fixture.componentInstance as unknown as ProductDetailHarness;
+      fixture.componentRef.setInput('id', String(productId));
+      fixture.detectChanges();
+      http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+    }
+
+    /** Leaves this page and opens `productId` again, as navigating back to it does. */
+    function reopen(productId: number): void {
+      fixture.destroy();
+      createPage(productId);
+    }
+
+    /**
+     * The page after a reload for signed-in customer 4, whose cart holds `rows`: the one shopping_cart/get the session
+     * starts (CartService), then the product, its variants and (for clothing) the size list.
+     */
+    function openSignedIn(productId: number, variants: Record<string, unknown>[], rows: Record<string, unknown>[]): void {
+      fixture.destroy();
+      signInAs(4);
+      createPage(productId);
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: rows });
+      flushProductChecks();
+      flushProduct(productId);
+      http.expectOne(variantUrl(productId)).flush({ status: 'SUCCESS', data: variants });
+      fixture.detectChanges();
+      flushSizes();
+    }
+
+    it('shows Go to Cart for a product in the customer\'s cart after a reload, from the session\'s one cart read', () => {
+      openSignedIn(3, [], [GALAXY_IN_CART]);
+
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+      expect(fixture.nativeElement.querySelector('.product-detail__actions app-button')?.getAttribute('variant')).toBe('accent');
+      actionButtons()[0].click();
+      expect(navigate).toHaveBeenCalledWith(['/cart']);
+      http.expectNone('/api/shopping_cart/insert');
+      // No cart read of the page's own: the session's was enough.
+      http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
+
+      // Back to the product later in the session: still Go to Cart, still no cart read.
+      reopen(3);
+      flushProduct(3);
+      http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: [] });
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+      http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
+    });
+
+    it('checks the selected product and variant together, and follows the cart as it changes', () => {
+      const MOUSE_COLOURS = [
+        variantRow(41, { PRODUCT_ID: 4, VARIANT_NAME: 'Black', COLOUR_NAME: 'Black', PRICE: '799.00', STOCK_QUANTITY: 4 }),
+        variantRow(42, { PRODUCT_ID: 4, VARIANT_NAME: 'White', COLOUR_NAME: 'White', PRICE: '829.00', STOCK_QUANTITY: 4 }),
+      ];
+      // Only the Black variant of product 4 is in the cart.
+      openSignedIn(4, MOUSE_COLOURS, [cartRow(71, 4, 41)]);
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+      chooseOption('colour', 'Black');
+      flushVariantImages();
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+      chooseOption('colour', 'White');
+      flushVariantImages();
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+
+      // White is added: Go to Cart once the cart read after the add has it.
+      actionButtons()[0].click();
+      fixture.detectChanges();
+      const insert = http.expectOne('/api/shopping_cart/insert');
+      expect(insert.request.body).toMatchObject({ PRODUCT_ID: 4, PRODUCT_VARIANT_ID: 42, UNIT_PRICE: 829 });
+      insert.flush('Shopping cart item added successfully');
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(71, 4, 41), cartRow(72, 4, 42)] });
+      flushProductChecks();
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+
+      // Removed from the cart (as on the Cart page): Add to Cart again.
+      const cart = TestBed.inject(CartService);
+      cart.removeItem(cart.items().find((row) => row.apiDetails?.cartId === '72')!);
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+    });
+
+    it('tells sizes apart: a clothing colour shows Go to Cart only in the size that is in the cart', () => {
+      const SHIRT_COLOURS = [
+        variantRow(41, { VARIANT_NAME: 'Charcoal', COLOUR_NAME: 'Charcoal', PRICE: '2000.00', STOCK_QUANTITY: 56 }),
+        variantRow(42, { VARIANT_NAME: 'Navy', COLOUR_NAME: 'Navy', PRICE: '2100.00', STOCK_QUANTITY: 5 }),
+      ];
+      openSignedIn(5, SHIRT_COLOURS, [cartRow(73, 5, 41, { SIZE_ID: 2, SIZE_NAME: 'M', UNIT_PRICE: '2000.00' })]);
+      // No size chosen yet: Add to Cart (which asks for one).
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+
+      chooseOption('colour', 'Charcoal');
+      flushVariantImages();
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+      chooseOption('size', 'M');
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+      chooseOption('size', 'L');
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+      chooseOption('colour', 'Navy');
+      flushVariantImages();
+      chooseOption('size', 'M');
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+    });
+
+    it('shows a guest Go to Cart for what they added, also when they come back, and adds it only once', () => {
+      // Product 3 is open for a guest.
+      actionButtons()[0].click();
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+
+      reopen(3);
+      flushProduct(3);
+      http.expectOne(variantUrl(3)).flush({ status: 'SUCCESS', data: [] });
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+      actionButtons()[0].click();
+
+      expect(navigate).toHaveBeenLastCalledWith(['/cart']);
+      expect(TestBed.inject(CartService).guestItems().map((row) => row.quantity)).toEqual([1]);
+      http.expectNone((request) => request.url.includes('/shopping_cart/'));
+    });
+
+    it('waits for the session\'s cart read when pressed before it is in, then adds nothing the cart already has', () => {
+      // Product 3 is open; the customer signs in and presses Add to Cart before their cart is read.
+      signInAs(4);
+      component.addToCart();
+      fixture.detectChanges();
+      http.expectNone('/api/shopping_cart/insert');
+      // One read, shared with the session's.
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [GALAXY_IN_CART] });
+      flushProductChecks();
+      fixture.detectChanges();
+
+      http.expectNone('/api/shopping_cart/insert');
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'success', message: 'Samsung Galaxy S25 is already in your cart.',
+      });
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+    });
+
+    it('orders the row already in the cart when Buy Now is pressed before the cart read is in', () => {
+      signInAs(4);
+      actionButtons()[1].click();
+      fixture.detectChanges();
+      // Buy Now shows its loader while the cart is read.
+      expect(actionButtons().map((button) => button.getAttribute('aria-busy'))).toEqual([null, 'true']);
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [GALAXY_IN_CART] });
+      flushProductChecks();
+      fixture.detectChanges();
+
+      http.expectNone('/api/shopping_cart/insert');
+      expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '70' } });
+    });
+
+    it('never shows another customer\'s cart: a different customer signing in on this device sees Add to Cart', () => {
+      openSignedIn(3, [], [GALAXY_IN_CART]);
+      expect(buttonLabels()).toEqual(['Go to Cart', 'Buy Now']);
+
+      // Customer 5 signs in on this device: customer 4's rows are not theirs, and their own cart is empty.
+      signInAs(5);
+      fixture.detectChanges();
+      http.match('/api/wishlist/get?LIMIT=100&OFFSET=0').forEach((request) => request.flush({ status: true, data: [] }));
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=5').flush({ success: true, data: [] });
+      fixture.detectChanges();
+      expect(buttonLabels()).toEqual(['Add to Cart', 'Buy Now']);
+      expect(TestBed.inject(CartService).items()).toEqual([]);
+    });
+  });
+
   describe('Buy Now', () => {
     /** One shopping_cart/get row of product 5 for customer 4. */
     const cartRow = (cartId: number, variantId: number, quantity: number, extra: Record<string, unknown> = {}) => ({
@@ -2373,10 +2593,12 @@ describe('ProductDetail', () => {
       expect(actionButtons().map((button) => button.disabled)).toEqual([false, false]);
     });
 
-    it('takes the row the insert added, not one of this option that was already in the cart', () => {
+    // CHANGED: the option is not added again when it is in the cart already: its row is ordered (it inserted, and took
+    // the row the insert made).
+    it('orders the row of this option already in the cart without adding it again, with its quantity', () => {
       signIn();
       openProduct5();
-      // Row 120 of this option was in the cart before; the insert made row 101.
+      // Row 120 of this option (variant 32, Brown M, which has its own size) was in the cart before.
       const known = {
         product: { id: '5', name: 'Wireless Mouse', description: '', price: 899, currency: 'INR', imageUrl: '', category: 'c', inStock: true },
         quantity: 1,
@@ -2388,12 +2610,24 @@ describe('ProductDetail', () => {
       TestBed.inject(CartService).mergeFetchedItems([known]);
       flushProductChecks();
       chooseOption('size', 'M'); // CHANGED
+      expect(actionButtons().map((button) => button.textContent?.trim())).toEqual(['Go to Cart', 'Buy Now']);
 
-      buyNow();
-      http.expectOne('/api/shopping_cart/get?CUSTOMER_ID=4').flush({ success: true, data: [cartRow(120, 32, 1), cartRow(101, 32, 1)] });
-      flushProductChecks();
+      actionButtons()[1].click();
+      fixture.detectChanges();
+      http.expectNone('/api/shopping_cart/insert');
+      http.expectNone('/api/shopping_cart/get?CUSTOMER_ID=4');
+      expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '120' } });
+      expect(toast.current()).toBeNull();
 
-      expect(navigate).toHaveBeenCalledWith(['/checkout/address'], { queryParams: { cartId: '101' } });
+      // Two chosen here, one in the cart: the order is for the cart's one, and the customer is told.
+      component.changeQuantity(1);
+      actionButtons()[1].click();
+      http.expectNone('/api/shopping_cart/insert');
+      expect(navigate).toHaveBeenLastCalledWith(['/checkout/address'], { queryParams: { cartId: '120' } });
+      expect(toast.current()).toEqual({
+        type: 'error',
+        message: 'Wireless Mouse (Brown) was already in your cart, so this order is for a quantity of 1.',
+      });
     });
 
     it('says so when the backend added to a row already in the cart, and orders that row', () => {

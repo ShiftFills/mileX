@@ -1,11 +1,14 @@
 // CHANGED: Seller tests now use real paths (`/admin/products/new` etc.), allow all product routes, and check other admin routes stay blocked.
+import { Location } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideLocationMocks } from '@angular/common/testing';
 import { TestBed } from '@angular/core/testing';
 import {
-  ActivatedRouteSnapshot, CanMatchFn, Router, RouterStateSnapshot, Route, UrlSegment, UrlTree, provideRouter,
+  ActivatedRouteSnapshot, CanMatchFn, NavigationEnd, Router, RouterStateSnapshot, Route, UrlSegment, UrlTree,
+  provideRouter,
 } from '@angular/router';
-import { of } from 'rxjs';
+import { filter, firstValueFrom, of } from 'rxjs';
 import { SellerAccountRecord, SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { routes } from '../../app.routes';
 import { AuthService } from '../services/auth.service';
@@ -32,6 +35,8 @@ describe('storefrontHomeGuard', () => {
       providers: [
         // The app's real route table, so the navigations below use the actual Home, Admin and Seller routes.
         provideRouter(routes),
+        // CHANGED (new): a browser history the tests can go back in.
+        provideLocationMocks(),
         {
           provide: AuthService,
           useValue: {
@@ -55,10 +60,11 @@ describe('storefrontHomeGuard', () => {
   });
 
   // CHANGED (new)
-  it('sends a signed-in Seller to the Seller Dashboard, whatever the case of the user type', () => {
+  // CHANGED: All Products (was the Seller Dashboard; the user's requirement, 2026-12-15).
+  it('sends a signed-in Seller to All Products, whatever the case of the user type', () => {
     for (const role of ['SELLER', 'seller', ' Seller ']) {
       userType = role;
-      expect(TestBed.inject(Router).serializeUrl(runGuard() as UrlTree), role).toBe('/seller/dashboard');
+      expect(TestBed.inject(Router).serializeUrl(runGuard() as UrlTree), role).toBe('/admin/products/all');
     }
   });
 
@@ -80,30 +86,56 @@ describe('storefrontHomeGuard', () => {
   });
 
   // CHANGED (new): the first navigation (opening the app at `/`), a Home link or logo from another page, and `/` with
-  // a query all end on the Seller Dashboard, never on Home.
-  it('opens the Seller Dashboard when a signed-in Seller navigates to Home', async () => {
+  // a query all end on the Seller's landing page, never on Home.
+  // CHANGED: that landing page is All Products (was the Seller Dashboard).
+  it('opens All Products when a signed-in Seller navigates to Home', async () => {
     userType = 'SELLER';
     const router = TestBed.inject(Router);
     await router.navigateByUrl('/');
-    expect(router.url).toBe('/seller/dashboard');
+    expect(router.url).toBe('/admin/products/all');
 
-    for (const from of ['/help', '/products', '/admin/products/all']) {
+    for (const from of ['/help', '/products', '/admin/products/all', '/seller/dashboard']) {
       await router.navigateByUrl(from);
       await router.navigateByUrl('/');
-      expect(router.url, from).toBe('/seller/dashboard');
+      expect(router.url, from).toBe('/admin/products/all');
     }
     await router.navigateByUrl('/?ref=logo');
-    expect(router.url).toBe('/seller/dashboard');
+    expect(router.url).toBe('/admin/products/all');
   });
 
-  // CHANGED (new): a seller whose account is not active yet still never lands on Home: the Seller Dashboard's guard
-  // sends them on to their status page.
-  it('sends a Seller whose account is pending from Home to the verification page, not Home', async () => {
+  // CHANGED (new): a seller whose account is not active yet still never lands on Home.
+  // CHANGED: nor on their status page or onboarding: Home sends every Seller to All Products. Before, it went through the
+  // Seller Dashboard, whose guard opened onboarding for such a seller, with the storefront Home drawn behind its dialog
+  // (the user's report, 2026-12-15: /seller/onboarding?sellerId=2 after the logo).
+  it('sends a Seller whose account is not active from Home to All Products, not onboarding', async () => {
     userType = 'SELLER';
-    sellerRecord = { userId: 60, sellerId: 44, sellerStatus: 'PENDING' };
     const router = TestBed.inject(Router);
+    for (const sellerStatus of ['PENDING', 'REJECTED', 'DRAFT', undefined]) {
+      sellerRecord = { userId: 60, sellerId: 2, ...(sellerStatus ? { sellerStatus } : {}) };
+      await router.navigateByUrl('/help');
+      await router.navigateByUrl('/');
+      expect(router.url, sellerStatus).toBe('/admin/products/all');
+    }
+  });
+
+  // CHANGED (new): the browser's Back button to a `/` entry (Home was open before the seller signed in).
+  it('opens All Products when a Seller goes back to Home in the browser history', async () => {
+    authenticated = false;
+    userType = undefined;
+    const router = TestBed.inject(Router);
+    const location = TestBed.inject(Location);
+    router.setUpLocationChangeListener();
     await router.navigateByUrl('/');
-    expect(router.url).toBe('/seller/verification-pending');
+    expect(router.url).toBe('/');
+
+    // Signed in as a Seller; the history still holds `/` before the current page.
+    authenticated = true;
+    userType = 'SELLER';
+    await router.navigateByUrl('/help');
+    const ended = firstValueFrom(router.events.pipe(filter((event) => event instanceof NavigationEnd)));
+    location.back();
+    await ended;
+    expect(router.url).toBe('/admin/products/all');
   });
 
   // CHANGED: a Seller is no longer among those who keep Home.
@@ -171,8 +203,21 @@ describe('Seller session after a page refresh (app routes)', () => {
     expect(await reloadAt('/admin/products/all')).toBe('/admin/products/all');
   });
 
-  it('opens the Seller Dashboard, not Home, when the reload is at `/`', async () => {
-    expect(await reloadAt('/')).toBe('/seller/dashboard');
+  // CHANGED: All Products (was the Seller Dashboard).
+  it('opens All Products, not Home, when the reload is at `/`', async () => {
+    expect(await reloadAt('/')).toBe('/admin/products/all');
+    expect(TestBed.inject(AuthService).isAuthenticated()).toBe(true);
+  });
+
+  // CHANGED (new): the reported case: a seller whose account is not active (onboarding shows Home behind its dialog).
+  it('opens All Products after a reload at `/` for a seller whose account is not active', async () => {
+    startApp();
+    TestBed.overrideProvider(SellerOnboardingService, {
+      useValue: { getSellerForUser: () => of({ userId: 60, sellerId: 2, sellerStatus: 'DRAFT' }) },
+    });
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/');
+    expect(router.url).toBe('/admin/products/all');
   });
 });
 
@@ -273,11 +318,12 @@ describe('roleMatchGuard', () => {
     );
   });
 
-  it('keeps a seller out of Admin routes and sends them to the seller area', () => {
+  // CHANGED: to All Products, the Seller's landing page (was the Seller Dashboard).
+  it('keeps a seller out of Admin routes and sends them to All Products', () => {
     userType = 'SELLER';
     const result = runGuard('ADMIN', '/admin/dashboard') as UrlTree;
 
-    expect(TestBed.inject(Router).serializeUrl(result)).toBe('/seller/dashboard');
+    expect(TestBed.inject(Router).serializeUrl(result)).toBe('/admin/products/all');
   });
 
   it('allows a seller to open the product management routes', () => {
@@ -322,7 +368,7 @@ describe('roleMatchGuard', () => {
     userType = 'SELLER';
     for (const path of ['/admin/sellers', 'sellers']) {
       const result = runGuard('ADMIN', path) as UrlTree;
-      expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/seller/dashboard');
+      expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/admin/products/all');
     }
   });
 
@@ -363,7 +409,7 @@ describe('roleMatchGuard', () => {
       '/admin/support',
     ]) {
       const result = runGuard('ADMIN', path) as UrlTree;
-      expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/seller/dashboard');
+      expect(TestBed.inject(Router).serializeUrl(result), path).toBe('/admin/products/all');
     }
   });
 
@@ -372,7 +418,7 @@ describe('roleMatchGuard', () => {
     userType = 'CUSTOMER';
     expect(runGuard('CUSTOMER', '/orders')).toBe(true);
 
-    for (const [role, home] of [['ADMIN', '/admin/dashboard'], ['SELLER', '/seller/dashboard']]) {
+    for (const [role, home] of [['ADMIN', '/admin/dashboard'], ['SELLER', '/admin/products/all']]) {
       userType = role;
       const result = runGuard('CUSTOMER', '/orders/ORD0006') as UrlTree;
       expect(TestBed.inject(Router).serializeUrl(result), role).toBe(home);

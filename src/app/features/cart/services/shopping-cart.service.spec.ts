@@ -193,7 +193,7 @@ describe('ShoppingCartService', () => {
     expect(items[0]?.product.imageUrl).not.toBe('/products/866dea6fc30de9342300a6e901f8df6f.png');
   });
 
-  // A variant row shows only VARIANT_IMAGE; missing variant media stays on the generic placeholder.
+  // CHANGED: a variant row shows its VARIANT_IMAGE, else the product's primary image (PRODUCT_IMAGE).
   describe('variant image', () => {
     const PRODUCT_KEY = 'products/blue-shirt.png';
     /** A row of product 7 added with variant 22, whose VARIANT_IMAGE is `variantImage`. */
@@ -226,12 +226,40 @@ describe('ShoppingCartService', () => {
       expect(item.product.imageUrl).toBe('/uploads/white-shirt.png');
     });
 
-    it('keeps the empty-image placeholder when the variant has no image', () => {
+    // CHANGED: a variant without its own image shows the product's primary image (it kept the empty image box).
+    it("falls back to the product's primary image when the variant has no image of its own", () => {
       for (const variantImage of [null, '', '  ']) {
         const item = cartWith(variantRow(variantImage));
+        expect(item.product.imageKey).toBe(PRODUCT_KEY);
+        expect(item.product.imageUrl).toBe('./images/latest-gadgets.svg');
+        expect(item.apiDetails?.variant?.id).toBe('22');
+      }
+    });
+
+    // CHANGED (new)
+    it('keeps the empty image box when neither the variant nor the product has an image', () => {
+      for (const productImage of [null, '']) {
+        const item = cartWith({ ...variantRow(null), PRODUCT_IMAGE: productImage });
         expect(item.product.imageKey).toBeUndefined();
         expect(item.product.imageUrl).toBe('./images/latest-gadgets.svg');
+        expect(item.apiDetails?.productImagePath).toBeUndefined();
       }
+    });
+
+    // CHANGED (new): the backend's multipart products/insert stores PRODUCT_IMAGE as "products/<id>/images/<file>".
+    it('leaves a "products/<id>/images/<file>" PRODUCT_IMAGE to CartService, never as a broken relative URL', () => {
+      const NESTED = 'products/4/images/ef802eac-adac-4d9f-a135-81de14fa32e6.png';
+      for (const row of [{ ...variantRow(null), PRODUCT_IMAGE: NESTED }, { ...CART_RESPONSE.data[0], PRODUCT_IMAGE: NESTED }]) {
+        const item = cartWith(row);
+        expect(item.product.imageKey).toBeUndefined();
+        expect(item.product.imagePath).toBeUndefined();
+        expect(item.product.imageUrl).toBe('./images/latest-gadgets.svg');
+        expect(item.apiDetails?.productImagePath).toBe(NESTED);
+      }
+      // A variant's own image still wins.
+      const own = cartWith({ ...variantRow('variants/white-shirt.png'), PRODUCT_IMAGE: NESTED });
+      expect(own.product.imageKey).toBe('variants/white-shirt.png');
+      expect(own.apiDetails?.productImagePath).toBeUndefined();
     });
 
     it('keeps the product image for a row without a variant', () => {
@@ -477,6 +505,17 @@ describe('ShoppingCartService', () => {
         const [line] = readCart([lineRow({ PRODUCT_IMAGE: 'products/main.png', VARIANT_IMAGE: 'variants/white.png' })]);
         expect(line.product.imageKey).toBeUndefined();
         expect(line.product.imageUrl).toBe('/uploads/white.png');
+      });
+
+      // CHANGED (new): dev variant 5 of product 4 has VARIANT_IMAGE null; its images are only in product_variant/get IMAGES.
+      it("shows it on a variant line whose row has no image of its own (VARIANT_IMAGE null)", () => {
+        const WHITE = 'https://bucket.example/products/9/variants/14/images/white.png';
+        service.addItem(CART_ITEM, { imageUrl: WHITE, imagePath: WHITE }).subscribe();
+        http.expectOne(INSERT_URL).flush('Shopping cart item added successfully');
+
+        const [line] = readCart([lineRow({ PRODUCT_IMAGE: 'products/9/images/main.png', VARIANT_IMAGE: null })]);
+        expect(line.product.imageKey).toBeUndefined();
+        expect(line.product.imageUrl).toBe(WHITE);
       });
 
       it('keeps nothing when the insert fails, and forgets the line when it is removed', () => {

@@ -7,7 +7,7 @@ import { APP_ROUTES } from '@core/constants/app-routes';
 import { CHECKOUT_CART_ID_PARAM } from '@core/constants/checkout';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from '@core/services/auth.service';
-import { CartService } from '@core/services/cart.service';
+import { CartLine, CartService } from '@core/services/cart.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { StorageService } from '@core/services/storage.service';
 import { ToastService } from '@core/services/toast.service';
@@ -24,7 +24,7 @@ import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { ProductCard } from '@shared/components/product-card/product-card';
 import { CartInsertPayload, CartItem, Product } from '@shared/models';
-import { EMPTY, Subject, catchError, distinctUntilChanged, finalize, forkJoin, map, mergeMap, of, switchMap, tap } from 'rxjs';
+import { EMPTY, Subject, catchError, distinctUntilChanged, finalize, forkJoin, map, mergeMap, of, switchMap, take, tap } from 'rxjs';
 import { ProductGallery } from '../../components/product-gallery/product-gallery';
 import { ProductInfoNames, ProductInfoTabs } from '../../components/product-info-tabs/product-info-tabs';
 import { ProductVariantDetails } from '../../components/product-variant-details/product-variant-details';
@@ -216,6 +216,17 @@ function buyNowRow(items: readonly CartItem[], request: CartRequest, knownCartId
     (newest, row) => (!newest || Number(row.apiDetails!.cartId) > Number(newest.apiDetails!.cartId) ? row : newest),
     undefined,
   );
+}
+
+/**
+ * The item as the cart messages name it: the product, with its variant and a size chosen from the size list
+ * ("Shirt (Charcoal, Size M)").
+ */
+// CHANGED (new): moved out of cartLine (unchanged), shared with the "already in your cart" message.
+function cartItemName(item: Product, variant: ProductVariant | null, size: SizeOption | null): string {
+  const variantSized = !!variant && variantHasSize(variant);
+  const options = [variant?.name, !variantSized && size ? `Size ${size.name}` : ''].filter(Boolean).join(', ');
+  return options ? `${item.name} (${options})` : item.name;
 }
 
 @Component({
@@ -514,6 +525,36 @@ export class ProductDetail {
       !this.inStock() || this.adding() || this.variantStatus() === 'loading' || this.categoryPending() ||
       this.sizesPending() || (this.clothing() === true && this.variantStatus() === 'error'),
   );
+  /**
+   * The cart line of what Add to Cart / Buy Now would add now: this product, the selected variant (none: the main
+   * product) and the size sent with it (cartLine's SIZE). Null until that is settled: the options still loading, or a
+   * size to choose first.
+   */
+  // CHANGED (new)
+  private readonly selectionLine = computed<CartLine | null>(() => {
+    const item = this.product();
+    if (!item || this.optionsLoading() || this.sizeMissing()) return null;
+    const variant = this.selectedVariant();
+    const variantSized = !!variant && variantHasSize(variant);
+    const size = this.chosenListSize();
+    return {
+      productId: item.id,
+      variantId: variant?.id ?? null,
+      sizeId: variantSized ? variant.sizeId : (size?.id ?? null),
+      sizeName: (variantSized ? variantOptionValue(variant, 'size') : size?.name) || null,
+      sizeOfVariant: variantSized,
+    };
+  });
+  /**
+   * The selection is in the cart already (this customer's or this guest's own rows, as CartService keeps them): Go to
+   * Cart shows instead of Add to Cart, and nothing is added again. Follows the cart and the selection as they change,
+   * and after a reload (the customer's cart is read once per session; a guest's is kept on this device).
+   */
+  // CHANGED (new)
+  protected readonly inCart = computed(() => {
+    const line = this.selectionLine();
+    return line !== null && this.cart.hasLine(line);
+  });
   /** The options are still loading: the variants, then the category and size list they depend on. */
   // CHANGED (new)
   protected readonly optionsLoading = computed(
@@ -966,11 +1007,21 @@ export class ProductDetail {
   // cannot read (the backend refused its options or the size list) is not added: its size is chosen after signing in.
   // CHANGED: with the image of what is added (selectionImage; it was the image in the big image area).
   // CHANGED: the main product (no variant selected) is added without a variant, at its own price.
-  protected addToCart(): void {
+  // CHANGED: never a line the cart has already (its button is Go to Cart then): a customer's cart is known first
+  // (afterCartRead), and a line found in it is not sent again.
+  protected addToCart(cartKnown = false): void {
     const item = this.product();
     if (!item || this.cartBlocked() || !this.hasValidSelection(item)) return;
+    if (!cartKnown && this.auth.isAuthenticated() && !this.cart.customerCartLoaded()) {
+      this.afterCartRead(() => this.addToCart(true));
+      return;
+    }
     const variant = this.selectedVariant();
     const size = this.chosenListSize();
+    if (this.inCart()) {
+      this.toast.showSuccess(`${cartItemName(item, variant, size)} is already in your cart.`);
+      return;
+    }
     const image = this.selectionImage();
     if (!this.auth.isAuthenticated() && this.clothing() === true && (this.optionsNeedLogin() || this.sizeListStatus() === 'login')) {
       this.toast.showError(SIZES_AFTER_LOGIN);
@@ -993,7 +1044,9 @@ export class ProductDetail {
   // CHANGED: opened the old demo checkout page (/checkout), which places no real order, after an Add to Cart.
   // CHANGED: with the image of what is added, as Add to Cart.
   // CHANGED: the main product (no variant selected) is ordered without a variant, as Add to Cart.
-  protected buyNow(): void {
+  // CHANGED: a line the customer's cart has already is not added again: that row is ordered (its quantity, said when
+  // it is not the one chosen here). The cart is known first (afterCartRead).
+  protected buyNow(cartKnown = false): void {
     const item = this.product();
     if (!item || this.cartBlocked() || !this.hasValidSelection(item)) return;
     const variant = this.selectedVariant();
@@ -1004,10 +1057,20 @@ export class ProductDetail {
       this.signInToContinue('buyNow', item, variant, quantity, size);
       return;
     }
+    if (!cartKnown && !this.cart.customerCartLoaded()) {
+      this.afterCartRead(() => this.buyNow(true), true);
+      return;
+    }
     const image = this.selectionImage();
     const request = this.cartRequest(item, quantity, variant, size);
     const customerId = this.auth.customerId();
     if (!request || customerId === undefined) return;
+    const line = this.selectionLine();
+    const inCartRow = line ? this.cart.customerRowOf(line) : undefined;
+    if (inCartRow) {
+      this.openRowCheckout(inCartRow, quantity, request.itemName);
+      return;
+    }
 
     const knownCartIds = new Set(this.cart.items().flatMap(({ apiDetails }) => (apiDetails ? [apiDetails.cartId] : [])));
     let added = false;
@@ -1033,13 +1096,9 @@ export class ProductDetail {
             this.toast.showError(BUY_NOW_CHECKOUT_ERROR);
             return;
           }
-          if (row.quantity !== quantity) {
-            // The backend added to a row of this option that was already in the cart: that row is what is ordered.
-            this.toast.showError(`${request.itemName} was already in your cart, so this order is for a quantity of ${row.quantity}.`);
-          }
-          void this.router.navigate([this.routes.deliveryAddress], {
-            queryParams: { [CHECKOUT_CART_ID_PARAM]: row.apiDetails.cartId },
-          });
+          // The backend added to a row of this option that was already in the cart: that row is what is ordered.
+          // CHANGED: shared with a line found in the cart before (openRowCheckout); same message.
+          this.openRowCheckout(row, quantity, request.itemName);
         },
         error: (error: unknown) => {
           // Added, but the cart could not be read back: the row's CART_ID is unknown, so checkout cannot open.
@@ -1055,6 +1114,53 @@ export class ProductDetail {
           }
           this.toast.showError(this.errorMessage(error));
         },
+      });
+  }
+
+  /** Go to Cart (shown instead of Add to Cart when the selection is in the cart already). */
+  // CHANGED (new)
+  protected goToCart(): void {
+    void this.router.navigate([this.routes.cart]);
+  }
+
+  /**
+   * Buy Now's checkout of one cart row: Delivery Address for that CART_ID only. When the row's quantity is not the one
+   * chosen here (it was in the cart already), the order is for the row's quantity, and the customer is told so.
+   */
+  // CHANGED (new): moved out of buyNow (same message and navigation), shared with a line found in the cart.
+  private openRowCheckout(row: CartItem, quantity: number, itemName: string): void {
+    if (!row.apiDetails) return;
+    if (row.quantity !== quantity) {
+      this.toast.showError(`${itemName} was already in your cart, so this order is for a quantity of ${row.quantity}.`);
+    }
+    void this.router.navigate([this.routes.deliveryAddress], {
+      queryParams: { [CHECKOUT_CART_ID_PARAM]: row.apiDetails.cartId },
+    });
+  }
+
+  /**
+   * Runs `then` once the signed-in customer's cart is known, so Add to Cart / Buy Now can tell whether the selection is
+   * in it already. It is the read CartService starts with the session (loadCustomerCart; one shared shopping_cart/get
+   * while it runs, never a second one); this waits only when a button is pressed before that read is in. Both buttons
+   * are off meanwhile (Buy Now's shows its loader). A failed read does not stop them: they carry on as before.
+   */
+  // CHANGED (new)
+  private afterCartRead(then: () => void, forBuyNow = false): void {
+    if (this.adding()) return;
+    this.adding.set(true);
+    this.buyingNow.set(forBuyNow);
+    this.cart
+      .loadCustomerCart()
+      .pipe(
+        map(() => undefined),
+        catchError(() => of(undefined)),
+        take(1),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => {
+        this.adding.set(false);
+        this.buyingNow.set(false);
+        then();
       });
   }
 
@@ -1305,8 +1411,6 @@ export class ProductDetail {
       this.toast.showError('This product cannot be added to the cart right now. Size details are missing.');
       return null;
     }
-    const options = [variant?.name, !variantSized && size ? `Size ${size.name}` : ''].filter(Boolean).join(', ');
-
     const amounts = this.cartAmounts(unitPrice, quantity);
     return {
       payload: {
@@ -1322,7 +1426,8 @@ export class ProductDetail {
         TOTAL_AMOUNT: amounts.total,
       },
       // CHANGED: with the size list size ("Shirt (Charcoal, Size M)").
-      itemName: options ? `${item.name} (${options})` : item.name,
+      // CHANGED: cartItemName (the same name).
+      itemName: cartItemName(item, variant, size),
     };
   }
 

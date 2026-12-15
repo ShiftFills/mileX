@@ -96,14 +96,13 @@ export class CartImageChoiceService {
   }
 
   /** The customer's rows, each line with a kept choice showing that image. */
+  // CHANGED: also a variant row whose shopping_cart/get row has no image of its own (VARIANT_IMAGE null): a variant
+  // whose images are only in product_variant/get's IMAGES list lost the image it was added with and showed an empty box.
   apply(customerId: number, items: CartItem[]): CartItem[] {
     const choices = this.read();
     if (!Object.keys(choices).length) return items;
     return items.map((item) => {
-      const line = cartItemLine(item);
-      const choice = choices[lineKey(customerId, line)];
-      // Do not replay an older cached product-image fallback on a variant whose API row has no variant image.
-      if (line.variantId !== null && line.variantId !== undefined && !cartImageChoice(item.product)) return item;
+      const choice = choices[lineKey(customerId, cartItemLine(item))];
       return choice ? { ...item, product: withCartImage(item.product, choice) } : item;
     });
   }

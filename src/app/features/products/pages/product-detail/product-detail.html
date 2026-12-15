@@ -124,8 +124,14 @@
       <div class="product-detail__actions">
         <!-- CHANGED: also look disabled for clothing without a size to choose (pressing says why). -->
         <!-- CHANGED: sizeMissing (also a size from the size list to choose). -->
+        <!-- CHANGED (new): Go to Cart instead, in the same place and style, while the selection (product, variant and
+             size) is in the cart already. -->
+        @if (inCart()) {
+        <app-button variant="accent" [disabled]="adding()" (clicked)="goToCart()">Go to Cart</app-button>
+        } @else {
         <app-button variant="accent" [disabled]="cartBlocked()" [disabledInteractive]="sizeMissing()"
           [loading]="adding() && !buyingNow()" (clicked)="addToCart()">Add to Cart</app-button>
+        }
         <app-button [disabled]="cartBlocked()" [disabledInteractive]="sizeMissing()" [loading]="buyingNow()"
           (clicked)="buyNow()">Buy Now</app-button>
       </div>

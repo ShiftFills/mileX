@@ -3,10 +3,10 @@ import { provideHttpClientTesting, HttpTestingController } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { API_BASE_URL } from '@core/config/api.config';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
-import { CartItem } from '@shared/models';
+import { CartApiDetails, CartItem, Product } from '@shared/models';
 import { AuthService } from './auth.service';
 import { ProductCatalogService } from './product-catalog.service';
-import { CartService } from './cart.service';
+import { CartLine, CartService, cartRowIsLine } from './cart.service';
 
 const PRODUCTS_RESPONSE = {
   status: 'SUCCESS',
@@ -258,6 +258,91 @@ describe('CartService', () => {
 
       cart.mergeFetchedItems([apiRow('4', '70', 1)]);
       answerStatus(4);
+    });
+  });
+
+  // CHANGED (new): a row without an image it can show gets its product's primary image from the status lookup's answer
+  // (products/get?PRODUCT_ID=<id>), so no other request is made for images.
+  describe('row images', () => {
+    const FALLBACK = './images/latest-gadgets.svg';
+    const NESTED = 'products/4/images/main.png';
+    const MAIN_URL = 'https://bucket.example/products/4/images/main.png';
+    const OTHER_URL = 'https://bucket.example/products/4/images/other.png';
+    const WHITE_URL = 'https://bucket.example/products/4/variants/5/images/white.png';
+
+    /** A shopping_cart/get row of product 4 as ShoppingCartService maps it. */
+    function apiRow(cartId: string, product: Partial<Product> = {}, details: Partial<CartApiDetails> = {}): CartItem {
+      return {
+        product: {
+          id: '4', name: 'Wi-Fi 6 Router', description: '', price: 2899, currency: 'INR', category: 'uncategorized',
+          inStock: true, imageUrl: FALLBACK, ...product,
+        },
+        quantity: 1,
+        apiDetails: {
+          cartId, sellerId: 2, customerId: 3, originalQuantity: 1, unitPrice: 2899, cartDiscount: 0, productDiscount: 0,
+          tax: 0, totalAmount: 2899, saveForLater: false, ...details,
+        },
+      };
+    }
+
+    /** products/get?PRODUCT_ID=4 as dev sends it: PRODUCT_IMAGE is the second IMAGES entry's path. */
+    function answerWithImages(): void {
+      http.expectOne('/api/products/get?PRODUCT_ID=4').flush({
+        status: true,
+        data: [{
+          PRODUCT_ID: 4, PRODUCT_NAME: 'Wi-Fi 6 Router', SELLING_PRICE: '2799.00', IS_ACTIVE: 'ACTIVE', PRODUCT_IMAGE: NESTED,
+          VARIANTS: [{ VARIANT_ID: 5, SELLING_PRICE: '2899.00', STOCK_QUANTITY: 89 }],
+          IMAGES: [
+            { PRODUCT_IMAGE_ID: 5, IMAGE_PATH: 'products/4/images/other.png', IMAGE_URL: OTHER_URL },
+            { PRODUCT_IMAGE_ID: 4, IMAGE_PATH: NESTED, IMAGE_URL: MAIN_URL },
+          ],
+        }],
+      });
+    }
+
+    const imageOf = (cartId: string) => {
+      const product = cart.items().find((item) => item.apiDetails?.cartId === cartId)?.product;
+      return product && { imageKey: product.imageKey, imagePath: product.imagePath, imageUrl: product.imageUrl };
+    };
+
+    it("shows the product's primary image on a variant without its own and on a products/<id>/images PRODUCT_IMAGE", () => {
+      cart.mergeFetchedItems([
+        apiRow('80', {}, { productImagePath: NESTED, variant: { id: '5', name: 'Wi-Fi 6 Router White' } }),
+        apiRow('81', {}, { productImagePath: NESTED }),
+        apiRow('82', { imageUrl: WHITE_URL }, { productImagePath: NESTED, variant: { id: '6' } }),
+        apiRow('83', { imageKey: 'variants/blue.png' }, { variant: { id: '7' } }),
+      ]);
+      // Until the lookup answers: the empty image box, never the stored path.
+      expect(imageOf('80')).toEqual({ imageKey: undefined, imagePath: undefined, imageUrl: FALLBACK });
+
+      // One lookup for the product all rows share.
+      answerWithImages();
+      expect(imageOf('80')).toEqual({ imageKey: undefined, imagePath: undefined, imageUrl: MAIN_URL });
+      expect(imageOf('81')).toEqual({ imageKey: undefined, imagePath: undefined, imageUrl: MAIN_URL });
+      // A row with its own image (the variant's, or the one it was added with) keeps it.
+      expect(imageOf('82')?.imageUrl).toBe(WHITE_URL);
+      expect(imageOf('83')?.imageKey).toBe('variants/blue.png');
+
+      // Kept for the next cart read (after a change, or back on the Cart screen): shown at once, not asked again.
+      cart.mergeFetchedItems([apiRow('80', {}, { productImagePath: NESTED, variant: { id: '5' } })]);
+      http.expectNone((request) => request.params.has('PRODUCT_ID'));
+      expect(imageOf('80')?.imageUrl).toBe(MAIN_URL);
+    });
+
+    it('uses the listing image for a row without PRODUCT_IMAGE, and keeps the empty box when there is none', () => {
+      cart.mergeFetchedItems([
+        apiRow('80', {}, { variant: { id: '5' } }),
+        apiRow('90', { id: '5' }, { variant: { id: '9' } }),
+        apiRow('91', { id: '6' }, { productImagePath: 'products/6/images/x.png' }),
+      ]);
+      answerWithImages();
+      // Product 5 has no image at all; product 6's lookup failed (asked again on the next cart load).
+      answerStatus(5);
+      http.expectOne('/api/products/get?PRODUCT_ID=6').flush('Server error', { status: 500, statusText: 'Server Error' });
+
+      expect(imageOf('80')?.imageUrl).toBe(OTHER_URL);
+      expect(imageOf('90')).toEqual({ imageKey: undefined, imagePath: undefined, imageUrl: FALLBACK });
+      expect(imageOf('91')).toEqual({ imageKey: undefined, imagePath: undefined, imageUrl: FALLBACK });
     });
   });
 
@@ -756,6 +841,85 @@ describe('CartService', () => {
         startSession(9, 9, 'SELLER');
         http.expectNone((request) => request.url.endsWith('/shopping_cart/get'));
         expect(cart.badgeCount()).toBe(0);
+      });
+    });
+
+    // CHANGED (new): the Product View's Go to Cart (hasLine, customerRowOf) and its wait for the session's cart read
+    // (customerCartLoaded).
+    describe('cart lines', () => {
+      /** Product `productId`, variant `variantId` (null: the main product), size `sizeId` (2 is M, 3 is L). */
+      const line = (productId: string, variantId: string | null, sizeId: number | null = null, sizeOfVariant = false): CartLine => ({
+        productId, variantId, sizeId, sizeName: sizeId === 2 ? 'M' : sizeId === 3 ? 'L' : null, sizeOfVariant,
+      });
+
+      it('tells the customer\'s lines apart by product, variant and size, never a row saved for later', () => {
+        signIn(4);
+        loadCustomerCart();
+
+        expect(cart.hasLine(line('5', '32', 2))).toBe(true);
+        expect(cart.hasLine(line('5', '32', 3))).toBe(false);
+        expect(cart.hasLine(line('5', '33', 2))).toBe(false);
+        expect(cart.hasLine(line('5', null, 2))).toBe(false);
+        expect(cart.hasLine(line('3', null))).toBe(true);
+        expect(cart.hasLine(line('3', '14'))).toBe(false);
+        // Row 72 (product 4, variant 15) is saved for later only.
+        expect(cart.hasLine(line('4', '15'))).toBe(false);
+        expect(cart.customerRowOf(line('3', null))?.apiDetails?.cartId).toBe('71');
+        expect(cart.customerRowOf(line('5', '32', 2))?.apiDetails?.cartId).toBe('70');
+      });
+
+      it('matches a row that names no size only to a line without one, or to a variant that has its own size', () => {
+        const unsized = customerRow('80', '5', 32, null, 1, 899);
+        expect(cartRowIsLine(unsized, line('5', '32'))).toBe(true);
+        // A size chosen from the size list is not known from such a row.
+        expect(cartRowIsLine(unsized, line('5', '32', 2))).toBe(false);
+        // The variant's own size: the variant alone tells it.
+        expect(cartRowIsLine(unsized, line('5', '32', 2, true))).toBe(true);
+
+        // SIZE_NAME without SIZE_ID.
+        const named: CartItem = { ...unsized, apiDetails: { ...unsized.apiDetails!, variant: { id: '32', size: 'M' } } };
+        expect(cartRowIsLine(named, line('5', '32', 2))).toBe(true);
+        expect(cartRowIsLine(named, line('5', '32', 3))).toBe(false);
+
+        // A row added by product only (no variant or size details) is never a line.
+        expect(cartRowIsLine({ product: unsized.product, quantity: 1 }, line('5', null))).toBe(false);
+      });
+
+      it('knows a guest\'s lines by product, variant and size, also after a reload', () => {
+        cart.addGuestItem({
+          product: { ...productById(catalog, '5'), price: 899 }, quantity: 1,
+          guest: { variantId: 32, sellerId: 44, sizeId: 2, unitPrice: 899, variant: { id: '32', size: 'M', sizeId: 2 }, addedAt: 1 },
+        });
+        expect(cart.hasLine(line('5', '32', 2))).toBe(true);
+        expect(cart.hasLine(line('5', '32', 3))).toBe(false);
+        expect(cart.hasLine(line('5', null, 2))).toBe(false);
+        // Not a customer's row: Buy Now has no CART_ID for it.
+        expect(cart.customerRowOf(line('5', '32', 2))).toBeUndefined();
+
+        const restored = reload();
+        expect(restored.hasLine(line('5', '32', 2))).toBe(true);
+        expect(restored.customerCartLoaded()).toBe(false);
+      });
+
+      it('knows only the signed-in customer\'s lines, once their own cart read is in', () => {
+        expect(cart.customerCartLoaded()).toBe(false);
+        startSession(4);
+        expect(cart.customerCartLoaded()).toBe(false);
+        cartRead(4).flush({ status: true, data: [apiCartRow(70, 5, 2)] });
+        answerStatus(5);
+        expect(cart.customerCartLoaded()).toBe(true);
+        expect(cart.hasLine(line('5', null))).toBe(true);
+
+        // Another customer: none of customer 4's lines, before or after their own (empty) cart is read.
+        startSession(7, 8);
+        expect(cart.customerCartLoaded()).toBe(false);
+        expect(cart.hasLine(line('5', null))).toBe(false);
+        cartRead(7).flush({ status: true, data: [] });
+        expect(cart.customerCartLoaded()).toBe(true);
+        expect(cart.hasLine(line('5', null))).toBe(false);
+
+        signOut();
+        expect(cart.customerCartLoaded()).toBe(false);
       });
     });
   });

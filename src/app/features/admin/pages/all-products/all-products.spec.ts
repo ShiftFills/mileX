@@ -100,6 +100,9 @@ const API_PRODUCTS = [
     // CHANGED (new): products/get rows carry SUB_CATEGORY_ID (as the live API sends it).
     SUB_CATEGORY_ID: 5,
     BRAND_ID: 1,
+    // CHANGED (new): the names products/get sends with the IDs (the table shows these).
+    CATEGORY_NAME: 'Electronics',
+    BRAND_NAME: 'Samsung',
     PRODUCT_DESCRIPTION: 'Samsung smartphone',
     SELLING_PRICE: '2500.00',
     PRICE: '3000.00',
@@ -117,6 +120,11 @@ const API_PRODUCTS = [
     SELLING_PRICE: '749.00',
     STOCK_QUANTITY: 0,
     IS_ACTIVE: 'INACTIVE',
+    // CHANGED (new): a product with several variants whose names are only in VARIANTS.
+    VARIANTS: [
+      { VARIANT_ID: 41, SELLING_PRICE: '749.00', STOCK_QUANTITY: 0, CATEGORY_NAME: null, BRAND_NAME: '' },
+      { VARIANT_ID: 42, SELLING_PRICE: '799.00', STOCK_QUANTITY: 0, CATEGORY_NAME: 'Home', BRAND_NAME: 'MileX' },
+    ],
   },
 ];
 
@@ -202,6 +210,16 @@ describe('AllProducts', () => {
       ],
     });
     fixture.detectChanges();
+  }
+
+  /** The text of one column's cells, row by row (the column found by its header). */
+  // CHANGED (new)
+  function columnCells(label: string): string[] {
+    const root = fixture.nativeElement as HTMLElement;
+    const clean = (element: Element | undefined): string => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const index = Array.from(root.querySelectorAll('.products-table-wrap thead th'), (th) => clean(th)).indexOf(label);
+    expect(index).toBeGreaterThan(-1);
+    return Array.from(root.querySelectorAll('.products-table-wrap tbody tr'), (row) => clean(row.querySelectorAll('td')[index]));
   }
 
   function loadFirstPage(total = 12): void {
@@ -396,6 +414,9 @@ describe('AllProducts', () => {
       expect(component.loadStatus()).toBe('success');
       expect(component.visibleRows().map((row) => row.id)).toEqual([3, 4]);
       expect(fixture.nativeElement.textContent).toContain('of 7 products');
+      // CHANGED (new): the same Category and Brand names as for an Admin.
+      expect(columnCells('Category')).toEqual(['Electronics', 'Home']);
+      expect(columnCells('Brand')).toEqual(['Samsung', 'MileX']);
     });
 
     // CHANGED (new): the Seller starts on the Active tab; the other tabs still work.
@@ -583,8 +604,9 @@ describe('AllProducts', () => {
         id: 3,
         name: 'Samsung Galaxy S25',
         sku: 'SKU0003',
-        category: 'category-1',
-        brand: 'brand-1',
+        // CHANGED: CATEGORY_NAME and BRAND_NAME (they were the ID slugs "category-1" and "brand-1").
+        category: 'Electronics',
+        brand: 'Samsung',
         price: '₹2,500',
         stock: 100,
         status: 'Active',
@@ -598,8 +620,9 @@ describe('AllProducts', () => {
         id: 4,
         name: 'Wireless Mouse',
         sku: 'SKU0004',
-        category: 'category-2',
-        brand: 'brand-2',
+        // CHANGED: from its VARIANTS (the first variant with a name).
+        category: 'Home',
+        brand: 'MileX',
         price: '₹749',
         stock: 0,
         status: 'Inactive',
@@ -615,6 +638,32 @@ describe('AllProducts', () => {
     expect(fixture.nativeElement.textContent).toContain('Samsung Galaxy S25');
     expect(fixture.nativeElement.textContent).not.toContain('Wireless Earbuds');
     expect(fixture.nativeElement.textContent).toContain('of 12 products');
+    // CHANGED (new): the Category and Brand columns show the names.
+    expect(columnCells('Category')).toEqual(['Electronics', 'Home']);
+    expect(columnCells('Brand')).toEqual(['Samsung', 'MileX']);
+  });
+
+  // CHANGED (new): never an ID ("category-7", "brand-9") or "Unknown" for a product without names.
+  it('shows "—" for a missing category or brand name, never the ID', () => {
+    loadLookups();
+    http.expectOne((req) => req.url.endsWith('/products/get')).flush(response([
+      { ...API_PRODUCTS[0], PRODUCT_ID: 7, CATEGORY_ID: 7, BRAND_ID: 9, CATEGORY_NAME: null, BRAND_NAME: '  ' },
+      {
+        ...API_PRODUCTS[0], PRODUCT_ID: 8, CATEGORY_ID: 7, BRAND_ID: 9, CATEGORY_NAME: undefined, BRAND_NAME: 'Apple',
+        VARIANTS: [{ VARIANT_ID: 81, SELLING_PRICE: '10.00', CATEGORY_NAME: null }],
+      },
+    ]));
+    fixture.detectChanges();
+
+    expect(columnCells('Category')).toEqual(['—', '—']);
+    expect(columnCells('Brand')).toEqual(['—', 'Apple']);
+    const tableText = (fixture.nativeElement as HTMLElement).querySelector('.products-table-wrap tbody')?.textContent ?? '';
+    expect(tableText).not.toMatch(/category-|brand-|Unknown/);
+    // The IDs Delete sends are unchanged.
+    expect(component.visibleRows().map(({ categoryId, brandId }) => ({ categoryId, brandId }))).toEqual([
+      { categoryId: 7, brandId: 9 },
+      { categoryId: 7, brandId: 9 },
+    ]);
   });
 
   // CHANGED (new): Admin's first request is exactly the expected Admin API, with STATUS=ACTIVE.

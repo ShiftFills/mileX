@@ -705,8 +705,12 @@ export class ReturnRequest {
     this.loadReturnCounts();
   }
 
+  /**
+   * The summary cards: GET return_count/count for Admin and Seller alike, with no seller parameter. The backend reads
+   * the logged-in seller from the access token, so a Seller gets only their own requests' counts.
+   */
+  // CHANGED: Sellers load the counts too (they were skipped, leaving the cards on '—'); still no SELLER_ID is sent.
   private loadReturnCounts(): void {
-    if (this.isSeller) return;
     this.countLoadStatus.set('loading');
     this.countLoadError.set('');
     defer(() => this.orderService.getReturnRequestCounts())

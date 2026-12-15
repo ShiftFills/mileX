@@ -105,7 +105,7 @@ export interface OrderManagementCounts {
   deliveredOrders: number;
 }
 
-/** Summary counts shown on the Admin Return Request screen. */
+/** Summary counts shown on the Return Request screen (Admin: every seller's; Seller: their own). */
 export interface ReturnRequestCounts {
   totalRequests: number;
   pending: number;
@@ -1612,7 +1612,11 @@ export class OrderService {
     return httpErrorMessage(error, RETURN_REQUEST_DEFAULT_ERROR);
   }
 
-  /** GET return_count/count: the Admin Return Request summary. */
+  /**
+   * GET return_count/count: the Return Request summary, with no parameters. The access token names the user: the
+   * backend scopes a Seller's counts to that seller, so no SELLER_ID is ever sent from here.
+   */
+  // CHANGED: Admin and Seller (it was the Admin summary only).
   getReturnRequestCounts(): Observable<ReturnRequestCounts> {
     return this.api
       .get<unknown>(API_ENDPOINTS.returnRequestCounts.get)

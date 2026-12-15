@@ -1,8 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, OnDestroy, signal, WritableSignal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, OnDestroy, Signal, signal, WritableSignal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { NgTemplateOutlet } from '@angular/common';
 import { EMPTY, Observable, Subscription, catchError, concatMap, finalize, forkJoin, map, of, switchMap, tap, throwError } from 'rxjs';
 import { S3FileUpload, S3ImageService, SELLER_DOCUMENT_FOLDER, isS3ImageKey } from '@core/services/s3-image.service';
+// CHANGED (new): the session's role decides whether the storefront Home is drawn behind the dialog.
+import { AuthService } from '@core/services/auth.service';
 import { ToastService } from '@core/services/toast.service';
 import { Button } from '@shared/components/button/button';
 import { Badge } from '@shared/components/badge/badge';
@@ -151,6 +153,12 @@ export class SellerOnboarding implements OnDestroy {
   private documentsUploaded = false;
   private bankDetailsSaved = false;
   private readonly router: Router;
+  /**
+   * True when the storefront Home is drawn behind the dialog: for a visitor or customer on /sell, never for a signed-in
+   * Seller (/seller/onboarding), who must never see the Home screen.
+   */
+  // CHANGED (new): the Seller's dialog sits over the Seller Center instead (the user's requirement, 2026-12-15).
+  protected readonly showsStorefrontBackdrop: Signal<boolean>;
 
   // CHANGED: a newly selected file, or a saved document shown from its signed S3 URL (`src`).
   protected readonly previewedDocument = computed(() => {
@@ -419,14 +427,19 @@ export class SellerOnboarding implements OnDestroy {
   };
 
   // CHANGED: S3ImageService for the document uploads and previews (always provided by Angular).
+  // CHANGED: AuthService, for the session's role (always provided by Angular; without it, no session is assumed).
   constructor(
     router: Router,
     private readonly sellerOnboarding: SellerOnboardingService,
     private readonly toast: ToastService,
     route?: ActivatedRoute,
     s3Images?: S3ImageService,
+    auth?: AuthService,
   ) {
     this.router = router;
+    this.showsStorefrontBackdrop = computed(
+      () => !(auth?.isAuthenticated() && auth.userType()?.toUpperCase() === 'SELLER'),
+    );
     this.s3Images = s3Images;
     this.documentUpload = s3Images ? new S3FileUpload(s3Images, SELLER_DOCUMENT_FOLDER) : null;
     const sellerIdValue = route?.snapshot.queryParamMap.get('sellerId');
