@@ -77,7 +77,7 @@ type AttachmentView =
   | { status: 'error'; name: string };
 
 /** LIMIT of the listing (OFFSET = (page - 1) × LIMIT). */
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 const DATE_FORMAT = 'dd MMM y';
 const IMAGE_FILE = /\.(png|jpe?g|webp|gif)$/i;
 

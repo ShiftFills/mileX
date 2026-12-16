@@ -22,8 +22,8 @@ const STATUS_TONES: Record<OfferStatus, BadgeTone> = {
   Expired: 'neutral',
 };
 const COPIED_RESET_MS = 2000;
-/** Products per page: two rows of the Home page's five-card grid (Home loads 10 products as well). */
-const PAGE_SIZE = 10;
+/** Products per page: one row of the Home page's five-card grid. */
+const PAGE_SIZE = 5;
 
 /**
  * One product of the offer, from products/get?PRODUCT_ID=<id>&STATUS=ACTIVE: its card, `unavailable` when the API

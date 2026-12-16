@@ -75,7 +75,7 @@ interface ParentOption {
   label: string;
 }
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 const NAME_MAX_LENGTH = 100;
 const DESCRIPTION_MAX_LENGTH = 500;
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;

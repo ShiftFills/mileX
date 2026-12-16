@@ -30,7 +30,7 @@ import { findInPages, screenSearch, searchErrorMessage } from '@shared/utils/sea
 import { Observable, Subscription, catchError, defer, forkJoin, map, of, switchMap, throwError } from 'rxjs';
 import { OrderService } from '../../services/order.service';
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 /** CHANGED (new): a search reads the customer's orders this many at a time to find the ones it matched. */
 const SEARCH_SCAN_PAGE_SIZE = 100;
 

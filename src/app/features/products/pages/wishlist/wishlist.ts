@@ -41,7 +41,7 @@ import { WishlistService } from '../../services/wishlist.service';
 
 const ALL = 'all';
 /** Wishlist items per wishlist/get request (LIMIT). */
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 /** Units Move to Cart adds (as a product card's Add to Cart does). */
 // CHANGED (new)
 const MOVE_QUANTITY = 1;

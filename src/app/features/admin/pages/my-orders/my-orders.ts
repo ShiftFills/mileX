@@ -4,7 +4,7 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Pagination } from '@shared/components/pagination/pagination';
 import { OrderSummary, OrderSummaryStatus } from '@shared/models';
 
-const PAGE_SIZE = 4;
+const PAGE_SIZE = 5;
 const STATUS_NOTES: Record<OrderSummaryStatus, string> = {
   Delivered: 'Delivered on 21 Apr 2026',
   Shipped: 'Expected by 24 Apr 2026',

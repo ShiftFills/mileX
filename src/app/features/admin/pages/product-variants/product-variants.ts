@@ -39,8 +39,8 @@ import {
 } from '../../services/product-variant.service';
 
 const PAGE_SIZE = 5;
-// CHANGED (new): a Seller's listing page size (LIMIT=10); the Admin listing keeps PAGE_SIZE (LIMIT=5).
-const SELLER_PAGE_SIZE = 10;
+// CHANGED (new): both Admin and Seller listing pages use LIMIT=5.
+const SELLER_PAGE_SIZE = 5;
 const PRODUCT_PAGE_SIZE = 100;
 const MAX_VARIANT_IMAGE_SIZE = 5 * 1024 * 1024;
 // CHANGED (new): the image types the variant image upload accepts.

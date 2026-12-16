@@ -25,9 +25,9 @@ import { ShortPageTracker } from '@shared/utils/short-pages';
  */
 // CHANGED (new): replaces the unfiltered products/get request (productService.load()) on the Home page.
 const HOME_PRODUCT_FILTERS: ProductListingFilters = { sellerId: -1, status: 'ACTIVE' };
-/** Best Deals for You: products per page (LIMIT). Page 1 is OFFSET=0, page 2 OFFSET=10, page 3 OFFSET=20, … */
+/** Best Deals for You: products per page (LIMIT). Page 1 is OFFSET=0, page 2 OFFSET=5, page 3 OFFSET=10, … */
 // CHANGED: a page size: Best Deals for You is paged by the API (it was the only page loaded).
-const HOME_PAGE_SIZE = 10;
+const HOME_PAGE_SIZE = 5;
 
 /** Up to `limit` products. STATUS=ACTIVE is filtered by the API; an inactive row is still never shown. */
 // CHANGED (new): shared by the Home products and the category shelves.

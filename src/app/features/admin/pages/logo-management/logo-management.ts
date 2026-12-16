@@ -28,7 +28,7 @@ import {
 
 type LoadStatus = 'loading' | 'success' | 'error';
 
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 5;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

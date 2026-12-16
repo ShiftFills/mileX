@@ -109,12 +109,12 @@ interface DetailField {
   value: string;
 }
 
-const PAGE_SIZE = 6;
+const PAGE_SIZE = 5;
 const FILTER_ALL = -1;
 const ADMIN_DEFAULT_DAYS = 7;
-// Seller defaults follow the Seller API request (DAYS=30, ORDER_STATUS=-1, LIMIT=10).
+// Seller defaults follow the Seller API request (DAYS=30, ORDER_STATUS=-1, LIMIT=5).
 const SELLER_DEFAULT_DAYS = 30;
-const SELLER_PAGE_SIZE = 10;
+const SELLER_PAGE_SIZE = 5;
 /** Seller search is done by the API, so typing is debounced before a request is sent. */
 const SEARCH_DEBOUNCE_MS = 400;
 /** The export's DAYS when no date range is selected (the date filter API failed). */

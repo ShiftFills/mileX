@@ -132,7 +132,7 @@ interface SellerStat {
   tone: StatCardTone;
 }
 
-const PAGE_SIZE = 6;
+const PAGE_SIZE = 5;
 /** CHANGED (new): the export's DAYS when no date range is selected (the date filters could not be loaded). */
 const EXPORT_DEFAULT_DAYS = 7;
 /** CHANGED (new): the browser could not save the exported file (as in Order Management and Return Request). */
