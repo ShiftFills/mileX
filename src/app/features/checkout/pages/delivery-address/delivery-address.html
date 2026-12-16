@@ -81,7 +81,8 @@
           }
 
           @if (selectionError()) {
-            <app-alert class="address-section__alert" tone="danger" role="alert">Select a saved address or add a new one to continue.</app-alert>
+            <!-- CHANGED: an id, so Confirm to Payment can scroll it into view. -->
+            <app-alert id="address-selection-error" class="address-section__alert" tone="danger" role="alert">Select a saved address or add a new one to continue.</app-alert>
           }
 
           <div class="address-section__actions">
@@ -211,8 +212,14 @@
           @if (unsavedError()) {
             <app-alert class="order-summary__alert" tone="danger" role="alert">Please save your address before continuing.</app-alert>
           }
+          <!-- CHANGED (new): why Confirm to Payment did not open the Payment step. -->
+          @if (confirmError(); as message) {
+            <app-alert class="order-summary__alert" tone="danger" role="alert">{{ message }}</app-alert>
+          }
 
-          <app-button class="order-summary__confirm" variant="accent" [disabled]="hasUnavailableItems() || saving() || defaultingId() !== null" (clicked)="confirmToPayment()">Confirm to Payment</app-button>
+          <!-- CHANGED: with a row that cannot be ordered the button only looks disabled (disabledInteractive, same look),
+               so a click says why instead of doing nothing. -->
+          <app-button class="order-summary__confirm" variant="accent" [disabled]="saving() || defaultingId() !== null" [disabledInteractive]="hasUnavailableItems()" (clicked)="confirmToPayment()">Confirm to Payment</app-button>
           <small class="order-summary__secure">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
             Safe and secure checkout

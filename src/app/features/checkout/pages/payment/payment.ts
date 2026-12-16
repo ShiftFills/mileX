@@ -17,7 +17,7 @@ import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinn
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Stepper } from '@shared/components/stepper/stepper';
 import { CartItem, PlaceOrderPayload, PlaceOrderResult } from '@shared/models';
-import { finalize } from 'rxjs';
+import { concatMap, finalize, from, tap } from 'rxjs';
 import { CheckoutLinesService, cartRowOptions } from '../../services/checkout-lines.service';
 
 /** Which logos the template shows for a method; the API only returns the id and the name. */
@@ -71,6 +71,25 @@ function displayRank(id: number): number {
   return index === -1 ? DISPLAY_ORDER.length : index;
 }
 
+/** What the success panel shows once every row was ordered: the API's message and each order's number. */
+// CHANGED (new): a whole-cart checkout places one order per cart row, so there can be several order numbers.
+interface PlacedOrders {
+  message: string;
+  orderNumbers: string[];
+}
+
+/** One cart row's place_order request. */
+// CHANGED (new)
+interface RowOrder {
+  line: CartItem;
+  payload: PlaceOrderPayload;
+}
+
+/** "A", "A and B", "A, B and C". */
+function listNames(names: readonly string[]): string {
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
+}
+
 /** Checkout step 3: choose how to pay and review the order summary. */
 @Component({
   selector: 'app-payment',
@@ -92,8 +111,9 @@ export class PaymentPage {
   private readonly orders = inject(OrderService);
   /**
    * `?cartId=` is set for a single-product order (Buy Now): only that cart row is ordered and
-   * summarised. Without it the whole cart is ordered (CART_ID 0). A malformed value orders nothing.
+   * summarised. Without it the whole cart is ordered, one place_order per row. A malformed value orders nothing.
    */
+  // CHANGED: the whole cart is one place_order per row (it was one with CART_ID 0).
   // CHANGED: the cartId, its rows and the cart re-read moved to CheckoutLinesService (same rules).
   private readonly checkout = inject(CheckoutLinesService);
   private readonly toast = inject(ToastService);
@@ -131,8 +151,9 @@ export class PaymentPage {
   private readonly chosenMethodId = signal<number | null>(null);
   /** True while the place_order request is running: blocks a second submission. */
   protected readonly placing = signal(false);
-  /** Set once the order is placed; the success panel shows it. */
-  protected readonly orderResult = signal<PlaceOrderResult | null>(null);
+  /** Set once every row is ordered; the success panel shows it. */
+  // CHANGED: every order number (one order per cart row).
+  protected readonly orderResult = signal<PlacedOrders | null>(null);
 
   /**
    * PAYMENT_METHOD_ID of the selected method. Until the customer picks one it is the first method
@@ -224,7 +245,15 @@ export class PaymentPage {
     return deliveryAddressId;
   }
 
-  /** Places the order (POST place_order). Only Cash on Delivery is supported for now. */
+  /**
+   * Places the order (POST place_order), one request per cart row in the summary: its CART_ID and the QUANTITY the
+   * summary shows (changed in the cart or not). Buy Now is that one row. The requests go one after another; the
+   * checkout's shipping charge (SHIPPING_CHARGES, as summarised) goes with the first, so the orders add up to the
+   * summary's total. Each ordered row leaves the cart. After a failure the rows not ordered stay in the cart, and
+   * the customer is told which were ordered. Only Cash on Delivery is supported for now.
+   */
+  // CHANGED: one place_order per row with its QUANTITY (the user's choice, 2026-12-16); the whole cart was one
+  // request with CART_ID 0 and no quantity, so a quantity changed in the cart never reached the order.
   protected placeOrder(): void {
     if (this.placing() || !this.canPlaceOrder()) return;
     const address = this.addressBook.selected();
@@ -235,37 +264,79 @@ export class PaymentPage {
       return;
     }
 
+    const lines = this.purchasableLines();
+    if (!lines.length) return;
+    // A row added on this device only (no CART_ID) is not in the customer's cart, so place_order cannot order it.
+    const unsaved = lines.filter((line) => !line.apiDetails?.cartId);
+    if (unsaved.length) {
+      const names = listNames(unsaved.map((line) => line.product.name));
+      const them = unsaved.length === 1 ? 'it' : 'them';
+      this.toast.showError(
+        `${names} ${unsaved.length === 1 ? 'is' : 'are'} not saved in your cart yet. Remove ${them} from your cart and ` +
+        `add ${them} again from the product page to order ${them}.`,
+      );
+      return;
+    }
+
     const deliveryAddressId = Number(address.id);
-    const payload: PlaceOrderPayload = {
-      CART_ID: this.checkout.cartId === null ? 0 : Number(this.checkout.cartId),
-      DELIVERY_ADDRESS_ID: deliveryAddressId,
-      BILLING_ADDRESS_ID: this.billingAddressId(deliveryAddressId),
-      PAYMENT_METHOD: methodId,
-      SHIPPING_CHARGES: this.shippingCharges(),
-    };
-    const orderedLines = this.lines();
+    const shippingCharges = this.shippingCharges();
+    const rowOrders: RowOrder[] = lines.map((line, index) => ({
+      line,
+      payload: {
+        CART_ID: Number(line.apiDetails!.cartId),
+        QUANTITY: line.quantity,
+        DELIVERY_ADDRESS_ID: deliveryAddressId,
+        BILLING_ADDRESS_ID: this.billingAddressId(deliveryAddressId),
+        PAYMENT_METHOD: methodId,
+        SHIPPING_CHARGES: index === 0 ? shippingCharges : 0,
+      },
+    }));
+    const placed: { line: CartItem; result: PlaceOrderResult }[] = [];
 
     this.placing.set(true);
-    this.orders
-      .placeOrder(payload)
-      .pipe(finalize(() => this.placing.set(false)))
+    from(rowOrders)
+      .pipe(
+        concatMap(({ line, payload }) =>
+          this.orders.placeOrder(payload).pipe(tap((result) => placed.push({ line, result }))),
+        ),
+        finalize(() => this.placing.set(false)),
+      )
       .subscribe({
-        next: (result) => {
-          this.removeOrderedLines(orderedLines);
+        complete: () => {
+          this.removeOrderedLines(placed.map(({ line }) => line));
+          const result: PlacedOrders = {
+            message: placed[0].result.message,
+            orderNumbers: this.orderNumbers(placed.map(({ result }) => result)),
+          };
           this.orderResult.set(result);
           this.toast.showSuccess(result.message);
         },
-        error: (error: unknown) =>
-          this.toast.showError(this.orders.placeOrderErrorMessage(error) || PLACE_ORDER_FAILED),
+        error: (error: unknown) => {
+          const message = this.orders.placeOrderErrorMessage(error) || PLACE_ORDER_FAILED;
+          if (!placed.length) {
+            this.toast.showError(message);
+            return;
+          }
+          this.removeOrderedLines(placed.map(({ line }) => line));
+          const numbers = this.orderNumbers(placed.map(({ result }) => result));
+          const failed = rowOrders[placed.length].line.product.name;
+          const left = rowOrders.length - placed.length;
+          this.toast.showError(
+            `Ordered ${placed.length} of ${rowOrders.length} products${numbers.length ? ` (${numbers.join(', ')})` : ''}. ` +
+            `${failed} could not be ordered, so ${left > 1 ? 'it and the products after it are' : 'it is'} still in your ` +
+            `cart. ${message}`,
+          );
+        },
       });
   }
 
-  /** The whole cart is emptied after a CART_ID 0 order; a single-product order removes only its row. */
+  private orderNumbers(results: readonly PlaceOrderResult[]): string[] {
+    return results.flatMap(({ orderNumber }) => (orderNumber ? [orderNumber] : []));
+  }
+
+  /** Each ordered row leaves the cart; the rows not ordered stay. */
+  // CHANGED: row by row (the whole cart was emptied after a CART_ID 0 order).
   private removeOrderedLines(lines: readonly CartItem[]): void {
-    if (this.checkout.cartId === null) {
-      this.cart.clear();
-      return;
-    }
     for (const line of lines) this.cart.remove(line.product.id, line.apiDetails?.cartId);
   }
 

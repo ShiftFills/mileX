@@ -1551,6 +1551,50 @@ describe('OrderService', () => {
     });
   });
 
+  // CHANGED (new): POST place_order orders one cart row with its QUANTITY.
+  describe('placeOrder', () => {
+    const order = {
+      CART_ID: 12, QUANTITY: 3, DELIVERY_ADDRESS_ID: 1, BILLING_ADDRESS_ID: 1, PAYMENT_METHOD: 1, SHIPPING_CHARGES: 50,
+    };
+
+    it('sends the cart row and its QUANTITY, and reads the order number', () => {
+      let result: unknown;
+      service.placeOrder(order).subscribe((placed) => (result = placed));
+
+      const request = http.expectOne('https://api.example.test/api/place_order');
+      expect(request.request.method).toBe('POST');
+      expect(request.request.body).toEqual({
+        CART_ID: 12, QUANTITY: 3, DELIVERY_ADDRESS_ID: 1, BILLING_ADDRESS_ID: 1, PAYMENT_METHOD: 1, SHIPPING_CHARGES: 50,
+      });
+      request.flush(JSON.stringify({
+        success: true, message: 'Order placed successfully', data: { ORDER_NUMBER: 'ORD0009', STATUS: 'SUCCESS' },
+      }));
+
+      expect(result).toEqual({ message: 'Order placed successfully', orderNumber: 'ORD0009' });
+    });
+
+    it('rejects a missing cart row (the whole cart, 0, included) or quantity without a request', () => {
+      const errors: unknown[] = [];
+      for (const payload of [
+        { ...order, CART_ID: 0 },
+        { ...order, QUANTITY: 0 },
+        { ...order, QUANTITY: 1.5 },
+        { ...order, QUANTITY: Number.NaN },
+      ]) {
+        service.placeOrder(payload).subscribe({ error: (caught: unknown) => errors.push(caught) });
+      }
+
+      expect(errors.map((error) => (error as Error).message)).toEqual([
+        'Cart ID must be a positive whole number.',
+        'Quantity must be a positive whole number.',
+        'Quantity must be a positive whole number.',
+        'Quantity must be a positive whole number.',
+      ]);
+      expect(errors.every((error) => error instanceof RangeError)).toBe(true);
+      http.expectNone('https://api.example.test/api/place_order');
+    });
+  });
+
   it('sends the selected values for all filters', () => {
     service
       .getManagementOrders({

@@ -7,8 +7,11 @@
     <section appCard class="pay-empty" role="status">
       <h2>Order placed</h2>
       <p>{{ result.message }}</p>
-      @if (result.orderNumber) {
-        <p>Your order number is <strong>{{ result.orderNumber }}</strong>.</p>
+      <!-- CHANGED: one order per cart row, so a whole-cart checkout can have several order numbers. -->
+      @if (result.orderNumbers.length === 1) {
+        <p>Your order number is <strong>{{ result.orderNumbers[0] }}</strong>.</p>
+      } @else if (result.orderNumbers.length > 1) {
+        <p>Your order numbers are <strong>{{ result.orderNumbers.join(', ') }}</strong>.</p>
       }
       <div class="d-flex flex-wrap justify-content-center gap-2">
         <a class="btn btn--accent btn-sm" [routerLink]="routes.orders">My Orders</a>

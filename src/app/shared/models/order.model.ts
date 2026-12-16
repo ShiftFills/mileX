@@ -72,8 +72,12 @@ export interface CustomerOrderDetail {
 
 /** Request body for POST place_order. Field names match the backend exactly. */
 export interface PlaceOrderPayload {
-  /** 0 places an order for every product in the cart; a CART_ID orders only that cart row. */
+  /** The cart row this order is for (CART_ID of shopping_cart/get). A whole-cart checkout sends one request per row. */
+  // CHANGED: always one row; CART_ID 0 (every product in the cart) is no longer sent (the user's choice, 2026-12-16).
   CART_ID: number;
+  /** That row's quantity as the checkout shows it (changed in the cart or not): a positive whole number. */
+  // CHANGED (new)
+  QUANTITY: number;
   DELIVERY_ADDRESS_ID: number;
   BILLING_ADDRESS_ID: number;
   /** PAYMENT_METHOD_ID of the chosen method (payment_method/get). */

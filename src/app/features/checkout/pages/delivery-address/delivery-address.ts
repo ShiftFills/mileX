@@ -1,5 +1,7 @@
 import { CurrencyPipe, DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, signal, untracked,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { APP_ROUTES } from '@core/constants/app-routes';
@@ -88,6 +90,16 @@ const EMPTY_FORM: AddressForm = {
   country: DEFAULT_COUNTRY, type: 'home', isDefault: false,
 };
 
+/**
+ * Said next to Confirm to Payment when a row cannot be ordered. The page's own warning is at its top, which is often
+ * scrolled out of view (and on a phone the order summary is below everything else).
+ */
+// CHANGED (new)
+const UNAVAILABLE_ITEMS_MESSAGE = 'Remove out-of-stock or unavailable items from your cart before continuing.';
+/** Said next to Confirm to Payment when the Payment step did not open (the navigation was refused or failed). */
+// CHANGED (new)
+const PAYMENT_NOT_OPENED_MESSAGE = 'The payment step could not be opened. Please try again.';
+
 /** Checkout step 2: pick a saved delivery address or add a new one (customer_address API). */
 @Component({
   selector: 'app-delivery-address',
@@ -119,6 +131,11 @@ export class DeliveryAddressPage {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly document = inject(DOCUMENT);
+  // CHANGED (new)
+  private readonly injector = inject(Injector);
+  /** True once the page is gone (e.g. the Payment step opened): a late navigation result is then not reported here. */
+  // CHANGED (new)
+  private destroyed = false;
 
   protected readonly routes = APP_ROUTES;
   protected readonly steps = CHECKOUT_STEPS;
@@ -145,6 +162,15 @@ export class DeliveryAddressPage {
   protected readonly saving = signal(false);
   /** ADDRESS_ID of the card whose "Set as default" request is in flight. */
   protected readonly defaultingId = signal<string | null>(null);
+  /**
+   * Why Confirm to Payment did not open the Payment step, shown above the button: a row that cannot be ordered, or a
+   * navigation that was refused or failed. Null otherwise.
+   */
+  // CHANGED (new): these cases used to end without a word, so the button seemed to do nothing.
+  protected readonly confirmError = signal<string | null>(null);
+  /** True from Confirm to Payment until its navigation has ended: another click meanwhile does nothing. */
+  // CHANGED (new)
+  private readonly openingPayment = signal(false);
 
   // ---- Order summary ----
   // CHANGED: delisted products are left out, like cart.subtotal (checkout stays blocked until they are removed).
@@ -187,6 +213,8 @@ export class DeliveryAddressPage {
   });
 
   constructor() {
+    // CHANGED (new)
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
     // CHANGED: loads the catalog for the cart rows (CartService no longer loads it on every page).
     this.catalog.load();
     // Fetch the logged-in customer's saved addresses; the service selects the default (or the first).
@@ -231,6 +259,8 @@ export class DeliveryAddressPage {
     this.addressBook.select(id);
     this.selectionError.set(false);
     this.unsavedError.set(false);
+    // CHANGED (new)
+    this.confirmError.set(null);
   }
 
   protected editAddress(address: DeliveryAddress): void {
@@ -354,9 +384,21 @@ export class DeliveryAddressPage {
   }
 
   // ---- Confirm ----
+  // CHANGED: every case that does not open the Payment step now says why (it used to return without a word):
+  // - a row that cannot be ordered: said next to the button (the button only looks disabled, so the click is heard);
+  // - no address selected: the message in the address list is scrolled into view (on a phone it is far above);
+  // - the navigation refused or failed: said next to the button.
+  // The cart rows and their quantities stay in CartService, and the selected address in AddressService (both app-wide),
+  // so Payment shows the same order; a Buy Now checkout passes its cartId on.
   protected confirmToPayment(): void {
+    if (this.openingPayment()) return;
+    this.confirmError.set(null);
     // CHANGED: this checkout's rows only (the whole cart as before, or the Buy Now row).
-    if (this.hasUnavailableItems()) return;
+    if (this.hasUnavailableItems()) {
+      this.confirmError.set(UNAVAILABLE_ITEMS_MESSAGE);
+      return;
+    }
+    // The button is disabled while an address is saved or made the default (Save Address shows its loader).
     if (this.saving() || this.defaultingId() !== null) return;
     if (this.isDirty()) {
       // Something was typed or changed and not saved: do not continue.
@@ -365,13 +407,23 @@ export class DeliveryAddressPage {
     }
     if (!this.addressBook.selected()) {
       this.selectionError.set(true);
+      this.revealSelectionError();
       return;
     }
     // CHANGED: a Buy Now checkout keeps its cartId on Payment, which then orders only that row.
     const cartId = this.checkout.cartId;
-    void (cartId === null
+    this.openingPayment.set(true);
+    const navigation = cartId === null
       ? this.router.navigate([this.routes.payment])
-      : this.router.navigate([this.routes.payment], { queryParams: { [CHECKOUT_CART_ID_PARAM]: cartId } }));
+      : this.router.navigate([this.routes.payment], { queryParams: { [CHECKOUT_CART_ID_PARAM]: cartId } });
+    void navigation
+      .then(
+        (opened) => {
+          if (!opened) this.paymentNotOpened();
+        },
+        () => this.paymentNotOpened(),
+      )
+      .finally(() => this.openingPayment.set(false));
   }
 
   protected retryLoad(): void {
@@ -415,6 +467,21 @@ export class DeliveryAddressPage {
     this.touched.set(new Set());
     this.submitted.set(false);
     this.unsavedError.set(false);
+  }
+
+  /** The Payment step did not open and this page is still shown: say so next to the button. */
+  // CHANGED (new)
+  private paymentNotOpened(): void {
+    if (!this.destroyed) this.confirmError.set(PAYMENT_NOT_OPENED_MESSAGE);
+  }
+
+  /** Scrolls "Select a saved address…" into view once it is shown (it is in the address list, not by the button). */
+  // CHANGED (new)
+  private revealSelectionError(): void {
+    afterNextRender(
+      () => this.document.getElementById('address-selection-error')?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+      { injector: this.injector },
+    );
   }
 
   private focusForm(): void {

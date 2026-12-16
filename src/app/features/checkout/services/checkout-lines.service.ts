@@ -22,8 +22,9 @@ export function cartRowOptions(item: CartItem): { color?: string; size?: string 
 /**
  * The cart rows one checkout is for, shared by Delivery Address and Payment. Provide it in the page
  * (`providers: [CheckoutLinesService]`), so it reads that page's URL:
- * - No `?cartId=`: the whole cart (Cart → Proceed to Checkout); place_order sends CART_ID 0.
- * - `?cartId=<CART_ID>`: only that cart row (Buy Now on the product page); place_order sends that CART_ID.
+ * - No `?cartId=`: the whole cart (Cart → Proceed to Checkout); Payment sends one place_order per row (its CART_ID
+ *   and QUANTITY).
+ * - `?cartId=<CART_ID>`: only that cart row (Buy Now on the product page); place_order sends that CART_ID and QUANTITY.
  * - A malformed cartId: no rows, so nothing can be ordered.
  * A single-product checkout's row carries its CART_ID only once shopping_cart/get has been read, so after a reload
  * (or when the row is not in memory) `loadMissingRow()` reads the cart once.

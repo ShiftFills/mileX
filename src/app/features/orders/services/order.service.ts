@@ -1448,9 +1448,9 @@ function trackingRows(response: unknown): { count: number | null; rows: unknown[
 /** The reason a payload cannot be sent, or null when it is valid. */
 function placeOrderPayloadProblem(payload: PlaceOrderPayload): string | null {
   const isId = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
-  if (!Number.isSafeInteger(payload.CART_ID) || payload.CART_ID < 0) {
-    return 'Cart ID must be 0 (the whole cart) or a positive whole number.';
-  }
+  // CHANGED: a cart row's CART_ID (0, the whole cart, is no longer sent), with its QUANTITY (new).
+  if (!isId(payload.CART_ID)) return 'Cart ID must be a positive whole number.';
+  if (!isId(payload.QUANTITY)) return 'Quantity must be a positive whole number.';
   if (!isId(payload.DELIVERY_ADDRESS_ID)) return 'Choose a delivery address.';
   if (!isId(payload.BILLING_ADDRESS_ID)) return 'Choose a billing address.';
   if (!isId(payload.PAYMENT_METHOD)) return 'Choose a payment method.';
@@ -1966,10 +1966,11 @@ export class OrderService {
   }
 
   /**
-   * POST place_order. CART_ID 0 orders every product in the cart; a CART_ID orders that cart row.
+   * POST place_order: orders one cart row (CART_ID) in the given QUANTITY.
    * The response format is not confirmed, so plain text or a JSON envelope is accepted and only a
    * body that clearly reports a failure is treated as one. A non-2xx status already errors.
    */
+  // CHANGED: one cart row with its QUANTITY (CART_ID 0, the whole cart, is no longer sent).
   placeOrder(payload: PlaceOrderPayload): Observable<PlaceOrderResult> {
     const problem = placeOrderPayloadProblem(payload);
     if (problem) return throwError(() => new RangeError(problem));
