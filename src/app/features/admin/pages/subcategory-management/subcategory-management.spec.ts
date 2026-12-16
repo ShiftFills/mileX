@@ -4,6 +4,7 @@ import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@a
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
+import { MASTER_DATA_CHANNEL, MASTER_DATA_REFRESH_DELAY_MS } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { SubcategoryManagement } from './subcategory-management';
 
@@ -367,6 +368,52 @@ describe('SubcategoryManagement', () => {
       );
       expect(names()).toContain('Smartphones');
       http.expectNone(listUrl());
+    });
+  });
+  // CHANGED (new): cross-tab master data synchronization. A second BroadcastChannel stands for another open tab.
+  describe('a change saved in another tab', () => {
+    let otherTab: BroadcastChannel;
+    const postFromOtherTab = (...kinds: string[]): void =>
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds });
+
+    beforeEach(() => (otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL)));
+    afterEach(() => otherTab.close());
+
+    it('shows a subcategory added there, without a reload, keeping the table on screen while it is read', async () => {
+      await open();
+
+      postFromOtherTab('subcategories');
+      const request = await vi.waitFor(() => http.expectOne(listUrl()));
+      await settle();
+      expect(names()).toEqual(['Smartphones', 'Laptops', 'Sofas']);
+      expect(root().querySelector('[role="status"]')?.textContent ?? '').not.toContain('Loading subcategories');
+
+      request.flush({ status: 'SUCCESS', data: [...SUBCATEGORIES, subcategory(4, 'Tablets')] });
+      await settle();
+
+      expect(names()).toContain('Tablets');
+      expect(names()).toHaveLength(4);
+      http.expectNone(CATEGORY_URL);
+    });
+
+    it('drops a subcategory deleted there, and reads the categories again after a category change', async () => {
+      await open();
+
+      postFromOtherTab('categories');
+      const categories = await vi.waitFor(() => http.expectOne(CATEGORY_URL));
+      categories.flush({ status: true, data: CATEGORIES });
+      await flushList([SUBCATEGORIES[0], SUBCATEGORIES[2]]);
+
+      expect(names()).toEqual(['Smartphones', 'Sofas']);
+    });
+
+    it('reads nothing for master data this screen does not show', async () => {
+      await open();
+
+      postFromOtherTab('brands', 'colours');
+      await new Promise((resolve) => setTimeout(resolve, MASTER_DATA_REFRESH_DELAY_MS + 150));
+
+      http.expectNone(() => true);
     });
   });
 });

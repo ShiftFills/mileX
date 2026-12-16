@@ -1,9 +1,11 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { EMPTY, Observable, defer, expand, map, reduce, shareReplay, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import type { ProductImageSource } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 import { uploadsUrl } from '@shared/utils/product-image-url';
@@ -654,6 +656,15 @@ export class ProductVariantService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly lookupRequests = new Map<ProductVariantLookup, Observable<ProductVariantLookupOption[]>>();
+
+  constructor() {
+    // CHANGED (new): another tab changed colours, sizes or materials: the cached list goes, as after a change made in
+    // this tab (the Variants screen on show reads it again through onMasterDataChange). Nothing is posted back.
+    inject(MasterDataSyncService).stale$.pipe(takeUntilDestroyed()).subscribe((kind) => {
+      if (kind === 'colours' || kind === 'sizes' || kind === 'materials') this.invalidateLookup(kind);
+    });
+  }
+
   loadLookup(lookup: ProductVariantLookup): Observable<ProductVariantLookupOption[]> {
     const cached = this.lookupRequests.get(lookup);
     if (cached) return cached;

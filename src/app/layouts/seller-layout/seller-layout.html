@@ -1,8 +1,15 @@
 <div class="seller-portal">
   <header class="seller-portal__topbar">
-    <a class="seller-portal__brand" routerLink="/"
-      >mile<span>x</span><small>SELLER CENTER</small></a
-    >
+    <!-- CHANGED: the logo from Logo Management (the newest active logo) above SELLER CENTER; else the "milex"
+         wordmark, unchanged. -->
+    <a class="seller-portal__brand" routerLink="/" [class.has-custom-logo]="!!brandLogo.src()">
+      @if (brandLogo.src(); as logoSrc) {
+        <img [src]="logoSrc" alt="MileX" (error)="brandLogo.failed(logoSrc)" />
+      } @else {
+        mile<span>x</span>
+      }
+      <small>SELLER CENTER</small>
+    </a>
     <div class="seller-portal__account">
       <span>{{ user()?.userName || user()?.firstName || 'Seller' }}</span>
       <button type="button" (click)="logout()">Log out</button>

@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 
 // CHANGED (new): Admin Tax Rate Management (tax_rate/get, insert, update, delete).
@@ -178,6 +179,8 @@ function invalidPercentage(): Observable<never> {
 @Injectable({ providedIn: 'root' })
 export class TaxRateManagementService {
   private readonly api = inject(ApiService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
   private readonly catalog = inject(ProductCatalogService);
 
   /** Every tax rate: GET tax_rate/get?TAX_RATE_ID=-1, one request for the whole list (the screen pages it). */
@@ -203,7 +206,7 @@ export class TaxRateManagementService {
     const payload: TaxRateInsertPayload = { TAX_PERCENTAGE: taxPercentage };
     return this.api.post<unknown>(API_ENDPOINTS.taxRateManagement.insert, payload).pipe(
       map((response) => mapMutationResponse(response, 'Tax rate added successfully.', 'The tax rate could not be added.')),
-      tap(() => this.catalog.invalidateTaxRateLookups()),
+      tap(() => this.taxRatesChanged()),
     );
   }
 
@@ -217,7 +220,7 @@ export class TaxRateManagementService {
       map((response) =>
         mapMutationResponse(response, 'Tax rate updated successfully.', 'The tax rate could not be updated.'),
       ),
-      tap(() => this.catalog.invalidateTaxRateLookups()),
+      tap(() => this.taxRatesChanged()),
     );
   }
 
@@ -229,8 +232,18 @@ export class TaxRateManagementService {
       map((response) =>
         mapMutationResponse(response, 'Tax rate deleted successfully.', 'The tax rate could not be deleted.'),
       ),
-      tap(() => this.catalog.invalidateTaxRateLookups()),
+      tap(() => this.taxRatesChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached tax rate list goes (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's list).
+  private taxRatesChanged(): void {
+    this.catalog.invalidateTaxRateLookups();
+    this.masterData.publish('taxRates');
   }
 
   /** A readable message for a failed request: the API's message when it sends one, else `fallback` (HTTP status). */

@@ -49,7 +49,14 @@
     line-height: 1;
   }
 
-  &__fullscreen {
+  // CHANGED (new): Open fullscreen and Close, spaced as the toolbar's other groups are.
+  &__group--end {
+    gap: 0.75rem;
+  }
+
+  // CHANGED: Close looks like Open fullscreen.
+  &__fullscreen,
+  &__close {
     gap: 0.25rem;
     color: var(--color-text);
     font-size: 0.58rem;
@@ -65,6 +72,25 @@
     min-height: 11rem;
     height: clamp(11rem, 30vh, 16rem);
     background: var(--color-bg);
+  }
+
+  // CHANGED (new): the close (×) of the fullscreen view, over the document's top-right corner (the fullscreen element
+  // is positioned by the browser, and the button only exists while it is fullscreen).
+  &__exit-fullscreen {
+    position: absolute;
+    z-index: 1;
+    top: 1rem;
+    right: 1rem;
+    width: 2rem;
+    height: 2rem;
+    justify-content: center;
+    border: 1px solid var(--color-border);
+    border-radius: 50%;
+    background: var(--color-surface);
+    box-shadow: var(--shadow-sm);
+    color: var(--color-text);
+    font-size: 1.1rem;
+    line-height: 1;
   }
 
   &--readonly {

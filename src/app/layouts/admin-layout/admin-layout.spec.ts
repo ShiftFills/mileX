@@ -1,16 +1,25 @@
 // CHANGED (new): toolbar account details, account menu and Log Out for Admin and Seller logins.
 import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
+import { MASTER_DATA_CHANNEL, MASTER_DATA_REFRESH_DELAY_MS } from '@core/services/master-data-sync.service';
 import { AuthService } from '@core/services/auth.service';
 import { SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
+import { LogoManagementService, OrganizationLogo } from '@features/admin/services/logo-management.service';
 import { AdminLayout } from './admin-layout';
 
 /** Access token whose claims carry the given USER_ID (decoded by AuthService.userId()). */
 function tokenFor(userId: number): string {
   return `header.${btoa(JSON.stringify({ USER_ID: userId })).replace(/=/g, '')}.signature`;
 }
+
+// CHANGED (new): the toolbar logo (tested with the real service in "AdminLayout toolbar logo").
+const logoServiceStub = {
+  provide: LogoManagementService,
+  useValue: { activeLogo: () => null, loadActiveLogo: () => undefined },
+};
 
 describe('AdminLayout toolbar', () => {
   let fixture: ComponentFixture<AdminLayout>;
@@ -20,7 +29,7 @@ describe('AdminLayout toolbar', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [AdminLayout],
-      providers: [provideRouter([]), provideHttpClient()],
+      providers: [provideRouter([]), provideHttpClient(), logoServiceStub],
     }).compileComponents();
     auth = TestBed.inject(AuthService);
   });
@@ -226,7 +235,9 @@ describe('AdminLayout global search', () => {
     search = vi.fn(() => of(everyModule));
     await TestBed.configureTestingModule({
       imports: [AdminLayout],
-      providers: [provideRouter([]), provideHttpClient(), { provide: SearchService, useValue: { search } }],
+      providers: [
+        provideRouter([]), provideHttpClient(), { provide: SearchService, useValue: { search } }, logoServiceStub,
+      ],
     }).compileComponents();
     auth = TestBed.inject(AuthService);
   });
@@ -318,5 +329,149 @@ describe('AdminLayout global search', () => {
     await fixture.whenStable();
     expect(search).toHaveBeenCalledTimes(2);
     expect(groups()[0]).toBe('Products');
+  });
+});
+
+// CHANGED (new): the logo from Logo Management on the left of the toolbar, for Admin and Seller logins; the "milex"
+// badge stays the default.
+describe('AdminLayout toolbar logo', () => {
+  const HOME_URL = '/api/logo/get?id=-1&status=1';
+  const LOGO_URL = 'https://cdn.example.com/organization-logo/brand.png';
+  const UPDATED_AT = '2026-12-12T14:15:34.000Z';
+  const SHOWN_URL = `${LOGO_URL}?v=${Date.parse(UPDATED_AT)}`;
+  let fixture: ComponentFixture<AdminLayout>;
+  let http: HttpTestingController;
+  let auth: AuthService;
+
+  function activeLogo(overrides: Record<string, unknown> = {}) {
+    return {
+      ORG_LOGO_ID: 6,
+      LOGO: 'organization-logo/brand.png',
+      LOGO_URL,
+      CREATED_AT: '2026-12-12T14:15:25.000Z',
+      UPDATED_AT,
+      STATUS: 1,
+      ...overrides,
+    };
+  }
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [AdminLayout],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    }).compileComponents();
+    http = TestBed.inject(HttpTestingController);
+    auth = TestBed.inject(AuthService);
+  });
+
+  afterEach(() => {
+    http.verify();
+    auth.clearSession();
+  });
+
+  function render(userType: string): void {
+    auth.setSession(
+      { id: '60', email: '', firstName: 'Staff', lastName: '', userName: 'Staff', userType, userTypeId: 1 },
+      tokenFor(60),
+    );
+    fixture = TestBed.createComponent(AdminLayout);
+    fixture.detectChanges();
+  }
+
+  const brand = (): HTMLAnchorElement => (fixture.nativeElement as HTMLElement).querySelector('.admin-brand')!;
+  const logoSrc = (): string | null => brand().querySelector('img')?.getAttribute('src') ?? null;
+
+  function expectBadge(): void {
+    expect(brand().querySelector('img')).toBeNull();
+    expect(brand().querySelector('span')?.textContent?.trim()).toBe('milex');
+    expect(brand().classList.contains('has-custom-logo')).toBe(false);
+  }
+
+  for (const userType of ['ADMIN', 'SELLER']) {
+    it(`shows the newest active logo to a${userType === 'ADMIN' ? 'n Admin' : ' Seller'}, the milex badge until then`, () => {
+      render(userType);
+      expectBadge();
+
+      http.expectOne(HOME_URL).flush({
+        success: true,
+        data: [activeLogo({ ORG_LOGO_ID: 3, UPDATED_AT: '2026-12-09T11:09:00.000Z' }), activeLogo()],
+      });
+      fixture.detectChanges();
+
+      expect(logoSrc()).toBe(SHOWN_URL);
+      expect(brand().querySelector('img')?.getAttribute('alt')).toBe('MileX');
+      expect(brand().querySelector('span')).toBeNull();
+      expect(brand().classList.contains('has-custom-logo')).toBe(true);
+      expect(brand().getAttribute('aria-label')).toBe('MileX home');
+      expect(brand().getAttribute('href')).toBe('/');
+    });
+  }
+
+  it('shows an upload, replace or delete in Logo Management at once, with no request of its own', () => {
+    render('ADMIN');
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo()] });
+    fixture.detectChanges();
+    expect(logoSrc()).toBe(SHOWN_URL);
+
+    // Logo Management's listing answer (the same request) after an upload: the newer logo.
+    const logos = TestBed.inject(LogoManagementService);
+    let listed: OrganizationLogo[] = [];
+    logos.getOrganizationLogos().subscribe((answer) => (listed = answer));
+    const signed = 'https://bucket.s3.ap-south-1.amazonaws.com/organization-logo/new.png?X-Amz-Credential=abc&X-Amz-Signature=def';
+    http.expectOne(HOME_URL).flush({
+      success: true,
+      data: [activeLogo(), activeLogo({ ORG_LOGO_ID: 9, LOGO_URL: signed, UPDATED_AT: '2026-12-16T09:00:00.000Z' })],
+    });
+    logos.useLogoList(listed);
+    fixture.detectChanges();
+    expect(logoSrc()).toBe(signed);
+
+    // Every logo deleted: the default badge.
+    logos.useLogoList([]);
+    fixture.detectChanges();
+    expectBadge();
+  });
+
+  it('keeps the milex badge when logo/get fails or no image can be displayed', () => {
+    render('ADMIN');
+    http.expectOne(HOME_URL).flush({ success: false, message: 'Server error' }, { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    expectBadge();
+
+    TestBed.inject(LogoManagementService).refreshActiveLogo();
+    http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo({ LOGO: null })] });
+    fixture.detectChanges();
+    expect(logoSrc()).toBe(SHOWN_URL);
+
+    // The image does not display and there is no stored key to show instead.
+    brand().querySelector('img')!.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expectBadge();
+  });
+
+  it('shows a logo changed in another tab without a refresh', async () => {
+    const otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+    try {
+      render('SELLER');
+      http.expectOne(HOME_URL).flush({ success: true, data: [activeLogo()] });
+      fixture.detectChanges();
+
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+      const request = await vi.waitFor(() => http.expectOne(HOME_URL), { timeout: MASTER_DATA_REFRESH_DELAY_MS + 1000 });
+      request.flush({
+        success: true,
+        data: [activeLogo({ LOGO_URL: 'https://cdn.example.com/organization-logo/replaced.png', UPDATED_AT: '2026-12-16T10:00:00.000Z' })],
+      });
+      fixture.detectChanges();
+      expect(logoSrc()).toBe(`https://cdn.example.com/organization-logo/replaced.png?v=${Date.parse('2026-12-16T10:00:00.000Z')}`);
+
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+      (await vi.waitFor(() => http.expectOne(HOME_URL), { timeout: MASTER_DATA_REFRESH_DELAY_MS + 1000 }))
+        .flush({ success: true, count: 0, data: [] });
+      fixture.detectChanges();
+      expectBadge();
+    } finally {
+      otherTab.close();
+    }
   });
 });

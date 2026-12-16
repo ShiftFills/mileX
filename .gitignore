@@ -2,6 +2,8 @@
 
 # Compiled output
 /dist
+# local copy of the production build that test-build.bat serves
+/test-server
 /tmp
 /out-tsc
 /bazel-out

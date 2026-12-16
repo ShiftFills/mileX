@@ -9,6 +9,7 @@ import {
   switchMap, tap, toArray,
 } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
@@ -288,6 +289,10 @@ export class ProductVariants {
   constructor() {
     // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
     applySearchFromUrl((text) => this.query.set(text));
+    // CHANGED (new): another tab added, changed or deleted a colour, size or material.
+    onMasterDataChange(VARIANT_LOOKUP_NAMES, (changed) => {
+      for (const lookup of VARIANT_LOOKUP_NAMES) if (changed.has(lookup)) this.refreshVariantLookup(lookup);
+    });
     toObservable(this.pageRequest)
       .pipe(
         distinctUntilChanged((previous, current) =>
@@ -648,6 +653,25 @@ export class ProductVariants {
             })),
         });
     }
+  }
+
+  /**
+   * Another tab changed this list: if the form has read it, it is read again quietly (the options on screen, and the
+   * value chosen, stay until the new options arrive; if that read fails, they stay as they were). A list not read yet
+   * is read when the form opens, as before.
+   */
+  // CHANGED (new)
+  private refreshVariantLookup(lookup: ProductVariantLookup): void {
+    const status = this.variantLookups()[lookup].status;
+    if (status === 'idle' || status === 'loading') return;
+    this.variantService
+      .loadLookup(lookup)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (options) =>
+          this.variantLookups.update((states) => ({ ...states, [lookup]: { status: 'success', options, error: null } })),
+        error: () => undefined,
+      });
   }
 
   protected retryVariantLookup(lookup: ProductVariantLookup): void {

@@ -1,9 +1,11 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
-import { Observable, Subscription, map, throwError } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Observable, Subscription, finalize, map, share, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductImageSource } from '@core/services/product-image-display.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 
@@ -222,29 +224,57 @@ export function pickActiveLogo(logos: readonly OrganizationLogo[]): Organization
 export class LogoManagementService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
+  // CHANGED (new): tells the app's other tabs about a saved logo change, and this tab about theirs.
+  private readonly masterData = inject(MasterDataSyncService);
 
   // ---- The storefront's logo (CHANGED (new)) ----
   private readonly _activeLogo = signal<OrganizationLogo | null>(null);
   /**
-   * The active logo the storefront header shows (the newest in `logo/get?id=-1&status=1`), shared app-wide; null
-   * until it has loaded and when there is none: the header then shows its default logo. A failed request (a guest
-   * gets 401 today) keeps the logo already known, if any.
+   * The active logo the storefront header and footer and the Admin and Seller toolbars show (the newest in
+   * `logo/get?id=-1&status=1`), shared app-wide; null until it has loaded and when there is none: each then shows its
+   * default logo. A failed request (a guest got 401 before the backend opened logo/get) keeps the logo already known.
    */
   // CHANGED: the newest active logo of logo/get?id=-1&status=1 (the user's choice; it was logo/get?id=1&status=1).
+  // CHANGED: the Admin and Seller toolbars show it too.
   readonly activeLogo = this._activeLogo.asReadonly();
   /** The session (guest or signed in) the active logo was last requested for; undefined before the first request. */
   private activeLogoSession: string | undefined;
   private activeLogoRequest?: Subscription;
+  /**
+   * `logo/get?id=-1&status=1` while its answer is on the way, so the toolbar and Logo Management asking together (a
+   * refresh on that screen, or another tab's change) send one request.
+   */
+  // CHANGED (new)
+  private logoListRequest: Observable<OrganizationLogo[]> | null = null;
+
+  constructor() {
+    // CHANGED (new): another tab uploaded, replaced or deleted a logo. Once this tab is shown, the logo it shows is read
+    // again (Logo Management on show reloads its listing too, sharing that request). Nothing is posted back.
+    // A request already on the way may predate that change, so it is not shared any more.
+    this.masterData.changes('logos').pipe(takeUntilDestroyed()).subscribe(() => {
+      this.logoListRequest = null;
+      if (this.activeLogoSession !== undefined) this.refreshActiveLogo();
+    });
+  }
 
   /**
    * The active organization logos, as Logo Management lists them: `GET logo/get?id=-1&status=1`. Empty when there is
-   * none.
+   * none. Callers asking while a request is on the way share it.
    */
   // CHANGED (new)
   // CHANGED: id=-1 (every active logo), the user's request; it was id=1.
   // CHANGED: the store header's request too (it shows the newest of these logos); getHomeLogos (id=1) is gone.
+  // CHANGED: one request at a time (shared); the toolbars ask for the logo on every Admin screen, Logo Management too.
   getOrganizationLogos(): Observable<OrganizationLogo[]> {
-    return this.getLogos({ id: ALL_LOGOS_ID, activeOnly: true });
+    if (this.logoListRequest) return this.logoListRequest;
+    const request: Observable<OrganizationLogo[]> = this.getLogos({ id: ALL_LOGOS_ID, activeOnly: true }).pipe(
+      finalize(() => {
+        if (this.logoListRequest === request) this.logoListRequest = null;
+      }),
+      share(),
+    );
+    this.logoListRequest = request;
+    return request;
   }
 
   /**
@@ -307,11 +337,14 @@ export class LogoManagementService {
     body.append('logo', file, file.name);
     return this.api
       .post<unknown>(API_ENDPOINTS.logoManagement.insert, body)
-      .pipe(map((response) => mapLogoMutationResponse(
-        response,
-        'The logo could not be uploaded.',
-        'Organization logo uploaded successfully.',
-      )));
+      .pipe(
+        map((response) => mapLogoMutationResponse(
+          response,
+          'The logo could not be uploaded.',
+          'Organization logo uploaded successfully.',
+        )),
+        tap(() => this.logosChanged()),
+      );
   }
 
   updateLogo(logoId: number, file: File): Observable<LogoMutationResult> {
@@ -324,11 +357,14 @@ export class LogoManagementService {
     body.append('logo', file, file.name);
     return this.api
       .put<unknown>(`${API_ENDPOINTS.logoManagement.update}/${logoId}`, body)
-      .pipe(map((response) => mapLogoMutationResponse(
-        response,
-        'The logo could not be updated.',
-        'Organization logo updated successfully.',
-      )));
+      .pipe(
+        map((response) => mapLogoMutationResponse(
+          response,
+          'The logo could not be updated.',
+          'Organization logo updated successfully.',
+        )),
+        tap(() => this.logosChanged()),
+      );
   }
 
   deleteLogo(logoId: number): Observable<string> {
@@ -337,6 +373,17 @@ export class LogoManagementService {
     }
     return this.api
       .delete<unknown>(`${API_ENDPOINTS.logoManagement.delete}/${logoId}`)
-      .pipe(map(mapDeleteResponse));
+      .pipe(map(mapDeleteResponse), tap(() => this.logosChanged()));
+  }
+
+  /**
+   * After a saved upload, replace or delete: a listing request sent before it is no longer shared (its answer may not
+   * have the change), and the app's other open tabs are told (MasterDataSyncService), so their logo changes too.
+   * This tab shows the change through Logo Management's reload (useLogoList), as before.
+   */
+  // CHANGED (new): cross-tab logo sync.
+  private logosChanged(): void {
+    this.logoListRequest = null;
+    this.masterData.publish('logos');
   }
 }

@@ -4,11 +4,13 @@ import { ProductImageDisplayService, ProductImageSource } from '@core/services/p
 import { LogoManagementService, logoImageUrl } from '@features/admin/services/logo-management.service';
 
 /**
- * The store logo as the storefront header and footer show it: the active logo from Logo Management (its LOGO_URL,
- * which logoImageUrl versions by UPDATED_AT against the browser cache), its stored S3 key once that URL fails, else
- * null for the default MileX logo. Provided per component, next to the component's ProductImageDisplayService.
+ * The store logo as the storefront header and footer and the Admin and Seller toolbars show it: the active logo from
+ * Logo Management (its LOGO_URL, which logoImageUrl versions by UPDATED_AT against the browser cache), its stored S3
+ * key once that URL fails, else null for the default MileX logo. Provided per component, next to the component's
+ * ProductImageDisplayService.
  */
 // CHANGED (new): the header's logo code, moved here so the footer shows the same logo (the user's request).
+// CHANGED: the Admin and Seller toolbars use it too (the user's request).
 @Injectable()
 export class BrandLogoDisplay {
   private readonly auth = inject(AuthService);

@@ -8,7 +8,8 @@ import { of, throwError } from 'rxjs';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
 import {
-  PRODUCT_IMAGE_FOLDER, S3FileUpload, S3ImageService, isS3ImageKey, s3ImageKey, uniqueImageFileName,
+  PRODUCT_IMAGE_FOLDER, S3FileUpload, S3ImageService, SELLER_DOCUMENT_FOLDER, isS3FileExistsError, isS3ImageKey,
+  s3ImageKey, uniqueImageFileName,
 } from './s3-image.service';
 
 // CHANGED: S3 requests go to their own base (S3_API_BASE_URL); the main API base stays '/api'.
@@ -306,6 +307,80 @@ describe('S3ImageService', () => {
       expect(uploadImage).toHaveBeenCalledTimes(2);
       expect(upload.uploadedKey(file)).toBe(`documents/${upload.fileName(file)}`);
     });
+
+    // CHANGED (new): the user's report, 2026-12-16: every retry of the seller documents was refused with "File already
+    // exists. Please use another filename." (the first attempt had stored them), so seller_docs/insert never ran.
+    it('uses the stored file when a retry is refused because the file already exists under its name', () => {
+      const refusals: unknown[] = [
+        new HttpErrorResponse({
+          status: 400,
+          error: { success: false, message: 'File already exists. Please use another filename.' },
+        }),
+        new Error('File already exists. Please use another filename.'), // a `success: false` answer with HTTP 200
+        new HttpErrorResponse({ status: 409, statusText: 'Conflict' }),
+        new HttpErrorResponse({ status: 500, error: 'File already exists' }),
+      ];
+      for (const refusal of refusals) {
+        const { uploadImage, upload } = uploader();
+        const file = new File(['a'], 'a.png', { type: 'image/png' });
+        uploadImage
+          .mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 502, statusText: 'Bad Gateway' })))
+          .mockReturnValueOnce(throwError(() => refusal));
+
+        let firstError: unknown;
+        upload.upload(file).subscribe({ error: (error) => (firstError = error) });
+        let key: string | undefined;
+        upload.upload(file).subscribe((value) => (key = value));
+        upload.upload(file).subscribe();
+
+        expect(firstError, String(refusal)).toBeInstanceOf(HttpErrorResponse);
+        expect(uploadImage.mock.calls[1][1]).toBe(uploadImage.mock.calls[0][1]);
+        expect(key, String(refusal)).toBe(`documents/${upload.fileName(file)}`);
+        expect(upload.uploadedKey(file)).toBe(key);
+        expect(uploadImage).toHaveBeenCalledTimes(2);
+      }
+    });
+
+    it('still fails, and uploads again next time, for any other refusal', () => {
+      const refusals: unknown[] = [
+        new Error('Only JPG, PNG and WEBP images are allowed.'),
+        new Error('The image was stored as "documents/other.png" instead of "documents/a.png".'),
+        new HttpErrorResponse({ status: 400, error: { success: false, message: 'Invalid folder name' } }),
+        new HttpErrorResponse({ status: 413, statusText: 'Payload Too Large' }),
+      ];
+      for (const refusal of refusals) {
+        const { uploadImage, upload } = uploader();
+        const file = new File(['a'], 'a.png', { type: 'image/png' });
+        uploadImage.mockReturnValueOnce(throwError(() => refusal));
+
+        let error: unknown;
+        upload.upload(file).subscribe({ error: (value) => (error = value) });
+        upload.upload(file).subscribe();
+
+        expect(error, String(refusal)).toBe(refusal);
+        expect(uploadImage).toHaveBeenCalledTimes(2);
+      }
+    });
+  });
+
+  // CHANGED (new): the API's own answers, through the real service.
+  it('reads "File already exists" from an upload error answer and from a success: false answer', () => {
+    const upload = new S3FileUpload(service, SELLER_DOCUMENT_FOLDER);
+    const keys: string[] = [];
+    const errors: string[] = [];
+    const files = ['gst.png', 'pan.png', 'bank.png'].map((name) => new File(['a'], name, { type: 'image/png' }));
+    for (const file of files) {
+      upload.upload(file).subscribe({ next: (key) => keys.push(key), error: (e: Error) => errors.push(e.message) });
+    }
+    const [gst, pan, bank] = http.match(UPLOAD_URL);
+    const exists = { success: false, message: 'File already exists. Please use another filename.' };
+    gst.flush(exists, { status: 400, statusText: 'Bad Request' });
+    pan.flush(exists);
+    bank.flush({ success: false, message: 'Invalid folder name' }, { status: 400, statusText: 'Bad Request' });
+
+    expect(keys).toEqual([`documents/${upload.fileName(files[0])}`, `documents/${upload.fileName(files[1])}`]);
+    expect(errors).toHaveLength(1);
+    expect(isS3FileExistsError(new Error('Invalid folder name'))).toBe(false);
   });
 
   // CHANGED (new): an unreachable S3 API is explained once in the console; ordinary failures are not.

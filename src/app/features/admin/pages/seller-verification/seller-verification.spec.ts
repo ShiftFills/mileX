@@ -122,11 +122,33 @@ describe('SellerVerification', () => {
     await fixture.whenStable();
   };
 
+  // CHANGED: the Seller Details buttons, and the confirmation popup's (Confirm Approve / Confirm Reject are there now).
   const clickDialogButton = async (label: string) => {
     const button = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('.seller-dialog app-button button'),
+      root.querySelectorAll<HTMLButtonElement>(
+        '.seller-dialog app-button button, .seller-confirm-dialog app-button button',
+      ),
     ).find((candidate) => candidate.textContent?.trim() === label);
     button?.click();
+    await fixture.whenStable();
+  };
+
+  // CHANGED (new): the approval / rejection confirmation popup.
+  const confirmPopup = () => root.querySelector<HTMLElement>('.seller-confirm-dialog');
+  const confirmInPopup = async () => {
+    (root.querySelector('.seller-confirm-dialog__confirm button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+  };
+  const cancelPopup = async () => {
+    (root.querySelector('.seller-confirm-dialog__actions app-button:first-child button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+  };
+  // CHANGED (new): the Reject popup's Remarks (seller or document).
+  const rejectionRemarks = () => root.querySelector<HTMLTextAreaElement>('.seller-confirm-dialog #seller-rejection-remarks');
+  const enterRejectionRemarks = async (text: string) => {
+    const remarks = rejectionRemarks()!;
+    remarks.value = text;
+    remarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
   };
 
@@ -847,7 +869,9 @@ describe('SellerVerification', () => {
     expect(root.querySelector('.seller-document-preview')).toBeNull();
   });
 
-  it('preserves seller remarks when opening and closing a document preview', async () => {
+  // CHANGED: the Seller Details Remarks box (shown with Approve, never sent) was removed; remarks are entered for a
+  // rejection only, in its popup (this test kept that box's text while a document preview opened and closed).
+  it('shows no Remarks field in Seller Details, also when the seller can be approved', async () => {
     const service = TestBed.inject(SellerVerificationService);
     vi.spyOn(service, 'getSellerDetails').mockReturnValue(
       of(
@@ -860,21 +884,11 @@ describe('SellerVerification', () => {
     );
     await openFirstSeller();
 
-    const sellerRemarks = root.querySelector('#seller-remarks') as HTMLTextAreaElement;
-    sellerRemarks.value = 'Seller-level note';
-    sellerRemarks.dispatchEvent(new Event('input'));
-    await fixture.whenStable();
-    (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
-    await fixture.whenStable();
-
-    (
-      root.querySelector('.seller-document-preview__heading app-button button') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-
-    expect((root.querySelector('#seller-remarks') as HTMLTextAreaElement).value).toBe(
-      'Seller-level note',
-    );
+    expect(hasSellerAction('Approve')).toBe(true);
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
+    await clickDialogButton('Approve');
+    expect(confirmPopup()).not.toBeNull();
+    expect(confirmPopup()?.querySelector('textarea')).toBeNull();
   });
 
   // CHANGED: a document decision closes the document dialog only; Seller Details stays open and reloads.
@@ -909,19 +923,17 @@ describe('SellerVerification', () => {
 
     (approve as HTMLButtonElement).click();
     await fixture.whenStable();
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
-    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
-    (
-      root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
+    // CHANGED: the confirmation is a popup; nothing is sent before Confirm.
+    expect(root.querySelector('#seller-rejection-remarks')).toBeNull();
+    expect(confirmPopup()?.textContent).toContain('Approve this document?');
+    expect(approveDocument).not.toHaveBeenCalled();
+    await confirmInPopup();
     expect(approveDocument).toHaveBeenCalledWith({
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
     });
     expect(showSuccess).toHaveBeenCalledWith('Document approved successfully.');
+    expect(confirmPopup()).toBeNull();
     expect(root.querySelector('.seller-document-preview')).toBeNull();
     expect(root.querySelector('.seller-dialog')).not.toBeNull();
     // The open seller is reloaded, then the listing refreshes.
@@ -951,67 +963,44 @@ describe('SellerVerification', () => {
     (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
     await fixture.whenStable();
 
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
+    expect(root.querySelector('#seller-rejection-remarks')).toBeNull();
 
+    // CHANGED: Reject opens the rejection popup, with the Remarks it needs (they used to open in the preview).
     (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
     await fixture.whenStable();
-    const remarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
+    expect(confirmPopup()?.textContent).toContain('Reject this document?');
+    const remarks = root.querySelector('.seller-confirm-dialog #seller-rejection-remarks') as HTMLTextAreaElement;
     expect(remarks).not.toBeNull();
-    expect(root.querySelector('label[for="seller-preview-remarks"]')?.textContent?.trim()).toBe(
+    expect(root.querySelector('label[for="seller-rejection-remarks"]')?.textContent?.trim()).toBe(
       'Remarks',
     );
     expect(remarks.placeholder).toBe('Enter remarks');
 
-    (
-      root.querySelector(
-        '.seller-document-preview__remarks app-button:last-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    expect(root.querySelector('#seller-preview-remarks-error')?.textContent).toContain(
+    await confirmInPopup();
+    expect(root.querySelector('#seller-rejection-remarks-error')?.textContent).toContain(
       'Add remarks',
     );
+    expect(rejectDocument).not.toHaveBeenCalled();
 
     remarks.value = 'GST certificate is unreadable.';
     remarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    expect(root.querySelector('#seller-preview-remarks-error')).toBeNull();
+    expect(root.querySelector('#seller-rejection-remarks-error')).toBeNull();
 
-    (
-      root.querySelector(
-        '.seller-document-preview__remarks app-button:last-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
-    (
-      root.querySelector(
-        '.seller-document-preview__confirmation app-button:first-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
+    // Cancel sends nothing and drops the remarks.
+    await cancelPopup();
     expect(rejectDocument).not.toHaveBeenCalled();
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
+    expect(confirmPopup()).toBeNull();
+    expect(root.querySelector('#seller-rejection-remarks')).toBeNull();
 
     (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
     await fixture.whenStable();
-    const reopenedRemarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
-    expect(reopenedRemarks).not.toBeNull();
+    const reopenedRemarks = root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement;
+    expect(reopenedRemarks.value).toBe('');
     reopenedRemarks.value = 'GST certificate is unreadable.';
     reopenedRemarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    (
-      root.querySelector(
-        '.seller-document-preview__remarks app-button:last-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    (
-      root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
-      ) as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
+    await confirmInPopup();
     expect(rejectDocument).toHaveBeenCalledWith({
       DOCUMENT_ID: 201,
       PROOF_TYPE: 'GST_CERTIFICATE',
@@ -1020,7 +1009,7 @@ describe('SellerVerification', () => {
     expect(showSuccess).toHaveBeenCalledWith('Document rejected successfully.');
     // CHANGED: only the document dialog (with its rejection remarks) closes; Seller Details stays and reloads.
     expect(root.querySelector('.seller-document-preview')).toBeNull();
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
+    expect(root.querySelector('#seller-rejection-remarks')).toBeNull();
     expect(root.querySelector('.seller-dialog')).not.toBeNull();
     expect(getSellerDetails).toHaveBeenCalledTimes(2);
   });
@@ -1048,22 +1037,20 @@ describe('SellerVerification', () => {
     (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
     await fixture.whenStable();
 
-    const remarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
+    const remarks = root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement;
     remarks.value = 'Do not retain this reason';
     remarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    (
-      root.querySelector(
-        '.seller-document-preview__remarks app-button:first-child button',
-      ) as HTMLButtonElement
-    ).click();
+    // CHANGED: the popup's close (×).
+    (root.querySelector('.seller-confirm-dialog .seller-dialog__close') as HTMLButtonElement).click();
     await fixture.whenStable();
 
-    expect(root.querySelector('#seller-preview-remarks')).toBeNull();
-    expect(root.querySelector('.seller-document-preview__confirmation')).toBeNull();
+    expect(root.querySelector('#seller-rejection-remarks')).toBeNull();
+    expect(confirmPopup()).toBeNull();
+    expect(root.querySelector('.seller-document-preview')).not.toBeNull();
     (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
     await fixture.whenStable();
-    expect((root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement).value).toBe('');
+    expect((root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement).value).toBe('');
   });
 
   it('prevents duplicate document submissions while the request is pending', async () => {
@@ -1093,13 +1080,13 @@ describe('SellerVerification', () => {
     await fixture.whenStable();
     (
       root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
+        '.seller-confirm-dialog__confirm button',
       ) as HTMLButtonElement
     ).click();
     await fixture.whenStable();
 
     const confirmButton = root.querySelector(
-      '.seller-document-preview__confirmation app-button:last-child button',
+      '.seller-confirm-dialog__confirm button',
     ) as HTMLButtonElement;
     expect(confirmButton.disabled).toBe(true);
     confirmButton.click();
@@ -1146,16 +1133,16 @@ describe('SellerVerification', () => {
     await fixture.whenStable();
     (
       root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
+        '.seller-confirm-dialog__confirm button',
       ) as HTMLButtonElement
     ).click();
     await fixture.whenStable();
 
     expect(root.querySelector('.seller-document-preview')).not.toBeNull();
     expect(root.querySelector('.seller-dialog')).not.toBeNull();
-    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
+    expect(root.querySelector('.seller-confirm-dialog')).not.toBeNull();
     expect(showError).toHaveBeenCalledWith('Approval failed.');
-    expect(root.querySelector('.seller-document-preview__notice')?.textContent).toContain('Approval failed.');
+    expect(root.querySelector('.seller-confirm-dialog__notice')?.textContent).toContain('Approval failed.');
   });
 
   it('shows API errors and keeps the selected decision available for retry', async () => {
@@ -1187,18 +1174,268 @@ describe('SellerVerification', () => {
     await fixture.whenStable();
     (
       root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
+        '.seller-confirm-dialog__confirm button',
       ) as HTMLButtonElement
     ).click();
     await fixture.whenStable();
 
-    expect(root.querySelector('.seller-document-preview__notice')?.textContent).toContain(
+    expect(root.querySelector('.seller-confirm-dialog__notice')?.textContent).toContain(
       'Already reviewed.',
     );
-    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
+    expect(root.querySelector('.seller-confirm-dialog')).not.toBeNull();
     expect(root.querySelector('.seller-document-preview app-badge')?.textContent).toContain(
       'Pending',
     );
+  });
+
+  // CHANGED (new): the user's request, 2026-12-16: Document Approve / Reject and Seller Approve / Reject are confirmed in
+  // a popup (they were confirmed inside the dialogs). Only Confirm calls the API.
+  describe('confirmation popup', () => {
+    const closeWays: [string, () => void][] = [
+      ['Cancel', () => (root.querySelector('.seller-confirm-dialog__actions app-button:first-child button') as HTMLButtonElement).click()],
+      ['the close (×)', () => (root.querySelector('.seller-confirm-dialog .seller-dialog__close') as HTMLButtonElement).click()],
+      ['Esc', () => confirmPopup()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))],
+      ['the backdrop', () => Array.from(root.querySelectorAll<HTMLElement>('app-dialog .dialog-backdrop')).at(-1)!.click()],
+    ];
+    const allApproved = REQUIRED_SELLER_DOCUMENT_TYPES.map(() => 'Approved' as const);
+
+    it.each([
+      ['Approve', 'Confirm approval?', 'Approve this seller?', 'APPROVED'],
+      ['Reject', 'Confirm rejection?', 'Reject this seller? Enter the reason for the rejection.', 'REJECTED'],
+    ])('seller %s: a popup over Seller Details; closing it sends nothing, Confirm sends the decision', async (
+      action, title, message, decision,
+    ) => {
+      const service = TestBed.inject(SellerVerificationService);
+      vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(sellerWithDocumentStatuses(allApproved, 'Pending', 'Pending')));
+      const updateDecision = vi.spyOn(service, 'updateSellerDecision');
+      const getSellers = vi.spyOn(service, 'getSellers');
+      const getSummary = vi.spyOn(service, 'getSummary');
+      await openFirstSeller();
+
+      for (const [way, close] of closeWays) {
+        await clickDialogButton(action);
+        const popup = confirmPopup();
+        expect(popup, way).not.toBeNull();
+        expect(popup?.getAttribute('role')).toBe('alertdialog');
+        expect(popup?.closest('.seller-dialog')).toBeNull();
+        expect(root.querySelector('.seller-dialog [role="alertdialog"]')).toBeNull();
+        expect(popup?.querySelector('h2')?.textContent?.trim()).toBe(title);
+        expect(popup?.querySelector('.seller-confirm-dialog__text')?.textContent?.trim()).toBe(message);
+        // CHANGED: Remarks only for a rejection; the approval popup has none.
+        expect(!!popup?.querySelector('#seller-rejection-remarks'), way).toBe(decision === 'REJECTED');
+        expect(!!popup?.querySelector('textarea'), way).toBe(decision === 'REJECTED');
+        close();
+        await fixture.whenStable();
+        expect(confirmPopup(), way).toBeNull();
+        expect(root.querySelector('.seller-dialog'), way).not.toBeNull();
+      }
+      expect(updateDecision).not.toHaveBeenCalled();
+
+      const listingCalls = getSellers.mock.calls.length;
+      const summaryCalls = getSummary.mock.calls.length;
+      await clickDialogButton(action);
+      if (decision === 'REJECTED') {
+        // CHANGED (new): the remarks are required; blank ones keep the popup open and send nothing.
+        await enterRejectionRemarks('   ');
+        await confirmInPopup();
+        expect(root.querySelector('#seller-rejection-remarks-error')?.textContent).toContain(
+          'Add remarks explaining why this seller is being rejected.',
+        );
+        expect(rejectionRemarks()?.getAttribute('aria-invalid')).toBe('true');
+        expect(confirmPopup()).not.toBeNull();
+        expect(updateDecision).not.toHaveBeenCalled();
+        await enterRejectionRemarks('  PAN and GST names do not match.  ');
+        expect(root.querySelector('#seller-rejection-remarks-error')).toBeNull();
+      }
+      await confirmInPopup();
+
+      expect(updateDecision).toHaveBeenCalledExactlyOnceWith(
+        decision === 'REJECTED'
+          ? { SELLER_ID: 101, DECISION: decision, REJECTION_REASON: 'PAN and GST names do not match.' }
+          : { SELLER_ID: 101, DECISION: decision },
+      );
+      expect(confirmPopup()).toBeNull();
+      expect(root.querySelector('.seller-dialog')).toBeNull();
+      expect(getSellers).toHaveBeenCalledTimes(listingCalls + 1);
+      expect(getSummary).toHaveBeenCalledTimes(summaryCalls + 1);
+    });
+
+    it.each([
+      ['approve', '.seller-document-preview__footer .btn--success', 'Confirm approval?', 'Approve this document?'],
+      ['reject', '.seller-document-preview__deny button', 'Confirm rejection?', 'Reject this document? Enter the reason for the rejection.'],
+    ])('document %s: a popup over the preview; closing it sends nothing, Confirm sends the decision', async (
+      action, opener, title, message,
+    ) => {
+      const service = TestBed.inject(SellerVerificationService);
+      const getSellerDetails = vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(
+        sellerWithDocumentStatuses(['Pending', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved']),
+      ));
+      const approveDocument = vi.spyOn(service, 'approveDocument');
+      const rejectDocument = vi.spyOn(service, 'rejectDocument');
+      const getSellers = vi.spyOn(service, 'getSellers');
+      const getSummary = vi.spyOn(service, 'getSummary');
+      await openFirstSeller();
+      (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+
+      for (const [way, close] of closeWays) {
+        (root.querySelector(opener) as HTMLButtonElement).click();
+        await fixture.whenStable();
+        const popup = confirmPopup();
+        expect(popup, way).not.toBeNull();
+        expect(popup?.closest('.seller-document-preview')).toBeNull();
+        expect(root.querySelector('.seller-document-preview [role="alertdialog"], .seller-document-preview textarea')).toBeNull();
+        expect(popup?.querySelector('h2')?.textContent?.trim()).toBe(title);
+        expect(popup?.querySelector('.seller-confirm-dialog__text')?.textContent?.trim()).toBe(message);
+        expect(!!popup?.querySelector('#seller-rejection-remarks')).toBe(action === 'reject');
+        close();
+        await fixture.whenStable();
+        expect(confirmPopup(), way).toBeNull();
+        expect(root.querySelector('.seller-document-preview'), way).not.toBeNull();
+      }
+      expect(approveDocument).not.toHaveBeenCalled();
+      expect(rejectDocument).not.toHaveBeenCalled();
+
+      const listingCalls = getSellers.mock.calls.length;
+      const summaryCalls = getSummary.mock.calls.length;
+      (root.querySelector(opener) as HTMLButtonElement).click();
+      await fixture.whenStable();
+      if (action === 'reject') {
+        const remarks = root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement;
+        remarks.value = 'Blurred scan.';
+        remarks.dispatchEvent(new Event('input'));
+        await fixture.whenStable();
+      }
+      await confirmInPopup();
+
+      if (action === 'approve') {
+        expect(approveDocument).toHaveBeenCalledExactlyOnceWith({ DOCUMENT_ID: 201, PROOF_TYPE: 'GST_CERTIFICATE' });
+      } else {
+        expect(rejectDocument).toHaveBeenCalledExactlyOnceWith({
+          DOCUMENT_ID: 201, PROOF_TYPE: 'GST_CERTIFICATE', REJECTION_REASON: 'Blurred scan.',
+        });
+      }
+      // The popup and the preview close; Seller Details reloads, then the listing and the counts refresh.
+      expect(confirmPopup()).toBeNull();
+      expect(root.querySelector('.seller-document-preview')).toBeNull();
+      expect(root.querySelector('.seller-dialog')).not.toBeNull();
+      expect(getSellerDetails).toHaveBeenCalledTimes(2);
+      expect(getSellers.mock.calls.length).toBeGreaterThan(listingCalls);
+      expect(getSummary.mock.calls.length).toBeGreaterThan(summaryCalls);
+    });
+
+    it('moves the focus into the popup (to the remarks of a rejection) and back to its button on Cancel', async () => {
+      const service = TestBed.inject(SellerVerificationService);
+      vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(sellerWithDocumentStatuses(allApproved, 'Pending', 'Pending')));
+      await openFirstSeller();
+
+      const sellerAction = (label: string) =>
+        Array.from(root.querySelectorAll<HTMLButtonElement>('.seller-dialog__actions app-button button'))
+          .find((button) => button.textContent?.trim() === label)!;
+      const approve = sellerAction('Approve');
+      approve.focus();
+      approve.click();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(confirmPopup());
+      await cancelPopup();
+      expect(document.activeElement).toBe(approve);
+
+      // CHANGED (new): seller Reject focuses its Remarks.
+      const reject = sellerAction('Reject');
+      reject.focus();
+      reject.click();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(rejectionRemarks());
+      await cancelPopup();
+      expect(document.activeElement).toBe(reject);
+
+      (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(root.querySelector('#seller-rejection-remarks'));
+    });
+
+    // CHANGED (new): remarks never carry over into another action, or into the same one opened again.
+    it('starts every rejection popup with empty remarks, whichever way the previous popup closed', async () => {
+      const service = TestBed.inject(SellerVerificationService);
+      vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(
+        sellerWithDocumentStatuses(['Pending', 'Approved', 'Approved', 'Approved', 'Approved', 'Approved']),
+      ));
+      const updateDecision = vi.spyOn(service, 'updateSellerDecision');
+      const rejectDocument = vi.spyOn(service, 'rejectDocument');
+      await openFirstSeller();
+
+      for (const [way, close] of closeWays) {
+        await clickDialogButton('Reject');
+        expect(rejectionRemarks()?.value, way).toBe('');
+        await enterRejectionRemarks(`Seller note (${way})`);
+        close();
+        await fixture.whenStable();
+      }
+      await clickDialogButton('Reject');
+      await enterRejectionRemarks('Seller note');
+      await cancelPopup();
+
+      // The seller's remarks do not reach a document rejection, nor the reverse.
+      (root.querySelector('.seller-documents tbody app-button button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(rejectionRemarks()?.value).toBe('');
+      // A blank rejection leaves an error; the next popup starts without it.
+      await confirmInPopup();
+      expect(root.querySelector('#seller-rejection-remarks-error')).not.toBeNull();
+      await cancelPopup();
+      (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(rejectionRemarks()?.value).toBe('');
+      expect(root.querySelector('#seller-rejection-remarks-error')).toBeNull();
+      await enterRejectionRemarks('Blurred scan.');
+      await cancelPopup();
+      (root.querySelector('.seller-document-preview__footer .btn--success') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(rejectionRemarks()).toBeNull();
+      await cancelPopup();
+      (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(rejectionRemarks()?.value).toBe('');
+      await enterRejectionRemarks('Blurred scan.');
+      // Closing the preview drops its pending rejection too; seller Reject then starts empty.
+      (root.querySelector('.seller-document-preview__heading app-button button') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(root.querySelector('.seller-document-preview')).toBeNull();
+      expect(confirmPopup()).toBeNull();
+      await clickDialogButton('Reject');
+      expect(rejectionRemarks()?.value).toBe('');
+      await cancelPopup();
+      expect(updateDecision).not.toHaveBeenCalled();
+      expect(rejectDocument).not.toHaveBeenCalled();
+    });
+
+    it('keeps the popup open, and its Cancel and × disabled, while the request runs', async () => {
+      const service = TestBed.inject(SellerVerificationService);
+      vi.spyOn(service, 'getSellerDetails').mockReturnValue(of(sellerWithDocumentStatuses(allApproved, 'Pending', 'Pending')));
+      const answer = new Subject<string>();
+      vi.spyOn(service, 'updateSellerDecision').mockReturnValue(answer);
+      await openFirstSeller();
+      await clickDialogButton('Approve');
+      await confirmInPopup();
+
+      expect(confirmPopup()?.textContent).toContain('Processing...');
+      expect((root.querySelector('.seller-confirm-dialog .seller-dialog__close') as HTMLButtonElement).disabled).toBe(true);
+      expect(
+        (root.querySelector('.seller-confirm-dialog__actions app-button:first-child button') as HTMLButtonElement).disabled,
+      ).toBe(true);
+      for (const [, close] of closeWays.slice(2)) close(); // Esc and the backdrop
+      await fixture.whenStable();
+      expect(confirmPopup()).not.toBeNull();
+
+      answer.next('Seller approved successfully.');
+      answer.complete();
+      await fixture.whenStable();
+      expect(confirmPopup()).toBeNull();
+    });
   });
 
   it('requests details using each selected seller ID and status', async () => {
@@ -1220,7 +1457,8 @@ describe('SellerVerification', () => {
     expect(root.querySelector('.seller-dialog')?.textContent).toContain('Business 2');
   });
 
-  it('shows seller remarks and both actions only when every required document is approved', async () => {
+  // CHANGED: no Remarks box in Seller Details any more (rejection remarks are entered in the Reject popup).
+  it('shows both actions, without remarks, only when every required document is approved', async () => {
     const service = TestBed.inject(SellerVerificationService);
     const refreshListing = vi.spyOn(service, 'getSellers');
     const getSellerDetails = vi
@@ -1238,12 +1476,13 @@ describe('SellerVerification', () => {
     const updateDecision = vi.spyOn(service, 'updateSellerDecision');
     await openFirstSeller();
 
-    expect(root.querySelector('#seller-remarks')).not.toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(hasSellerAction('Approve')).toBe(true);
     expect(hasSellerAction('Reject')).toBe(true);
     expect(root.querySelector('.seller-dialog__actions')?.textContent).not.toContain('Edit Seller');
 
     await clickDialogButton('Approve');
+    expect(rejectionRemarks()).toBeNull();
     const listingCalls = refreshListing.mock.calls.length;
     refreshListing.mockReturnValueOnce(
       of({ items: sellers.slice(1), total: sellers.length - 1, hasNext: false }),
@@ -1279,7 +1518,7 @@ describe('SellerVerification', () => {
     await openFirstSeller();
 
     expect(root.querySelector('.seller-document-status')?.textContent).toContain('Approved');
-    expect(root.querySelector('#seller-remarks')).not.toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(hasSellerAction('Approve')).toBe(true);
 
     await clickDialogButton('Approve');
@@ -1320,16 +1559,21 @@ describe('SellerVerification', () => {
     await openFirstSeller();
 
     await clickDialogButton(action);
+    // CHANGED: a seller rejection needs its remarks.
+    if (decision === 'REJECTED') await enterRejectionRemarks('Documents do not match.');
     await clickDialogButton(confirm);
 
-    expect(updateDecision).toHaveBeenCalledWith({ SELLER_ID: 101, DECISION: decision });
+    expect(updateDecision).toHaveBeenCalledWith(
+      decision === 'REJECTED'
+        ? { SELLER_ID: 101, DECISION: decision, REJECTION_REASON: 'Documents do not match.' }
+        : { SELLER_ID: 101, DECISION: decision },
+    );
     expect(showError).toHaveBeenCalledWith(error);
     expect(showSuccess).not.toHaveBeenCalled();
     expect(root.querySelector('.seller-dialog')).not.toBeNull();
-    expect(root.querySelector('.seller-decision-confirm')).not.toBeNull();
-    expect(
-      Array.from(root.querySelectorAll('.seller-dialog__notice')).some((notice) => notice.textContent?.includes(error)),
-    ).toBe(true);
+    // CHANGED: the confirmation popup stays open for a retry and shows the error.
+    expect(confirmPopup()).not.toBeNull();
+    expect(root.querySelector('.seller-confirm-dialog__notice')?.textContent).toContain(error);
   });
 
   // CHANGED (new)
@@ -1355,7 +1599,7 @@ describe('SellerVerification', () => {
     (root.querySelector('.seller-document-preview__footer .btn--success') as HTMLButtonElement).click();
     await fixture.whenStable();
     (
-      root.querySelector('.seller-document-preview__confirmation app-button:last-child button') as HTMLButtonElement
+      root.querySelector('.seller-confirm-dialog__confirm button') as HTMLButtonElement
     ).click();
     await fixture.whenStable();
 
@@ -1370,14 +1614,12 @@ describe('SellerVerification', () => {
     await fixture.whenStable();
     (root.querySelector('.seller-document-preview__deny button') as HTMLButtonElement).click();
     await fixture.whenStable();
-    const remarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
+    const remarks = root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement;
     remarks.value = 'Expired certificate.';
     remarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    (root.querySelector('.seller-document-preview__remarks app-button:last-child button') as HTMLButtonElement).click();
-    await fixture.whenStable();
     (
-      root.querySelector('.seller-document-preview__confirmation app-button:last-child button') as HTMLButtonElement
+      root.querySelector('.seller-confirm-dialog__confirm button') as HTMLButtonElement
     ).click();
     await fixture.whenStable();
 
@@ -1407,7 +1649,7 @@ describe('SellerVerification', () => {
     );
     await openFirstSeller();
 
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(hasSellerAction('Approve')).toBe(false);
     expect(root.querySelector('.seller-dialog__notice')?.textContent).toContain(
       'until every mandatory document has been reviewed and approved',
@@ -1456,20 +1698,24 @@ describe('SellerVerification', () => {
     const updateDecision = vi.spyOn(service, 'updateSellerDecision');
     await openFirstSeller();
 
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(hasSellerAction('Approve')).toBe(false);
     expect(root.querySelector('.seller-dialog__notice')?.textContent).toContain(
       'while any mandatory document is rejected',
     );
     expect(hasSellerAction('Reject')).toBe(true);
     await clickDialogButton('Reject');
-    expect(root.querySelector('.seller-decision-confirm')).not.toBeNull();
+    expect(confirmPopup()?.textContent).toContain('Reject this seller?');
+    expect(updateDecision).not.toHaveBeenCalled();
+    // CHANGED: the seller rejection's remarks are required and sent as REJECTION_REASON.
+    await enterRejectionRemarks('GST Certificate was rejected.');
     await clickDialogButton('Confirm Reject');
     await fixture.whenStable();
 
     expect(updateDecision).toHaveBeenCalledWith({
       SELLER_ID: 101,
       DECISION: 'REJECTED',
+      REJECTION_REASON: 'GST Certificate was rejected.',
     });
 
     // CHANGED: the Seller Details dialog closes after the rejection API succeeded.
@@ -1492,7 +1738,7 @@ describe('SellerVerification', () => {
     await openFirstSeller();
 
     expect(root.querySelector('.seller-document-status')?.textContent).toContain('Approved');
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(hasSellerAction('Approve')).toBe(false);
     expect(hasSellerAction('Reject')).toBe(false);
   });
@@ -1524,10 +1770,10 @@ describe('SellerVerification', () => {
 
     approveButton?.click();
     await fixture.whenStable();
-    expect(root.querySelector('.seller-document-preview__confirmation')).not.toBeNull();
+    expect(root.querySelector('.seller-confirm-dialog')).not.toBeNull();
     (
       root.querySelector(
-        '.seller-document-preview__confirmation app-button:last-child button',
+        '.seller-confirm-dialog__confirm button',
       ) as HTMLButtonElement
     ).click();
     await fixture.whenStable();
@@ -1568,14 +1814,12 @@ describe('SellerVerification', () => {
 
     rejectButton?.click();
     await fixture.whenStable();
-    expect(root.querySelector('#seller-preview-remarks')).not.toBeNull();
-    const remarks = root.querySelector('#seller-preview-remarks') as HTMLTextAreaElement;
+    expect(root.querySelector('#seller-rejection-remarks')).not.toBeNull();
+    const remarks = root.querySelector('#seller-rejection-remarks') as HTMLTextAreaElement;
     remarks.value = 'Document information is outdated.';
     remarks.dispatchEvent(new Event('input'));
     await fixture.whenStable();
-    (root.querySelector('.seller-document-preview__remarks app-button:last-child button') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    (root.querySelector('.seller-document-preview__confirmation app-button:last-child button') as HTMLButtonElement).click();
+    (root.querySelector('.seller-confirm-dialog__confirm button') as HTMLButtonElement).click();
     await fixture.whenStable();
 
     expect(rejectDocument).toHaveBeenCalledWith({
@@ -1603,7 +1847,7 @@ describe('SellerVerification', () => {
 
     await openFirstSeller();
     expect(root.querySelector('.seller-status')?.textContent).toContain('Approved');
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(root.querySelector('.seller-dialog__actions')?.textContent).not.toContain('Edit Seller');
     expect(hasSellerAction('Approve')).toBe(false);
     expect(hasSellerAction('Reject')).toBe(false);
@@ -1613,7 +1857,7 @@ describe('SellerVerification', () => {
     (root.querySelector('tbody tr:nth-child(2) app-button button') as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(root.querySelector('.seller-status')?.textContent).toContain('Rejected');
-    expect(root.querySelector('#seller-remarks')).toBeNull();
+    expect(root.querySelector('.seller-dialog textarea')).toBeNull();
     expect(root.querySelector('.seller-dialog__actions')?.textContent).not.toContain('Edit Seller');
     expect(hasSellerAction('Approve')).toBe(false);
     expect(hasSellerAction('Reject')).toBe(false);

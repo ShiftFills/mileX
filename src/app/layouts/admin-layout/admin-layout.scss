@@ -41,6 +41,26 @@
   font-size: 0.68rem;
   font-weight: var(--weight-bold);
   text-decoration: none;
+
+  // CHANGED (new): the logo from Logo Management, at the badge's height and margins, in its own proportions and
+  // rounded like the badge (a square logo is a circle, a wide one a pill). The "milex" badge itself is unchanged.
+  &.has-custom-logo {
+    display: block;
+    width: auto;
+    max-width: 10rem;
+    flex: 0 0 auto;
+    background: transparent;
+    border-radius: 999px;
+
+    img {
+      display: block;
+      width: auto;
+      max-width: 100%;
+      height: 100%;
+      object-fit: contain;
+      border-radius: 999px;
+    }
+  }
 }
 
 .admin-search {
@@ -311,6 +331,12 @@
     width: 2rem;
     height: 2rem;
     margin-block: var(--space-2);
+
+    // CHANGED (new): an uploaded logo keeps the small badge's height; a wide one leaves room for the search.
+    &.has-custom-logo {
+      width: auto;
+      max-width: 6rem;
+    }
   }
 
   .admin-search {

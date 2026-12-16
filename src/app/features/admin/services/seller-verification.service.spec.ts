@@ -404,12 +404,14 @@ describe('SellerVerificationService', () => {
     expect(result).toBe('Seller approved.');
   });
 
-  it('updates seller rejection and surfaces API failures', () => {
+  // CHANGED: the rejection sends its remarks as REJECTION_REASON (trimmed).
+  it('updates seller rejection with its remarks and surfaces API failures', () => {
     let error: unknown;
     service
       .updateSellerDecision({
         SELLER_ID: 9,
         DECISION: 'REJECTED',
+        REJECTION_REASON: '  PAN and GST names do not match.  ',
       })
       .subscribe({ error: (result: unknown) => (error = result) });
 
@@ -419,10 +421,25 @@ describe('SellerVerificationService', () => {
       SELLER_ID: 9,
       DECISION: 'REJECTED',
       UPDATED_BY: 60,
+      REJECTION_REASON: 'PAN and GST names do not match.',
     });
     request.flush({ status: false, message: 'Seller cannot be rejected.' });
 
     expect(error).toEqual(new Error('Seller cannot be rejected.'));
+  });
+
+  // CHANGED (new)
+  it('requires remarks for a seller rejection and never sends any with an approval', () => {
+    for (const reason of [undefined, '', '   ']) {
+      expect(() => service.updateSellerDecision({ SELLER_ID: 9, DECISION: 'REJECTED', REJECTION_REASON: reason }))
+        .toThrow('A rejection reason is required.');
+    }
+    http.expectNone(() => true);
+
+    service.updateSellerDecision({ SELLER_ID: 7, DECISION: 'APPROVED', REJECTION_REASON: 'Left over' }).subscribe();
+    const request = http.expectOne('https://api.example.test/api/seller_approve_reject/update');
+    expect(request.request.body).toEqual({ SELLER_ID: 7, DECISION: 'APPROVED', UPDATED_BY: 60 });
+    request.flush({ status: 'SUCCESS', message: 'Seller approved.' });
   });
 
   it('approves a selected proof using its document ID and proof type', () => {

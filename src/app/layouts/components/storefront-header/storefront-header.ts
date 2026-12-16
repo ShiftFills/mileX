@@ -8,6 +8,7 @@ import { EMPTY, Subject, catchError, map, tap } from 'rxjs';
 import { APP_ROUTES, SELLER_LOGIN_QUERY } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { MIN_SEARCH_LENGTH, SearchRecord, SearchResults, SearchService } from '@core/services/search.service';
@@ -184,6 +185,10 @@ export class StorefrontHeader {
     this.loadCategories();
     // CHANGED (new)
     this.watchSearch();
+    // CHANGED (new): another tab added, changed or deleted a category: the menu's list is read again, quietly.
+    onMasterDataChange(['categories'], () => {
+      if (this.categoriesStatus() !== 'loading') this.loadCategories({ quiet: true });
+    });
   }
 
   /**
@@ -238,15 +243,21 @@ export class StorefrontHeader {
     this.loadCategories();
   }
 
-  private loadCategories(): void {
-    this.categoriesStatus.set('loading');
-    this.categoriesError.set(null);
+  // CHANGED: `quiet` (categories changed in another tab) keeps the menu's categories on screen while they are read
+  // again; if that read fails, they stay as they were.
+  private loadCategories({ quiet = false } = {}): void {
+    if (!quiet) {
+      this.categoriesStatus.set('loading');
+      this.categoriesError.set(null);
+    }
     this.productCatalog.loadCategories().pipe(
       tap((categories) => {
         this.categories.set(categories);
+        this.categoriesError.set(null);
         this.categoriesStatus.set('success');
       }),
       catchError((error: unknown) => {
+        if (quiet && this.categoriesStatus() === 'success') return EMPTY;
         this.categoriesError.set(this.productCatalog.getErrorMessage(error));
         this.categoriesStatus.set('error');
         return EMPTY;

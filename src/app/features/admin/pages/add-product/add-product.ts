@@ -5,6 +5,7 @@ import { Router } from '@angular/router';
 import { EMPTY, Observable, Subscription, catchError, finalize, of, switchMap, tap, throwError } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataKind, onMasterDataChange } from '@core/services/master-data-sync.service';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
 import { FileUpload } from '@shared/components/file-upload/file-upload';
@@ -181,6 +182,27 @@ export class AddProduct implements OnInit {
       this.setImagePreview(null);
       this.clearMedia();
     });
+    // CHANGED (new): another tab added, changed or deleted a category, subcategory, brand or tax rate.
+    onMasterDataChange(['categories', 'subcategories', 'brands', 'taxRates'], (changed) => this.refreshLookups(changed));
+  }
+
+  /**
+   * Master data changed in another tab: the form's lists it touches are read again quietly (the options on screen stay
+   * usable meanwhile, and the values chosen stay): the categories, the chosen category's subcategories, the chosen
+   * subcategory's brands, the tax rates. A list not shown yet is read when it is needed, as before.
+   */
+  // CHANGED (new)
+  private refreshLookups(changed: ReadonlySet<MasterDataKind>): void {
+    if (!this.loadDropdownLookups) return;
+    const categoryId = this.valueFor('category');
+    const subcategoryId = this.valueFor('subcategory');
+    const quiet = { quiet: true };
+    if (changed.has('categories')) this.loadLookup('category', undefined, undefined, quiet);
+    if (categoryId && (changed.has('categories') || changed.has('subcategories'))) {
+      this.loadLookup('subcategory', categoryId, undefined, quiet);
+    }
+    if (categoryId && subcategoryId && changed.has('brands')) this.loadLookup('brand', categoryId, subcategoryId, quiet);
+    if (changed.has('taxRates')) this.loadLookup('taxRate', undefined, undefined, quiet);
   }
 
   ngOnInit(): void {
@@ -344,18 +366,26 @@ export class AddProduct implements OnInit {
       : 'Please select a valid option.';
   }
 
-  protected loadLookup(name: ProductLookupName, categoryId?: string, subcategoryId?: string): void {
+  // CHANGED: `quiet` (master data changed in another tab) keeps the list on screen and usable while it is read again;
+  // if that read fails, a list on screen stays as it was (no toast).
+  protected loadLookup(
+    name: ProductLookupName,
+    categoryId?: string,
+    subcategoryId?: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): void {
     if (name === 'subcategory') this.subcategoryRequest?.unsubscribe();
     if (name === 'brand') this.brandRequest?.unsubscribe();
     const state = this.lookupStateFor(name);
-    state.set({ ...state(), status: 'loading', error: null });
+    if (!quiet) state.set({ ...state(), status: 'loading', error: null });
     const request = this.lookupRequest(name, categoryId, subcategoryId);
     const subscription = request
       .pipe(
         catchError((error: unknown) => {
+          if (quiet && state().status === 'success') return EMPTY;
           const message = this.productCatalog.getErrorMessage(error);
           state.set({ status: 'error', options: [], error: message });
-          this.showErrorWhileSignedIn(message);
+          if (!quiet) this.showErrorWhileSignedIn(message);
           return EMPTY;
         }),
         takeUntilDestroyed(this.dropdownDestroyRef),

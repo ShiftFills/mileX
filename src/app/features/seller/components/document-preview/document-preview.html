@@ -19,16 +19,32 @@
           <app-button class="document-preview__tool" variant="plain" ariaLabel="Zoom in"
             [disabled]="!canZoomIn() || kind() === 'unsupported'" (clicked)="zoomIn()">+</app-button>
         </div>
-        <app-button class="document-preview__fullscreen" variant="plain" [disabled]="kind() === 'unsupported'"
-          (clicked)="openFullscreen()">
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
-          </svg>
-          Open fullscreen
-        </app-button>
+        <!-- CHANGED: Open fullscreen and, where the screen asks for it (closable), Close share the toolbar's end. -->
+        <div class="document-preview__group document-preview__group--end">
+          <app-button class="document-preview__fullscreen" variant="plain" [disabled]="kind() === 'unsupported'"
+            (clicked)="openFullscreen()">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+            </svg>
+            Open fullscreen
+          </app-button>
+          @if (closable()) {
+            <app-button class="document-preview__close" variant="plain" ariaLabel="Close preview" (clicked)="closed.emit()">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+              Close
+            </app-button>
+          }
+        </div>
       </div>
 
       <div #viewer class="document-preview__canvas">
+        <!-- CHANGED (new): fullscreen shows only this area, so it gets its own close (×): back to the preview. -->
+        @if (fullscreen()) {
+          <app-button #exitFullscreen class="document-preview__exit-fullscreen" variant="plain"
+            ariaLabel="Close fullscreen" (clicked)="closeFullscreen()">×</app-button>
+        }
         @if (previewError()) {
           <p class="document-preview__empty" role="alert">This document could not be loaded. Try opening it in a new tab.</p>
         } @else {

@@ -2,8 +2,10 @@
 import { HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
 import { PaginatedResponse, Product } from '@shared/models';
 import { AuthService } from './auth.service';
+import { MASTER_DATA_CHANNEL, MasterDataKind, MasterDataSyncService } from './master-data-sync.service';
 import { authInterceptor } from '../interceptors/auth.interceptor';
 import {
   ProductCatalogService, ProductDetails, ProductFormFields, ProductInsertPayload, ProductInsertResult, ProductUpdatePayload,
@@ -175,6 +177,71 @@ describe('ProductCatalogService', () => {
     subscribeAll();
     expect(flushAll(['/brand_management/get'])).toBe(2);
     http.expectNone((request) => request.url.endsWith('/all_category/get'));
+  });
+
+  // CHANGED (new): cross-tab master data synchronization.
+  describe('master data changed in another tab', () => {
+    const LOOKUP_URLS = ['/all_category/get', '/sub_category/get', '/brand_management/get', '/tax_rate/get'];
+    let otherTab: BroadcastChannel;
+    let fromThisTab: unknown[];
+
+    beforeEach(() => {
+      fromThisTab = [];
+      otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+      otherTab.addEventListener('message', (event) => fromThisTab.push((event as MessageEvent).data));
+    });
+
+    afterEach(() => otherTab.close());
+
+    const subscribeAll = (): void => {
+      catalog.loadCategories().subscribe();
+      catalog.loadSubCategories('7').subscribe();
+      catalog.loadBrands('3', '2').subscribe();
+      catalog.loadTaxRates().subscribe();
+    };
+    const flushed = (): string[] =>
+      http
+        .match((request) => LOOKUP_URLS.some((url) => request.url.endsWith(url)))
+        .map((request) => {
+          request.flush({ status: 'SUCCESS', data: [] });
+          return LOOKUP_URLS.find((url) => request.request.url.endsWith(url)) ?? '';
+        })
+        .sort();
+
+    /** Posts another tab's change and waits until this tab has heard of it (the catalog hears first). */
+    async function changedInAnotherTab(...kinds: MasterDataKind[]): Promise<void> {
+      const heard = firstValueFrom(TestBed.inject(MasterDataSyncService).stale$);
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds });
+      await heard;
+    }
+
+    it('drops the lists of the changed kind only, so the next read asks the API again', async () => {
+      subscribeAll();
+      expect(flushed()).toHaveLength(4);
+
+      await changedInAnotherTab('subcategories');
+      subscribeAll();
+      expect(flushed()).toEqual(['/all_category/get', '/sub_category/get']);
+
+      await changedInAnotherTab('brands');
+      subscribeAll();
+      expect(flushed()).toEqual(['/brand_management/get']);
+
+      await changedInAnotherTab('taxRates');
+      subscribeAll();
+      expect(flushed()).toEqual(['/tax_rate/get']);
+
+      await changedInAnotherTab('colours');
+      subscribeAll();
+      expect(flushed()).toEqual([]);
+    });
+
+    it('never tells the other tabs again (no echo between tabs)', async () => {
+      await changedInAnotherTab('categories');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(fromThisTab).toEqual([]);
+    });
   });
 
   // CHANGED (new): the category lists are top-level categories; a row with a PARENT_CATEGORY_ID is a subcategory.

@@ -64,14 +64,15 @@
 
         <div class="login-form-options">
           <label><input type="checkbox" name="remember" /> Remember me on this device</label>
-          <a href="#forgot-password">Forgot Password?</a>
+          <!-- CHANGED: hash routing would read a bare href="#forgot-password" as a route; this stays on this page. -->
+          <a [routerLink]="[]" fragment="forgot-password" queryParamsHandling="preserve">Forgot Password?</a>
         </div>
 
         @if (signInMessage()) { <p class="login-message" role="alert">{{ signInMessage() }}</p> }
         <app-button class="login-submit" variant="accent" size="small" type="submit" [disabled]="isSubmitting()" [loading]="isSubmitting()">Login</app-button>
       </form>
 
-      <p class="login-legal">By logging in, you agree to our <a href="#terms">Terms &amp; Conditions</a> and <a href="#privacy">Privacy Policy</a>.</p>
+      <p class="login-legal">By logging in, you agree to our <a [routerLink]="[]" fragment="terms" queryParamsHandling="preserve">Terms &amp; Conditions</a> and <a [routerLink]="[]" fragment="privacy" queryParamsHandling="preserve">Privacy Policy</a>.</p>
     </div>
   </section>
 </main>

@@ -4,6 +4,7 @@ import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 
@@ -212,6 +213,8 @@ function brandFields(value: BrandFormValue): Omit<BrandInsertPayload, 'CREATED_B
 @Injectable({ providedIn: 'root' })
 export class BrandManagementService {
   private readonly api = inject(ApiService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
   private readonly auth = inject(AuthService);
   private readonly catalog = inject(ProductCatalogService);
 
@@ -249,7 +252,7 @@ export class BrandManagementService {
     const payload: BrandInsertPayload = { ...fields, CREATED_BY: createdBy };
     return this.api.post<unknown>(API_ENDPOINTS.brandManagement.insert, payload).pipe(
       map((response) => mapMutationResponse(response, 'Brand added successfully.', 'The brand could not be added.')),
-      tap(() => this.catalog.invalidateBrandLookups()),
+      tap(() => this.brandsChanged()),
     );
   }
 
@@ -267,7 +270,7 @@ export class BrandManagementService {
       map((response) =>
         mapMutationResponse(response, 'Brand updated successfully.', 'The brand could not be updated.'),
       ),
-      tap(() => this.catalog.invalidateBrandLookups()),
+      tap(() => this.brandsChanged()),
     );
   }
 
@@ -283,8 +286,18 @@ export class BrandManagementService {
       map((response) =>
         mapMutationResponse(response, 'Brand deleted successfully.', 'The brand could not be deleted.'),
       ),
-      tap(() => this.catalog.invalidateBrandLookups()),
+      tap(() => this.brandsChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached brand lists go (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's list).
+  private brandsChanged(): void {
+    this.catalog.invalidateBrandLookups();
+    this.masterData.publish('brands');
   }
 
   /** A readable message for a failed brand request: the API's message when it sends one. */

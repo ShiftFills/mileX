@@ -4,6 +4,7 @@ import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 
 // CHANGED (new): Admin Subcategory Management (adminsubcat; sub_category/insert, update, delete).
@@ -199,6 +200,8 @@ export class SubcategoryManagementService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly catalog = inject(ProductCatalogService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
 
   /**
    * Every subcategory of the filters: GET adminsubcat?CATEGORY_ID=…&SUB_CATEGORY_ID=-1&STATUS=… (a category or status
@@ -233,7 +236,7 @@ export class SubcategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Subcategory added successfully.', 'The subcategory could not be added.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.subcategoriesChanged()),
     );
   }
 
@@ -259,7 +262,7 @@ export class SubcategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Subcategory updated successfully.', 'The subcategory could not be updated.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.subcategoriesChanged()),
     );
   }
 
@@ -273,8 +276,18 @@ export class SubcategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Subcategory deleted successfully.', 'The subcategory could not be deleted.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.subcategoriesChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached category and subcategory lists go (as before), and the
+   * app's other open tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's lists).
+  private subcategoriesChanged(): void {
+    this.catalog.invalidateCategoryLookups();
+    this.masterData.publish('subcategories');
   }
 
   /** A readable message for a failed request: the API's message when it sends one, else `fallback` (HTTP status). */

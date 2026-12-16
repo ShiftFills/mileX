@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, finalize } from 'rxjs';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
@@ -181,6 +182,9 @@ export class ColourManagement {
 
   constructor() {
     this.loadColours();
+    // CHANGED (new): another tab added, changed or deleted a colour: the list is read again quietly (the table and an
+    // open form keep their values meanwhile).
+    onMasterDataChange(['colours'], () => this.loadColours({ quiet: true }));
   }
 
   // ---- List, search and sort ----

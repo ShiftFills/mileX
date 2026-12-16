@@ -6,6 +6,7 @@ import { Observable, of, throwError } from 'rxjs';
 import type { Mock } from 'vitest';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { AuthService } from '@core/services/auth.service';
+import { MASTER_DATA_CHANNEL } from '@core/services/master-data-sync.service';
 import { S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
@@ -894,6 +895,32 @@ describe('ProductVariants edit action', () => {
       options: [{ id: '1', name: 'Black' }],
       error: null,
     });
+  });
+
+  // CHANGED (new): cross-tab master data synchronization. A second BroadcastChannel stands for another open tab.
+  it('reads again the dropdown another tab changed, keeping its options on screen meanwhile', async () => {
+    component.openAdd();
+    flushVariantLookups(http);
+    fixture.detectChanges();
+    const otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+    try {
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['colours'] });
+      const colours = await vi.waitFor(() => http.expectOne((req) => req.url.endsWith('/colours/get')));
+
+      expect(component.variantLookups().colours).toMatchObject({ status: 'success', options: [{ id: '1', name: 'Black' }] });
+      colours.flush({ status: 'SUCCESS', data: [{ COLOUR_ID: 1, COLOUR_NAME: 'Black' }, { COLOUR_ID: 4, COLOUR_NAME: 'Teal' }] });
+      fixture.detectChanges();
+
+      expect(component.variantLookups().colours).toMatchObject({
+        status: 'success',
+        options: [{ id: '1', name: 'Black' }, { id: '4', name: 'Teal' }],
+      });
+      expect(fixture.nativeElement.textContent).toContain('Teal');
+      expect(component.variantLookups().sizes.options).toEqual([{ id: '2', name: 'Medium' }]);
+      http.expectNone((req) => req.url.endsWith('/sizes/get') || req.url.endsWith('/materials/get'));
+    } finally {
+      otherTab.close();
+    }
   });
 
   it('opens the row menu and routes the selected record to its edit dialog', () => {

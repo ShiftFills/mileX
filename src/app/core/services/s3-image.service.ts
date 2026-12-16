@@ -253,11 +253,32 @@ export class S3ImageService {
   }
 }
 
+/** `s3/upload`'s refusal of a name that is taken: "File already exists. Please use another filename." */
+const FILE_EXISTS_MESSAGE = /\balready exists\b/i;
+
+/**
+ * True when `s3/upload` refused the file because a file is already stored under its name: an error answer (HTTP 409,
+ * or any status with that message) or a `success: false` answer with that message.
+ */
+// CHANGED (new)
+export function isS3FileExistsError(error: unknown): boolean {
+  if (error instanceof HttpErrorResponse) {
+    if (error.status === 409) return true;
+    const body: unknown = error.error;
+    const message = typeof body === 'string'
+      ? body
+      : isRecord(body) ? text(body['message']) || text(body['MESSAGE']) || text(body['error']) : '';
+    return FILE_EXISTS_MESSAGE.test(message);
+  }
+  return error instanceof Error && FILE_EXISTS_MESSAGE.test(error.message);
+}
+
 /**
  * The uploads of one form to one S3 folder. Each selected file gets its unique S3 file name the first time it is
  * asked for (call `fileName(file)` when the file is selected), and that same name is used for its upload and its
  * key ("<folder>/<file name>"), so the upload and the saved key always name the same file. A file that was
- * uploaded is not uploaded again: a retry (e.g. after the record failed to save) reuses its key.
+ * uploaded is not uploaded again: a retry (e.g. after the record failed to save) reuses its key. A retry that the API
+ * refuses because the file is already stored under its name counts as uploaded too (see `upload`).
  */
 // CHANGED (new): shared by the product, variant and seller document forms.
 export class S3FileUpload {
@@ -288,7 +309,15 @@ export class S3FileUpload {
   upload(file: File): Observable<string> {
     const uploaded = this.uploadedKeys.get(file);
     if (uploaded) return of(uploaded);
-    return this.s3Images.uploadImage(file, this.fileName(file), this.folderName).pipe(
+    const fileName = this.fileName(file);
+    return this.s3Images.uploadImage(file, fileName, this.folderName).pipe(
+      // CHANGED: the name is this form's own random name for this file, so "File already exists" means an earlier
+      // attempt stored this file and its answer was lost or rejected: the stored file's key is used. Every retry used
+      // to be refused the same way, so the record (e.g. seller_docs/insert) was never saved unless every file was
+      // chosen again.
+      catchError((error: unknown) =>
+        isS3FileExistsError(error) ? of(s3ImageKey(this.folderName, fileName)) : throwError(() => error),
+      ),
       tap((key) => this.uploadedKeys.set(file, key)),
     );
   }

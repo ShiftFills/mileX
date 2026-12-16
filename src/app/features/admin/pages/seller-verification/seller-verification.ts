@@ -2,7 +2,10 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   TemplateRef,
+  afterNextRender,
   computed,
   inject,
   linkedSignal,
@@ -318,15 +321,37 @@ export class SellerVerification {
   private readonly detailRetry = signal(0);
   private readonly detailRecord = signal<SellerVerificationRecord | null>(null);
   private readonly refreshListingAfterDetailFor = signal<number | null>(null);
-  protected readonly remarks = signal('');
-  protected readonly remarksError = signal('');
-  protected readonly documentRemarks = signal('');
-  protected readonly documentRemarksError = signal('');
-  protected readonly documentRejectionOpen = signal(false);
+  /**
+   * The rejection remarks of the confirmation popup, for a seller or a document: shown and required for Reject only,
+   * and reset whenever the popup opens or closes.
+   */
+  // CHANGED: one field for both rejections (was documentRemarks, for documents only). The Seller Details Remarks box
+  // (`remarks`, shown with Approve and never sent) was removed; a seller rejection sends these as REJECTION_REASON.
+  protected readonly rejectionRemarks = signal('');
+  protected readonly rejectionRemarksError = signal('');
+  // CHANGED: a decision waiting for confirmation opens the confirmation popup (documentRejectionOpen, the inline
+  // rejection remarks, was removed: the remarks are entered in the popup).
   protected readonly pendingDecision = signal<'approve' | 'deny' | null>(null);
   protected readonly decisionScope = signal<'seller' | 'document' | null>(null);
   protected readonly isSubmitting = signal(false);
   protected readonly actionNotice = signal('');
+  // CHANGED (new): the confirmation popup, and the button that opened it (it gets the focus back on Cancel).
+  private readonly decisionDialog = viewChild<ElementRef<HTMLElement>>('decisionDialog');
+  private readonly injector = inject(Injector);
+  private decisionOpener: HTMLElement | null = null;
+  /** The confirmation popup's question. */
+  // CHANGED (new)
+  protected readonly decisionMessage = computed(() => {
+    const decision = this.pendingDecision();
+    if (this.decisionScope() === 'document') {
+      return decision === 'approve'
+        ? 'Approve this document?'
+        : 'Reject this document? Enter the reason for the rejection.';
+    }
+    return decision === 'approve'
+      ? 'Approve this seller?'
+      : 'Reject this seller? Enter the reason for the rejection.';
+  });
 
   protected readonly totalCount = computed(() => this.totalSellers());
   // CHANGED: the seller is looked for in the rows shown (a search's too). A seller whose row left the refreshed
@@ -964,12 +989,10 @@ export class SellerVerification {
     this.activeSellerId.set(seller.id);
     // CHANGED (new): the account number starts masked for every seller.
     this.accountNumberVisible.set(false);
-    this.documentRejectionOpen.set(false);
     this.pendingDecision.set(null);
     this.decisionScope.set(null);
     this.actionNotice.set('');
-    this.remarks.set(seller.remarks);
-    this.remarksError.set('');
+    this.clearRejectionRemarks();
   }
 
   protected closeDetails(): void {
@@ -979,12 +1002,10 @@ export class SellerVerification {
     this.refreshListingAfterDetailFor.set(null);
     this.detailStatus.set('idle');
     this.detailError.set('');
-    this.documentRejectionOpen.set(false);
     this.pendingDecision.set(null);
     this.decisionScope.set(null);
     this.actionNotice.set('');
-    this.remarks.set('');
-    this.remarksError.set('');
+    this.clearRejectionRemarks();
   }
 
   protected retryDetails(): void {
@@ -1002,14 +1023,16 @@ export class SellerVerification {
     });
   }
 
-  protected setRemarks(event: Event): void {
-    this.remarks.set(eventValue(event) ?? '');
-    this.remarksError.set('');
+  // CHANGED: the popup's rejection remarks (seller or document); setRemarks went with the Seller Details box.
+  protected setRejectionRemarks(event: Event): void {
+    this.rejectionRemarks.set(eventValue(event) ?? '');
+    this.rejectionRemarksError.set('');
   }
 
-  protected setDocumentRemarks(event: Event): void {
-    this.documentRemarks.set(eventValue(event) ?? '');
-    this.documentRemarksError.set('');
+  // CHANGED (new)
+  private clearRejectionRemarks(): void {
+    this.rejectionRemarks.set('');
+    this.rejectionRemarksError.set('');
   }
 
   /** The URL to show a document with: its ready URL, or the signed URL of its S3 key once loaded ('' until then). */
@@ -1045,9 +1068,7 @@ export class SellerVerification {
   protected viewDocument(doc: SellerDocument): void {
     if (doc.storageKey && !doc.url) this.loadDocumentUrl(doc.storageKey);
     if (doc.url || doc.storageKey) {
-      this.documentRemarks.set('');
-      this.documentRemarksError.set('');
-      this.documentRejectionOpen.set(false);
+      this.clearRejectionRemarks();
       this.pendingDecision.set(null);
       this.decisionScope.set(null);
       this.actionNotice.set('');
@@ -1057,28 +1078,45 @@ export class SellerVerification {
 
   protected closeDocumentPreview(): void {
     this.previewDocument.set(null);
-    this.documentRemarks.set('');
-    this.documentRemarksError.set('');
-    this.documentRejectionOpen.set(false);
     if (this.decisionScope() === 'document') {
+      this.clearRejectionRemarks();
       this.pendingDecision.set(null);
       this.decisionScope.set(null);
       this.actionNotice.set('');
     }
   }
 
+  // CHANGED: Approve / Reject open the confirmation popup (it was shown inside Seller Details).
   protected approve(): void {
     if (!this.canApproveSeller() || this.isSubmitting()) return;
-    this.actionNotice.set('');
-    this.decisionScope.set('seller');
-    this.pendingDecision.set('approve');
+    this.openDecision('seller', 'approve');
   }
 
   protected reject(): void {
     if (!this.canRejectSeller() || this.isSubmitting()) return;
+    this.openDecision('seller', 'deny');
+  }
+
+  /**
+   * Opens the confirmation popup of a seller or document decision; only its Confirm calls the API. It starts with empty
+   * remarks (no earlier rejection's reason is carried over). The focus moves into the popup (to the remarks of a
+   * rejection, which it needs) and back to the opening button on Cancel.
+   */
+  // CHANGED (new)
+  private openDecision(scope: 'seller' | 'document', decision: 'approve' | 'deny'): void {
+    const opener = this.document.activeElement;
+    this.decisionOpener = opener instanceof HTMLElement && opener !== this.document.body ? opener : null;
+    this.clearRejectionRemarks();
     this.actionNotice.set('');
-    this.decisionScope.set('seller');
-    this.pendingDecision.set('deny');
+    this.decisionScope.set(scope);
+    this.pendingDecision.set(decision);
+    afterNextRender(
+      () => {
+        const dialog = this.decisionDialog()?.nativeElement;
+        (dialog?.querySelector<HTMLElement>('textarea') ?? dialog)?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   private ensureDocumentDecisionAllowed(decision: 'approve' | 'deny' | null): boolean {
@@ -1101,40 +1139,14 @@ export class SellerVerification {
 
   protected approveDocument(): void {
     if (this.isSubmitting() || !this.ensureDocumentDecisionAllowed('approve')) return;
-    this.documentRejectionOpen.set(false);
-    this.documentRemarks.set('');
-    this.documentRemarksError.set('');
-    this.actionNotice.set('');
-    this.decisionScope.set('document');
-    this.pendingDecision.set('approve');
+    this.openDecision('document', 'approve');
   }
 
+  // CHANGED: opens the rejection popup, where the required remarks are entered (they used to open inside the preview,
+  // with "Continue to Reject" before an inline confirmation). The remarks are checked on Confirm.
   protected rejectDocument(): void {
     if (this.isSubmitting() || !this.ensureDocumentDecisionAllowed('deny')) return;
-    this.documentRemarks.set('');
-    this.documentRemarksError.set('');
-    this.documentRejectionOpen.set(true);
-    this.actionNotice.set('');
-  }
-
-  protected submitDocumentRejection(): void {
-    if (this.isSubmitting() || !this.ensureDocumentDecisionAllowed('deny')) return;
-    if (!this.documentRemarks().trim()) {
-      this.documentRemarksError.set('Add remarks explaining why this document is being rejected.');
-      return;
-    }
-    this.actionNotice.set('');
-    this.decisionScope.set('document');
-    this.pendingDecision.set('deny');
-  }
-
-  protected cancelDocumentRejection(): void {
-    this.documentRejectionOpen.set(false);
-    this.documentRemarks.set('');
-    this.documentRemarksError.set('');
-    this.pendingDecision.set(null);
-    this.decisionScope.set(null);
-    this.actionNotice.set('');
+    this.openDecision('document', 'deny');
   }
 
   private ensurePendingDocumentReview(): boolean {
@@ -1147,13 +1159,23 @@ export class SellerVerification {
     return false;
   }
 
+  /**
+   * The popup's Cancel, × , Esc and backdrop: closes it without any request, and drops the rejection remarks.
+   * Ignored while the request runs, so its outcome is shown.
+   */
+  // CHANGED: closes the popup; focus returns to the button that opened it.
   protected cancelDecision(): void {
-    if (this.decisionScope() === 'document') {
-      this.cancelDocumentRejection();
-      return;
-    }
+    if (this.isSubmitting()) return;
+    this.clearRejectionRemarks();
     this.pendingDecision.set(null);
     this.decisionScope.set(null);
+    this.actionNotice.set('');
+    const opener = this.decisionOpener;
+    this.decisionOpener = null;
+    // After the render that enables the opener again (it is disabled while a decision is open).
+    afterNextRender(() => {
+      if (opener?.isConnected) opener.focus();
+    }, { injector: this.injector });
   }
 
   protected confirmDecision(): void {
@@ -1183,13 +1205,21 @@ export class SellerVerification {
       return;
     }
 
+    // CHANGED (new): a seller rejection needs its remarks (sent as REJECTION_REASON); an approval has none.
+    const rejectionReason = this.rejectionRemarks().trim();
+    if (decision === 'deny' && !rejectionReason) {
+      this.rejectionRemarksError.set('Add remarks explaining why this seller is being rejected.');
+      return;
+    }
+
     const action = decision === 'approve' ? 'approval' : 'rejection';
     this.isSubmitting.set(true);
     this.verificationService
-      .updateSellerDecision({
-        SELLER_ID: seller.sellerId,
-        DECISION: decision === 'approve' ? 'APPROVED' : 'REJECTED',
-      })
+      .updateSellerDecision(
+        decision === 'approve'
+          ? { SELLER_ID: seller.sellerId, DECISION: 'APPROVED' }
+          : { SELLER_ID: seller.sellerId, DECISION: 'REJECTED', REJECTION_REASON: rejectionReason },
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         // CHANGED: the Seller Details dialog closes once the approval / rejection API has succeeded; the listing and
@@ -1224,8 +1254,8 @@ export class SellerVerification {
       this.toast.showError(this.actionNotice());
       return;
     }
-    if (decision === 'deny' && !this.documentRemarks().trim()) {
-      this.documentRemarksError.set('Add remarks explaining why this document is being rejected.');
+    if (decision === 'deny' && !this.rejectionRemarks().trim()) {
+      this.rejectionRemarksError.set('Add remarks explaining why this document is being rejected.');
       return;
     }
 
@@ -1239,7 +1269,7 @@ export class SellerVerification {
         : this.verificationService.rejectDocument({
             DOCUMENT_ID: documentId,
             PROOF_TYPE: document.proofType,
-            REJECTION_REASON: this.documentRemarks().trim(),
+            REJECTION_REASON: this.rejectionRemarks().trim(),
           });
 
     this.isSubmitting.set(true);

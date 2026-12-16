@@ -27,6 +27,12 @@ button {
   }
 }
 
+/* CHANGED (new): the document preview's fullscreen close (×) is clickable across its whole circle. */
+:host(.document-preview__exit-fullscreen) .btn {
+  width: 100%;
+  justify-content: center;
+}
+
 :host(.dialog-action) .btn--dense {
   min-height: 1rem;
   padding: 7px 0.44rem;

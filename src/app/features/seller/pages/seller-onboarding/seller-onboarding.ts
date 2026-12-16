@@ -5,6 +5,7 @@ import { EMPTY, Observable, Subscription, catchError, concatMap, finalize, forkJ
 import { S3FileUpload, S3ImageService, SELLER_DOCUMENT_FOLDER, isS3ImageKey } from '@core/services/s3-image.service';
 // CHANGED (new): the session's role decides whether the storefront Home is drawn behind the dialog.
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { Button } from '@shared/components/button/button';
 import { Badge } from '@shared/components/badge/badge';
@@ -134,6 +135,8 @@ export class SellerOnboarding implements OnDestroy {
   protected readonly lookupErrors = signal<Partial<Record<LookupName, string>>>({});
   private readonly lookupSubscriptions = new Map<LookupName, Subscription>();
   private submissionSubscription: Subscription | null = null;
+  // CHANGED (new): business types changed in another tab (ended in ngOnDestroy).
+  private readonly masterDataSubscription?: Subscription;
   private gstVerificationSubscription: Subscription | null = null;
   // CHANGED (new): fields the user typed or picked by hand; a GST lookup never overwrites them while they hold a value.
   private readonly userEditedFields = new Set<string>();
@@ -428,6 +431,8 @@ export class SellerOnboarding implements OnDestroy {
 
   // CHANGED: S3ImageService for the document uploads and previews (always provided by Angular).
   // CHANGED: AuthService, for the session's role (always provided by Angular; without it, no session is assumed).
+  // CHANGED: MasterDataSyncService (always provided by Angular): a business type added, changed or deleted in another
+  // tab is read again here (without it, the list stays as first read).
   constructor(
     router: Router,
     private readonly sellerOnboarding: SellerOnboardingService,
@@ -435,11 +440,17 @@ export class SellerOnboarding implements OnDestroy {
     route?: ActivatedRoute,
     s3Images?: S3ImageService,
     auth?: AuthService,
+    masterData?: MasterDataSyncService,
   ) {
     this.router = router;
     this.showsStorefrontBackdrop = computed(
       () => !(auth?.isAuthenticated() && auth.userType()?.toUpperCase() === 'SELLER'),
     );
+    // CHANGED (new): quietly, keeping the options and the chosen business type on screen meanwhile; a list still
+    // loading is left to finish.
+    this.masterDataSubscription = masterData?.changes('businessTypes').subscribe(() => {
+      if (this.lookupStatus().businessType !== 'loading') this.loadLookup('businessType', { quiet: true });
+    });
     this.s3Images = s3Images;
     this.documentUpload = s3Images ? new S3FileUpload(s3Images, SELLER_DOCUMENT_FOLDER) : null;
     const sellerIdValue = route?.snapshot.queryParamMap.get('sellerId');
@@ -473,6 +484,7 @@ export class SellerOnboarding implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.masterDataSubscription?.unsubscribe();
     for (const subscription of this.lookupSubscriptions.values()) subscription.unsubscribe();
     this.submissionSubscription?.unsubscribe();
     this.savedDocumentRequest?.unsubscribe();
@@ -598,13 +610,17 @@ export class SellerOnboarding implements OnDestroy {
     return options.some((option) => option.value === value);
   }
 
-  protected loadLookup(name: LookupName): void {
+  // CHANGED: `quiet` (master data changed in another tab) keeps the options on screen while they are read again; if
+  // that read fails, a list on screen stays as it was.
+  protected loadLookup(name: LookupName, { quiet = false }: { quiet?: boolean } = {}): void {
     this.lookupSubscriptions.get(name)?.unsubscribe();
     this.lookupSubscriptions.delete(name);
-    this.lookupErrors.update((errors) => {
-      const { [name]: _removed, ...remaining } = errors;
-      return remaining;
-    });
+    const clearError = (): void =>
+      this.lookupErrors.update((errors) => {
+        const { [name]: _removed, ...remaining } = errors;
+        return remaining;
+      });
+    if (!quiet) clearError();
 
     const countryId = this.valueFor('country');
     if (name === 'state' && !countryId) {
@@ -613,7 +629,7 @@ export class SellerOnboarding implements OnDestroy {
       return;
     }
 
-    this.lookupStatus.update((status) => ({ ...status, [name]: 'loading' }));
+    if (!quiet) this.lookupStatus.update((status) => ({ ...status, [name]: 'loading' }));
 
     const request =
       name === 'businessType'
@@ -627,9 +643,11 @@ export class SellerOnboarding implements OnDestroy {
       next: (options) => {
         // CHANGED: every lookup uses its API IDs as values; lookupSignals picks the options signal.
         this.lookupSignals[name].set(this.toFieldOptions(options, true));
+        if (quiet) clearError();
         this.lookupStatus.update((status) => ({ ...status, [name]: 'success' }));
       },
       error: (error: unknown) => {
+        if (quiet && this.lookupStatus()[name] === 'success') return;
         this.lookupErrors.update((errors) => ({
           ...errors,
           [name]: this.sellerOnboarding.getErrorMessage(error),
@@ -1037,6 +1055,16 @@ export class SellerOnboarding implements OnDestroy {
     });
   }
 
+  /**
+   * The preview's Close: the document list of this step shows again (the documents, and the step, stay as they were).
+   * A saved document still being opened is not shown afterwards.
+   */
+  // CHANGED (new)
+  protected closePreview(): void {
+    this.savedDocumentRequest?.unsubscribe();
+    this.previewDocument.set(null);
+  }
+
   /** True when the document has something to preview (a selected file or a saved S3 document). */
   // CHANGED (new)
   protected canPreview(name: string): boolean {
@@ -1061,7 +1089,8 @@ export class SellerOnboarding implements OnDestroy {
       return;
     }
     this.attemptedNext.set(true);
-    this.previewDocument.set(null);
+    // CHANGED: closePreview, which also drops a saved document still opening (it opened later on the next step).
+    this.closePreview();
     for (let step = 1; step <= this.activeStep(); step += 1) {
       const requiredFields = (this.requiredFieldsByStep[step] ?? []).filter(
         (name) =>
@@ -1453,15 +1482,19 @@ export class SellerOnboarding implements OnDestroy {
     if (this.activeStep() === 4 && this.createdSeller) this.reviewEditRequested = true;
     this.activeStep.set(step);
     this.attemptedNext.set(false);
-    this.previewDocument.set(null);
+    // CHANGED: closePreview, which also drops a saved document still opening (it opened later on the other step).
+    this.closePreview();
   }
 
   protected goBack(): void {
     if (this.previewDocument()) {
-      this.previewDocument.set(null);
+      // CHANGED: the same as the preview's Close.
+      this.closePreview();
       return;
     }
     if (this.activeStep() > 1) {
+      // CHANGED (new): a saved document still opening is not shown on the step before.
+      this.closePreview();
       if (this.activeStep() === 4 && this.createdSeller) this.reviewEditRequested = true;
       this.activeStep.update((step) => step - 1);
       this.attemptedNext.set(false);

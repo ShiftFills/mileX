@@ -16,6 +16,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, catchError, finalize, map, of, switchMap, throwError } from 'rxjs';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { CATEGORY_IMAGE_FOLDER, S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
 import { SearchService, moduleRecordIds } from '@core/services/search.service';
@@ -356,6 +357,12 @@ export class CategoryManagement {
     // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
     applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategories();
+    // CHANGED (new): another tab added, changed or deleted a category or subcategory (this list holds both): it is read
+    // again quietly (the table and an open form keep their values meanwhile), and a search on screen is sent again.
+    onMasterDataChange(['categories', 'subcategories'], () => {
+      this.loadCategories({ quiet: true });
+      this.refreshSearch();
+    });
     // The S3 image URLs of the categories (one request per distinct key; cached URLs make none).
     effect(() => {
       const categories = this.categories();

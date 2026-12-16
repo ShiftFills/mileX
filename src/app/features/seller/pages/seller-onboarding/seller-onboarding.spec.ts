@@ -5,7 +5,8 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 import { Observable, Subject, of, throwError } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
-import { S3ImageService } from '@core/services/s3-image.service';
+import { MasterDataKind, MasterDataSyncService } from '@core/services/master-data-sync.service';
+import { S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
 import { Home } from '@features/home/pages/home/home';
 import { SellerOnboarding } from './seller-onboarding';
@@ -1694,6 +1695,54 @@ describe('SellerOnboarding validation', () => {
       expect(component.activeStep()).toBe(1);
     });
 
+    // CHANGED (new): the preview's Close button (DocumentPreview emits closed).
+    it('closes the preview with Close: the document list shows again, the documents and the step stay', () => {
+      const page = component as unknown as { closePreview(): void };
+      component.activeStep.set(2);
+      const gst = pdf();
+      component.updateDocument('gstCertificate', gst);
+      component.updateDocument('panCard', new File(['pan'], 'pan.png', { type: 'image/png' }));
+
+      for (const name of ['gstCertificate', 'panCard', 'gstCertificate']) {
+        component.openPreview(name);
+        expect(component.previewDocument()).toBe(name);
+
+        page.closePreview();
+
+        expect(component.previewDocument()).toBeNull();
+        expect(component.previewedDocument()).toBeNull();
+        expect(component.activeStep()).toBe(2);
+      }
+      expect(component.documentFileNameFor('gstCertificate')).toBe(gst.name);
+      expect(component.documentFileNameFor('panCard')).toBe('pan.png');
+      expect(apiCallOrder).toEqual([]);
+    });
+
+    it('closes and reopens a saved S3 document, and never shows one closed while it was still opening', () => {
+      const page = component as unknown as {
+        existingDocuments: WritableSignal<Record<string, string | null>>;
+        closePreview(): void;
+      };
+      component.activeStep.set(2);
+      page.existingDocuments.set({ gstCertificate: 'documents/0a1b.pdf' });
+
+      component.openPreview('gstCertificate');
+      expect(component.previewDocument()).toBe('gstCertificate');
+      page.closePreview();
+      expect(component.previewDocument()).toBeNull();
+      component.openPreview('gstCertificate');
+      expect(component.previewDocument()).toBe('gstCertificate');
+      page.closePreview();
+
+      const signedUrl = new Subject<string>();
+      s3Images.imageUrl.mockReturnValueOnce(signedUrl);
+      component.openPreview('gstCertificate');
+      component.goBack(); // the footer's Back closes the same way
+      signedUrl.next('https://bucket.s3.ap-south-1.amazonaws.com/documents/0a1b.pdf?X-Amz-Signature=late');
+      expect(component.previewDocument()).toBeNull();
+      expect(component.activeStep()).toBe(1);
+    });
+
     it('closes the preview when navigating to another step', () => {
       component.activeStep.set(2);
       component.updateDocument('gstCertificate', pdf());
@@ -1923,5 +1972,339 @@ describe('SellerOnboarding storefront background', () => {
       expect(page.querySelector('app-home'), userType).toBeNull();
       expect(page.querySelector('.seller-dialog'), userType).not.toBeNull();
     }
+  });
+});
+// CHANGED (new): a business type added, changed or deleted in another tab (MasterDataSyncService) is read again.
+describe('SellerOnboarding business types changed in another tab', () => {
+  type Harness = {
+    businessTypes(): { label: string; value: string }[];
+    lookupStatus(): Record<string, string>;
+    lookupErrors(): Record<string, string>;
+    values: WritableSignal<Record<string, string>>;
+    valueFor(name: string): string;
+    ngOnDestroy(): void;
+  };
+  let changes: Subject<ReadonlySet<MasterDataKind>>;
+  let masterData: { changes: ReturnType<typeof vi.fn> };
+  let getBusinessTypes: ReturnType<typeof vi.fn>;
+  let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
+  let page: Harness;
+
+  beforeEach(() => {
+    changes = new Subject();
+    masterData = { changes: vi.fn(() => changes.asObservable()) };
+    getBusinessTypes = vi.fn(() => of([{ id: '1', name: 'Partnership' }, { id: '5', name: 'Retail Business' }]));
+    toast = { showError: vi.fn(), showSuccess: vi.fn() };
+    const sellerOnboarding = {
+      getBusinessTypes,
+      getCountries: () => of([{ id: '1', name: 'India' }]),
+      getStates: () => of([]),
+      getBankAccountTypes: () => of(ACCOUNT_TYPES),
+      getErrorMessage: () => 'Request failed',
+    } as unknown as SellerOnboardingService;
+    page = new SellerOnboarding(
+      { navigateByUrl: vi.fn() } as unknown as Router,
+      sellerOnboarding,
+      toast as unknown as ToastService,
+      undefined,
+      undefined,
+      undefined,
+      masterData as unknown as MasterDataSyncService,
+    ) as unknown as Harness;
+    page.values.update((values) => ({ ...values, businessType: '5' }));
+    getBusinessTypes.mockClear();
+  });
+
+  it('listens for business types only', () => {
+    expect(masterData.changes).toHaveBeenCalledExactlyOnceWith('businessTypes');
+  });
+
+  it('shows the new list, keeping the options and the chosen business type while it is read', () => {
+    const answer = new Subject<{ id: string; name: string }[]>();
+    getBusinessTypes.mockReturnValue(answer);
+
+    changes.next(new Set(['businessTypes']));
+
+    expect(getBusinessTypes).toHaveBeenCalledOnce();
+    expect(page.lookupStatus()['businessType']).toBe('success');
+    expect(page.businessTypes().map((option) => option.label)).toEqual(['Partnership', 'Retail Business']);
+    answer.next([{ id: '5', name: 'Retail' }, { id: '6', name: 'Wholesale' }]);
+
+    expect(page.businessTypes()).toEqual([{ label: 'Retail', value: '5' }, { label: 'Wholesale', value: '6' }]);
+    expect(page.lookupStatus()['businessType']).toBe('success');
+    expect(page.valueFor('businessType')).toBe('5');
+  });
+
+  it('keeps the list on screen when reading it again fails', () => {
+    getBusinessTypes.mockReturnValue(throwError(() => new Error('Network down')));
+
+    changes.next(new Set(['businessTypes']));
+
+    expect(page.lookupStatus()['businessType']).toBe('success');
+    expect(page.lookupErrors()).toEqual({});
+    expect(page.businessTypes().map((option) => option.label)).toEqual(['Partnership', 'Retail Business']);
+    expect(toast.showError).not.toHaveBeenCalled();
+  });
+
+  it('stops listening when the page closes', () => {
+    page.ngOnDestroy();
+
+    changes.next(new Set(['businessTypes']));
+
+    expect(getBusinessTypes).not.toHaveBeenCalled();
+  });
+});
+
+// CHANGED (new): the user's report, 2026-12-16: no Close option after opening a document preview (Step 2).
+describe('SellerOnboarding document preview Close (rendered)', () => {
+  it('closes the preview with its Close button and shows the document list again, as often as it is opened', () => {
+    TestBed.configureTestingModule({
+      imports: [SellerOnboarding],
+      providers: [
+        provideRouter([]),
+        {
+          provide: SellerOnboardingService,
+          useValue: {
+            getBusinessTypes: () => of([]),
+            getCountries: () => of([]),
+            getBankAccountTypes: () => of(ACCOUNT_TYPES),
+            getErrorMessage: () => 'Request failed',
+          },
+        },
+        { provide: ToastService, useValue: { showSuccess: vi.fn(), showError: vi.fn() } },
+      ],
+    });
+    TestBed.overrideComponent(SellerOnboarding, {
+      remove: { imports: [Home] },
+      add: { schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(SellerOnboarding);
+    const view = fixture.componentInstance as unknown as ValidationHarness;
+    const root = fixture.nativeElement as HTMLElement;
+    const documents = {
+      gstCertificate: new File(['%PDF-1.4'], 'gst.pdf', { type: 'application/pdf' }),
+      panCard: new File(['png'], 'pan.png', { type: 'image/png' }),
+      addressProof: new File(['jpg'], 'address.jpg', { type: 'image/jpeg' }),
+    };
+    view.activeStep.set(2);
+    for (const [name, file] of Object.entries(documents)) view.updateDocument(name, file);
+    fixture.detectChanges();
+    const viewButton = (fileName: string): HTMLButtonElement =>
+      Array.from(root.querySelectorAll('.seller-document-card__filename'))
+        .find((row) => row.textContent?.includes(fileName))!
+        .querySelector<HTMLButtonElement>('.seller-document-card__view button')!;
+
+    for (let round = 1; round <= 2; round += 1) {
+      for (const file of Object.values(documents)) {
+        viewButton(file.name).click();
+        fixture.detectChanges();
+        expect(root.querySelector('app-document-preview'), file.name).not.toBeNull();
+        expect(root.querySelector('.seller-documents-grid')).toBeNull();
+
+        const close = root.querySelector<HTMLButtonElement>('app-document-preview .document-preview__close button')!;
+        expect(close.textContent?.trim()).toBe('Close');
+        close.click();
+        fixture.detectChanges();
+
+        expect(root.querySelector('app-document-preview'), file.name).toBeNull();
+        expect(root.querySelector('.seller-documents-grid')).not.toBeNull();
+        expect(view.activeStep()).toBe(2);
+      }
+    }
+    for (const file of Object.values(documents)) expect(viewButton(file.name)).toBeTruthy();
+  });
+});
+
+// CHANGED (new): the user's report, 2026-12-16: the documents reached S3, but seller_docs/insert was never called; each
+// retry was refused with "File already exists. Please use another filename." Real services, at the HTTP level.
+describe('SellerOnboarding documents step: S3 upload, then seller_docs/insert', () => {
+  const REQUIRED_DOCUMENTS = {
+    gstCertificate: 'GST_CERTIFICATE',
+    panCard: 'PAN_CARD',
+    registrationCertificate: 'BUSINESS_REGISTRATION_CERTIFICATE',
+    addressProof: 'ADDRESS_PROOF',
+    ownerIdProof: 'OWNER_DIRECTOR_ID_PROOF',
+    bankProof: 'BANK_PROOF',
+  } as const;
+  const FILE_EXISTS = { success: false, message: 'File already exists. Please use another filename.' };
+  let http: HttpTestingController;
+  let page: ValidationHarness;
+  let toasts: { type: 'success' | 'error'; message: string }[];
+  let files: Record<keyof typeof REQUIRED_DOCUMENTS, File>;
+
+  const isUpload = (req: { url: string }) => req.url.endsWith('/s3/upload');
+  const isInsert = (req: { url: string }) => req.url.endsWith('/seller_docs/insert');
+  const uploadedName = (request: { request: { body: unknown } }) => (request.request.body as FormData).get('fileName');
+  /** The unique S3 name the page gave each document when it was chosen. */
+  const nameOf = (file: File) => (page as unknown as { documentUpload: S3FileUpload }).documentUpload.fileName(file);
+  const stored = (fileName: string) => ({
+    success: true, message: 'Image uploaded successfully', bucket: 'milex', folderName: 'documents',
+    originalFileName: fileName, fileName, imageKey: `documents/${fileName}`,
+  });
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    TestBed.inject(AuthService).clearSession();
+    toasts = [];
+    const toast = {
+      showSuccess: (message: string) => toasts.push({ type: 'success', message }),
+      showError: (message: string) => toasts.push({ type: 'error', message }),
+    } as unknown as ToastService;
+    page = new SellerOnboarding(
+      { navigateByUrl: vi.fn() } as unknown as Router,
+      TestBed.inject(SellerOnboardingService),
+      toast,
+      undefined,
+      TestBed.inject(S3ImageService),
+    ) as unknown as ValidationHarness;
+    http.expectOne((req) => req.url.endsWith('/business_type/get')).flush({
+      STATUS: 'SUCCESS', DATA: [{ BUSINESS_TYPE_ID: 1, BUSINESS_TYPE_NAME: 'Individual Business' }],
+    });
+    http.expectOne((req) => req.url.endsWith('/country/get')).flush({
+      STATUS: 'SUCCESS', DATA: [{ COUNTRY_ID: 1, COUNTRY_NAME: 'India' }],
+    });
+    http.expectOne((req) => req.url.includes('/bank_account_type/get')).flush({
+      STATUS: 'SUCCESS', DATA: [{ ACCOUNT_TYPE_ID: 2, ACCOUNT_TYPE: 'Current Account' }],
+    });
+
+    // Step 1 is saved (seller_onboarding/insert), then the six required documents are chosen.
+    const country = document.createElement('select');
+    country.append(new Option('India', '1'));
+    country.value = '1';
+    page.updateValue('country', { target: country } as unknown as Event);
+    http.expectOne((req) => req.url.endsWith('/state/get')).flush({
+      STATUS: 'SUCCESS', DATA: [{ STATE_ID: 23, STATE_NAME: 'Tamil Nadu' }],
+    });
+    page.values.update((current) => ({
+      ...current,
+      businessName: 'Crestline Industrial Tools', businessType: '1', mobileNumber: '9876543211',
+      city: 'Chennai', gstNumber: '33AAHFG9837H2Z4', registrationNumber: 'REG1001',
+      contactEmail: 'naveen.contact@example.com', sellerName: 'Naveen Prakash', email: 'naveen@example.com',
+      businessAddress: 'Ambattur Industrial Estate', state: '23', pincode: '600058', panNumber: 'AAHFG9837H',
+      contactPersonName: 'Naveen Prakash', contactPersonMobile: '9876543211', userName: 'naveen_seller',
+      userPassword: 'Seller@123',
+    }));
+    page.continue();
+    http.expectOne((req) => req.url.endsWith('/seller_onboarding/insert'))
+      .flush({ STATUS: 'SUCCESS', SELLER_ID: 42, USER_ID: 2 });
+    expect(page.activeStep()).toBe(2);
+    files = Object.fromEntries(
+      Object.keys(REQUIRED_DOCUMENTS).map((name) => [name, new File([name], `Screenshot ${name}.png`, { type: 'image/png' })]),
+    ) as Record<keyof typeof REQUIRED_DOCUMENTS, File>;
+    for (const [name, file] of Object.entries(files)) page.updateDocument(name, file);
+    toasts = [];
+  });
+
+  afterEach(() => http.verify());
+
+  /** The seller_docs/insert body expected for the stored documents. */
+  function expectedInsert(): Record<string, unknown> {
+    return {
+      ...Object.fromEntries(
+        Object.entries(REQUIRED_DOCUMENTS).map(([name, column]) => [
+          column, `documents/${nameOf(files[name as keyof typeof REQUIRED_DOCUMENTS])}`,
+        ]),
+      ),
+      OTHER_SUPPORTING_DOCUMENT: null,
+      SELLER_ID: 42,
+    };
+  }
+
+  it('uploads each document once, then calls seller_docs/insert with their S3 keys and moves on', () => {
+    page.continue();
+    expect(page.isSubmitting()).toBe(true);
+    const uploads = http.match(isUpload);
+    expect(uploads.map((upload) => (upload.request.body as FormData).get('folderName'))).toEqual(
+      Array(6).fill('documents'),
+    );
+    http.expectNone(isInsert); // nothing is saved before every upload has answered
+    for (const upload of uploads) upload.flush(stored(String(uploadedName(upload))));
+
+    const insert = http.expectOne(isInsert);
+    expect(insert.request.method).toBe('POST');
+    expect(insert.request.body).toEqual(expectedInsert());
+    insert.flush({ STATUS: 'SUCCESS', MESSAGE: 'Seller documents uploaded successfully.', DOCUMENT_ID: 17 });
+
+    expect(page.activeStep()).toBe(3);
+    expect(page.isSubmitting()).toBe(false);
+    expect(toasts).toEqual([{ type: 'success', message: 'Seller documents uploaded successfully.' }]);
+
+    // Back to the documents and Next again: no second upload, no second insert.
+    page.goBack();
+    page.continue();
+    http.expectNone(isUpload);
+    http.expectNone(isInsert);
+    expect(page.activeStep()).toBe(3);
+  });
+
+  it('recovers documents stored by an attempt whose answer was lost: the retry inserts instead of failing forever', () => {
+    // First Next: S3 stores the files, but the answers never arrive.
+    page.continue();
+    const firstAttempt = http.match(isUpload);
+    const firstNames = firstAttempt.map(uploadedName);
+    for (const upload of firstAttempt) upload.flush('Bad Gateway', { status: 502, statusText: 'Bad Gateway' });
+    http.expectNone(isInsert);
+    expect(page.activeStep()).toBe(2);
+    expect(page.isSubmitting()).toBe(false);
+    expect(toasts.at(-1)?.type).toBe('error');
+
+    // Next again: the same names are refused as already stored (the toast of the report). They are those stored files.
+    page.continue();
+    const retry = http.match(isUpload);
+    expect(retry.map(uploadedName)).toEqual(firstNames);
+    for (const upload of retry) upload.flush(FILE_EXISTS, { status: 400, statusText: 'Bad Request' });
+
+    const insert = http.expectOne(isInsert);
+    expect(insert.request.body).toEqual(expectedInsert());
+    insert.flush({ STATUS: 'SUCCESS', DOCUMENT_ID: 17 });
+    expect(page.activeStep()).toBe(3);
+    expect(toasts.filter(({ message }) => message.includes('already exists'))).toEqual([]);
+    expect(toasts.at(-1)?.type).toBe('success');
+  });
+
+  it('does not call seller_docs/insert when an upload is refused, and the retry uploads only that document', () => {
+    page.continue();
+    for (const upload of http.match(isUpload)) {
+      const fileName = String(uploadedName(upload));
+      if (fileName === nameOf(files.gstCertificate)) {
+        upload.flush({ success: false, message: 'Only JPG, PNG and WEBP images are allowed.' }, {
+          status: 400, statusText: 'Bad Request',
+        });
+      } else {
+        upload.flush(stored(fileName));
+      }
+    }
+    http.expectNone(isInsert);
+    expect(page.activeStep()).toBe(2);
+    expect(toasts).toEqual([{
+      type: 'error',
+      message: 'The GST Certificate could not be uploaded. Only JPG, PNG and WEBP images are allowed.',
+    }]);
+
+    page.continue();
+    const retry = http.expectOne(isUpload);
+    expect(uploadedName(retry)).toBe(nameOf(files.gstCertificate));
+    retry.flush(stored(nameOf(files.gstCertificate)));
+    http.expectOne(isInsert).flush({ STATUS: 'SUCCESS', DOCUMENT_ID: 17 });
+    expect(page.activeStep()).toBe(3);
+  });
+
+  it('keeps the uploads when seller_docs/insert fails, sends one insert per Next, and retries it without uploading', () => {
+    page.continue();
+    page.continue(); // a second press while saving sends nothing
+    for (const upload of http.match(isUpload)) upload.flush(stored(String(uploadedName(upload))));
+    const failed = http.match(isInsert);
+    expect(failed).toHaveLength(1);
+    failed[0].flush({ STATUS: 'FAILED', MESSAGE: 'Seller documents could not be saved.' });
+    expect(page.activeStep()).toBe(2);
+    expect(toasts).toEqual([{ type: 'error', message: 'Seller documents could not be saved.' }]);
+
+    page.continue();
+    http.expectNone(isUpload);
+    const insert = http.expectOne(isInsert);
+    expect(insert.request.body).toEqual(expectedInsert());
+    insert.flush({ STATUS: 'SUCCESS', DOCUMENT_ID: 17 });
+    expect(page.activeStep()).toBe(3);
   });
 });

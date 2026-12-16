@@ -33,6 +33,17 @@
   letter-spacing: 0.12em;
 }
 
+// CHANGED (new): the logo from Logo Management in place of the wordmark, in its own proportions and rounded like the
+// store logo (a square logo is a circle, a wide one a pill); SELLER CENTER stays under it.
+.seller-portal__brand.has-custom-logo img {
+  display: block;
+  width: auto;
+  max-width: 160px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 999px;
+}
+
 .seller-portal__account {
   display: flex;
   align-items: center;
@@ -70,6 +81,11 @@
 @media (max-width: 760px) {
   .seller-portal__topbar {
     padding: 0 16px;
+  }
+
+  // CHANGED (new): a wide uploaded logo leaves room for the account name and Log out.
+  .seller-portal__brand.has-custom-logo img {
+    max-width: 120px;
   }
 
   .seller-portal__body {

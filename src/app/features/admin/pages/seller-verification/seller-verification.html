@@ -247,21 +247,8 @@
     </dl>
     }
 
-    @if (sellerDecisionState() === 'approved-documents') {
-    <div class="row g-3 mt-1">
-      <div class="col-12 col-sm-6">
-        <label class="seller-dialog__section d-block" for="seller-remarks">Remarks</label>
-        <app-textarea class="seller-remarks" inputId="seller-remarks" name="remarks" size="compact" [rows]="3"
-          placeholder="Enter remarks" [value]="remarks()" [ariaInvalid]="!!remarksError()"
-          [ariaDescribedBy]="remarksError() ? 'seller-remarks-error' : null" (valueInput)="setRemarks($event)" />
-        @if (remarksError()) {
-        <p id="seller-remarks-error" class="seller-dialog__error" role="alert">
-          {{ remarksError() }}
-        </p>
-        }
-      </div>
-    </div>
-    }
+    <!-- CHANGED: the Remarks box shown here with Approve was removed: remarks are entered for a rejection only, in the
+         Reject confirmation popup. -->
     @if (approvedSellerVerificationWarning(); as warning) {
     <section class="seller-decision-confirm" role="alert">
       <h3>Verification needs attention</h3>
@@ -273,32 +260,10 @@
     }
     }
 
-    @if (actionNotice() && decisionScope() !== 'document') {
+    <!-- CHANGED: the seller approval / rejection confirmation is a popup now (below); a notice shows here only while no
+         popup or document preview is open. -->
+    @if (actionNotice() && !pendingDecision() && !previewDocument()) {
     <p class="seller-dialog__notice" role="status">{{ actionNotice() }}</p>
-    }
-    @if (pendingDecision(); as decision) {
-    @if (decisionScope() === 'seller') {
-    <section class="seller-decision-confirm" role="alertdialog" aria-modal="true"
-      aria-labelledby="seller-decision-title">
-      <h3 id="seller-decision-title">
-        Confirm {{ decision === 'approve' ? 'approval' : 'rejection' }}?
-      </h3>
-      <p>
-        {{ decision === 'approve' ? 'Approve this seller?' : 'Reject this seller?' }}
-      </p>
-      <div class="seller-decision-confirm__actions">
-        <app-button variant="outline" size="small" (clicked)="cancelDecision()">Cancel</app-button>
-        <app-button [variant]="decision === 'approve' ? 'accent' : 'outline-danger'" size="small"
-          [disabled]="isSubmitting()" (clicked)="confirmDecision()">
-          {{
-          isSubmitting()
-          ? 'Processing...'
-          : 'Confirm ' + (decision === 'approve' ? 'Approve' : 'Reject')
-          }}
-        </app-button>
-      </div>
-    </section>
-    }
     }
 
     <footer class="seller-dialog__actions">
@@ -342,28 +307,9 @@
       {{ documentSrcFailed(document) ? 'This document could not be loaded. Close the preview and try again.' : 'Loading document…' }}
     </p>
     }
-    @if ((document.status === 'Pending' || document.status === 'Approved') && documentRejectionOpen()) {
-    <div class="seller-document-preview__remarks">
-      <label class="seller-dialog__section d-block" for="seller-preview-remarks">Remarks</label>
-      <app-textarea class="seller-remarks" inputId="seller-preview-remarks" name="remarks" size="compact" [rows]="3"
-        placeholder="Enter remarks" [value]="documentRemarks()" [ariaInvalid]="!!documentRemarksError()"
-        [ariaDescribedBy]="documentRemarksError() ? 'seller-preview-remarks-error' : null"
-        (valueInput)="setDocumentRemarks($event)" />
-      @if (documentRemarksError()) {
-      <p id="seller-preview-remarks-error" class="seller-document-preview__error" role="alert">
-        {{ documentRemarksError() }}
-      </p>
-      }
-      @if (!pendingDecision()) {
-      <div class="seller-document-preview__decision-actions">
-        <app-button variant="outline" size="small" [disabled]="isSubmitting()"
-          (clicked)="cancelDocumentRejection()">Cancel</app-button>
-        <app-button variant="danger" size="small" [disabled]="isSubmitting()"
-          (clicked)="submitDocumentRejection()">Continue to Reject</app-button>
-      </div>
-      }
-    </div>
-    } @else if (document.status === 'Rejected') {
+    <!-- CHANGED: the document approval / rejection confirmation, and the rejection remarks, are in a popup now
+         (below); they used to open inside this preview. -->
+    @if (document.status === 'Rejected') {
     <div class="seller-document-preview__remarks">
       <h3 class="seller-dialog__section">Rejection reason</h3>
       <p class="seller-document-preview__rejection-reason">
@@ -371,47 +317,8 @@
       </p>
     </div>
     }
-    @if (actionNotice() && decisionScope() === 'document') {
+    @if (actionNotice() && !pendingDecision()) {
     <p class="seller-document-preview__notice" role="status">{{ actionNotice() }}</p>
-    }
-    @if (pendingDecision(); as decision) {
-    @if (decisionScope() === 'document') {
-    <section class="seller-document-preview__confirmation" role="alertdialog" aria-modal="true"
-      aria-labelledby="seller-preview-decision-title">
-      <h3 id="seller-preview-decision-title">
-        Confirm {{ decision === 'approve' ? 'approval' : 'rejection' }}?
-      </h3>
-      <p>
-        {{
-        decision === 'approve'
-        ? 'Approve this document?'
-        : 'Reject this document with the reason provided?'
-        }}
-      </p>
-      <div class="seller-document-preview__decision-actions">
-        <app-button variant="outline" size="small" [disabled]="isSubmitting()"
-          (clicked)="cancelDocumentRejection()">Cancel</app-button>
-        <app-button [variant]="decision === 'approve' ? 'success' : 'danger'" size="small" [disabled]="isSubmitting()"
-          (clicked)="confirmDecision()">
-          @if (isSubmitting()) {
-          Processing...
-          } @else if (decision === 'approve') {
-          <svg class="seller-document-preview__decision-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="8" />
-            <path d="m6 10 2.5 2.5L14 7" />
-          </svg>
-          Confirm Approve
-          } @else {
-          <svg class="seller-document-preview__decision-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="8" />
-            <path d="m7 7 6 6m0-6-6 6" />
-          </svg>
-          Confirm Reject
-          }
-        </app-button>
-      </div>
-    </section>
-    }
     }
     <footer class="seller-document-preview__footer">
       <!-- CHANGED: the signed URL for an S3 document. -->
@@ -420,10 +327,7 @@
         Open document in a new tab
       </a>
       }
-      @if (
-      (document.status === 'Pending' || document.status === 'Approved' || document.status === 'Rejected') &&
-      !documentRejectionOpen()
-      ) {
+      @if (document.status === 'Pending' || document.status === 'Approved' || document.status === 'Rejected') {
       <div class="seller-document-preview__decision-actions">
         @if (document.status === 'Pending' || document.status === 'Approved') {
         <app-button class="seller-document-preview__decision seller-document-preview__deny" variant="danger"
@@ -446,6 +350,78 @@
         </app-button>
         }
       </div>
+      }
+    </footer>
+  </section>
+</app-dialog>
+}
+
+<!-- CHANGED (new): the approval / rejection confirmation of the seller (over Seller Details) or of a document (over its
+     preview), as a popup; it used to open inside those dialogs. Only Confirm calls the API; Cancel, × , Esc and the
+     backdrop close it without a request (not while the request runs). A failed request keeps it open with the error. -->
+@if (pendingDecision(); as decision) {
+<app-dialog (closed)="cancelDecision()">
+  <section #decisionDialog class="seller-confirm-dialog" role="alertdialog" aria-modal="true" tabindex="-1"
+    aria-labelledby="seller-confirm-title" aria-describedby="seller-confirm-text"
+    (click)="$event.stopPropagation()" (keydown.escape)="cancelDecision()">
+    <header class="seller-dialog__heading">
+      <h2 id="seller-confirm-title">Confirm {{ decision === 'approve' ? 'approval' : 'rejection' }}?</h2>
+      <button type="button" class="seller-dialog__close" aria-label="Close" [disabled]="isSubmitting()"
+        (click)="cancelDecision()">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="m3.5 3.5 9 9M12.5 3.5l-9 9" />
+        </svg>
+      </button>
+    </header>
+    <p id="seller-confirm-text" class="seller-confirm-dialog__text">{{ decisionMessage() }}</p>
+
+    <!-- CHANGED: Remarks for a rejection only (seller or document), required; never in an approval popup. -->
+    @if (decision === 'deny') {
+    <div class="seller-confirm-dialog__remarks">
+      <label class="seller-dialog__section d-block" for="seller-rejection-remarks">Remarks</label>
+      <app-textarea class="seller-remarks" inputId="seller-rejection-remarks" name="remarks" size="compact" [rows]="3"
+        placeholder="Enter remarks" [value]="rejectionRemarks()" [ariaInvalid]="!!rejectionRemarksError()"
+        [ariaDescribedBy]="rejectionRemarksError() ? 'seller-rejection-remarks-error' : null"
+        (valueInput)="setRejectionRemarks($event)" />
+      @if (rejectionRemarksError()) {
+      <p id="seller-rejection-remarks-error" class="seller-document-preview__error" role="alert">
+        {{ rejectionRemarksError() }}
+      </p>
+      }
+    </div>
+    }
+    @if (actionNotice()) {
+    <p class="seller-confirm-dialog__notice" role="alert">{{ actionNotice() }}</p>
+    }
+
+    <footer class="seller-confirm-dialog__actions">
+      <app-button variant="outline" size="small" [disabled]="isSubmitting()" (clicked)="cancelDecision()">
+        Cancel
+      </app-button>
+      @if (decisionScope() === 'document') {
+      <app-button class="seller-confirm-dialog__confirm" [variant]="decision === 'approve' ? 'success' : 'danger'"
+        size="small" [disabled]="isSubmitting()" (clicked)="confirmDecision()">
+        @if (isSubmitting()) {
+        Processing...
+        } @else if (decision === 'approve') {
+        <svg class="seller-document-preview__decision-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" />
+          <path d="m6 10 2.5 2.5L14 7" />
+        </svg>
+        Confirm Approve
+        } @else {
+        <svg class="seller-document-preview__decision-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" />
+          <path d="m7 7 6 6m0-6-6 6" />
+        </svg>
+        Confirm Reject
+        }
+      </app-button>
+      } @else {
+      <app-button class="seller-confirm-dialog__confirm" [variant]="decision === 'approve' ? 'accent' : 'outline-danger'"
+        size="small" [disabled]="isSubmitting()" (clicked)="confirmDecision()">
+        {{ isSubmitting() ? 'Processing...' : 'Confirm ' + (decision === 'approve' ? 'Approve' : 'Reject') }}
+      </app-button>
       }
     </footer>
   </section>

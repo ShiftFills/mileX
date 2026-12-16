@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AuthService } from '@core/services/auth.service';
+import { MASTER_DATA_CHANNEL, MASTER_DATA_REFRESH_DELAY_MS } from '@core/services/master-data-sync.service';
 import {
   ALL_LOGOS_ID,
   LogoManagementService,
@@ -311,6 +312,119 @@ describe('LogoManagementService active logo', () => {
     expect(service.activeLogo()?.logoUrl).toBe('https://cdn.example.com/organization-logo/two.png');
     service.loadActiveLogo();
     http.expectNone(HOME_URL);
+  });
+});
+
+// CHANGED (new): the Admin / Seller toolbars and Logo Management share one request; a change reaches the other tabs.
+// Node's BroadcastChannel delivers between channels of one process, so a second channel stands for another tab.
+describe('LogoManagementService shared request and other tabs', () => {
+  let service: LogoManagementService;
+  let http: HttpTestingController;
+  let otherTab: BroadcastChannel;
+  let fromService: unknown[];
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const file = new File(['logo-bytes'], 'organization.png', { type: 'image/png' });
+
+  beforeEach(() => {
+    fromService = [];
+    otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+    otherTab.addEventListener('message', (event) => fromService.push((event as MessageEvent).data));
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(LogoManagementService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    otherTab.close();
+  });
+
+  it('sends one logo/get?id=-1&status=1 when the toolbar and the listing ask together', () => {
+    let listed: OrganizationLogo[] = [];
+    service.loadActiveLogo();
+    service.getOrganizationLogos().subscribe((logos) => (listed = logos));
+
+    http.expectOne(HOME_URL).flush({
+      success: true,
+      data: [logo(3), logo(6, { UPDATED_AT: '2026-12-12T14:15:34.000Z' })],
+    });
+    expect(service.activeLogo()?.id).toBe(6);
+    expect(listed.map((item) => item.id)).toEqual([3, 6]);
+
+    // Answered: the next ask is a new request.
+    service.getOrganizationLogos().subscribe();
+    http.expectOne(HOME_URL).flush({ success: true, data: [] });
+  });
+
+  const changes: { name: string; send: () => void; url: string; answer: object }[] = [
+    {
+      name: 'upload',
+      send: () => service.insertLogo(file).subscribe(),
+      url: '/api/logo/insert',
+      answer: { success: true, data: logo(8) },
+    },
+    {
+      name: 'replace',
+      send: () => service.updateLogo(6, file).subscribe(),
+      url: '/api/logo/update/6',
+      answer: { success: true, data: logo(6) },
+    },
+    {
+      name: 'delete',
+      send: () => service.deleteLogo(6).subscribe(),
+      url: '/api/logo/delete/6',
+      answer: { success: true, message: 'Organization logo deleted successfully' },
+    },
+  ];
+  for (const change of changes) {
+    it(`tells the other tabs after a saved ${change.name}, and never shares a listing request sent before it`, async () => {
+      const answers: number[][] = [];
+      service.getOrganizationLogos().subscribe((logos) => answers.push(logos.map((item) => item.id)));
+      change.send();
+      http.expectOne(change.url).flush(change.answer);
+      service.getOrganizationLogos().subscribe((logos) => answers.push(logos.map((item) => item.id)));
+
+      const [before, after] = http.match(HOME_URL);
+      before.flush({ success: true, data: [logo(6)] });
+      after.flush({ success: true, data: [logo(8)] });
+      expect(answers).toEqual([[6], [8]]);
+      await vi.waitFor(() => expect(fromService).toHaveLength(1));
+      expect(fromService[0]).toMatchObject({ type: 'master-data-changed', kinds: ['logos'] });
+    });
+  }
+
+  it('tells no tab about a change the API refused', async () => {
+    service.insertLogo(file).subscribe({ error: () => undefined });
+    http.expectOne('/api/logo/insert').flush({ success: false, message: 'Upload failed' });
+    await wait(50);
+    expect(fromService).toEqual([]);
+  });
+
+  it("reads the logo again when another tab changed one, and sends nothing before this tab showed a logo", async () => {
+    otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+    await wait(MASTER_DATA_REFRESH_DELAY_MS + 100);
+    http.expectNone(HOME_URL);
+
+    service.loadActiveLogo();
+    http.expectOne(HOME_URL).flush({ success: true, data: [logo(3)] });
+    expect(service.activeLogo()?.id).toBe(3);
+
+    otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+    const request = await vi.waitFor(() => http.expectOne(HOME_URL));
+    request.flush({ success: true, data: [logo(3), logo(9, { UPDATED_AT: '2026-12-16T09:00:00.000Z' })] });
+    expect(service.activeLogo()?.id).toBe(9);
+
+    // Deleted there: the default logo here too. Other kinds are not about the logo.
+    otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+    (await vi.waitFor(() => http.expectOne(HOME_URL))).flush({ success: true, count: 0, data: [] });
+    expect(service.activeLogo()).toBeNull();
+    otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['brands'] });
+    await wait(MASTER_DATA_REFRESH_DELAY_MS + 100);
+    http.expectNone(HOME_URL);
+    // A received change is never posted back.
+    expect(fromService).toEqual([]);
   });
 });
 

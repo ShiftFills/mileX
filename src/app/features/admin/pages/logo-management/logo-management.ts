@@ -5,6 +5,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, finalize } from 'rxjs';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
 import { ToastService } from '@core/services/toast.service';
 import { Badge } from '@shared/components/badge/badge';
@@ -104,6 +105,9 @@ export class LogoManagement {
       this.revokePreview();
     });
     this.loadLogos();
+    // CHANGED (new): another tab uploaded, replaced or deleted a logo: the listing is read again quietly (the toolbar's
+    // logo shares that request).
+    onMasterDataChange(['logos'], () => this.loadLogos({ quiet: true }));
   }
 
   protected retryLoad(): void {

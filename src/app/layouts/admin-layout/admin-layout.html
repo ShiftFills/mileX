@@ -1,6 +1,14 @@
 <div class="admin-page">
   <header class="admin-topbar">
-    <a class="admin-brand" routerLink="/" aria-label="MileX home"><span>milex</span></a>
+    <!-- CHANGED: the logo from Logo Management (the newest active logo, as the store header shows it); else the
+         toolbar's own "milex" badge, unchanged. -->
+    <a class="admin-brand" routerLink="/" aria-label="MileX home" [class.has-custom-logo]="!!brandLogo.src()">
+      @if (brandLogo.src(); as logoSrc) {
+        <img [src]="logoSrc" alt="MileX" (error)="brandLogo.failed(logoSrc)" />
+      } @else {
+        <span>milex</span>
+      }
+    </a>
     <!-- CHANGED: the global search (it was a field with no search behind it): a dropdown of the records found, by
          module; a record opens its screen with the search applied. -->
     <app-search-box

@@ -21,6 +21,7 @@ import { Select } from '@shared/components/select/select';
 import { Table, TableCellContext, TableColumn, TableHeaderContext } from '@shared/components/table/table';
 import { ClickOutside } from '@shared/directives/click-outside';
 import { AuthService } from '@core/services/auth.service';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import {
   ProductCatalogService,
   ProductListingFilters,
@@ -407,6 +408,11 @@ export class AllProducts {
     applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategoryLookup();
     this.loadBrandLookup();
+    // CHANGED (new): another tab added, changed or deleted a category or brand: the filter's options are read again.
+    onMasterDataChange(['categories', 'brands'], (changed) => {
+      if (changed.has('categories')) this.loadCategoryLookup({ quiet: true });
+      if (changed.has('brands')) this.loadBrandLookup({ quiet: true });
+    });
     toObservable(this.pageRequest)
       .pipe(
         // CHANGED: compares every request field (page, page size, filters, retry).
@@ -579,11 +585,14 @@ export class AllProducts {
     return lookup.status !== 'success' || lookup.options.length === 0;
   }
 
-  private loadCategoryLookup(): void {
-    this.categoryLookup.set({ status: 'loading', options: [], error: null });
+  // CHANGED: `quiet` (master data changed in another tab) keeps the filter's options on screen while they are read
+  // again; if that read fails, they stay as they were.
+  private loadCategoryLookup({ quiet = false } = {}): void {
+    if (!quiet) this.categoryLookup.set({ status: 'loading', options: [], error: null });
     this.catalog.loadCategories().pipe(
       tap((options) => this.categoryLookup.set({ status: 'success', options, error: null })),
       catchError((error: unknown) => {
+        if (quiet && this.categoryLookup().status === 'success') return EMPTY;
         this.categoryLookup.set({
           status: 'error',
           options: [],
@@ -595,11 +604,13 @@ export class AllProducts {
     ).subscribe();
   }
 
-  private loadBrandLookup(): void {
-    this.brandLookup.set({ status: 'loading', options: [], error: null });
+  // CHANGED: `quiet`, as for loadCategoryLookup.
+  private loadBrandLookup({ quiet = false } = {}): void {
+    if (!quiet) this.brandLookup.set({ status: 'loading', options: [], error: null });
     this.catalog.loadAllBrands().pipe(
       tap((options) => this.brandLookup.set({ status: 'success', options, error: null })),
       catchError((error: unknown) => {
+        if (quiet && this.brandLookup().status === 'success') return EMPTY;
         this.brandLookup.set({
           status: 'error',
           options: [],

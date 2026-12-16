@@ -116,7 +116,7 @@
         </app-button>
       </form>
 
-      <p class="register-legal">By creating an account, you agree to our <a href="#terms">Terms &amp; Conditions</a> and <a href="#privacy">Privacy Policy</a>.</p>
+      <p class="register-legal">By creating an account, you agree to our <a [routerLink]="[]" fragment="terms" queryParamsHandling="preserve">Terms &amp; Conditions</a> and <a [routerLink]="[]" fragment="privacy" queryParamsHandling="preserve">Privacy Policy</a>.</p>
     </div>
   </section>
 </main>

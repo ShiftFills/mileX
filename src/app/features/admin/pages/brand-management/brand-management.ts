@@ -16,6 +16,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, Subscription, catchError, finalize, map, of, switchMap, throwError } from 'rxjs';
+import { MasterDataKind, onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { BRAND_LOGO_FOLDER, S3FileUpload, S3ImageService } from '@core/services/s3-image.service';
@@ -354,6 +355,8 @@ export class BrandManagement {
     applySearchFromUrl((text) => this.applyQuery(text));
     this.loadCategories();
     this.loadBrands();
+    // CHANGED (new): another tab added, changed or deleted a category, subcategory or brand.
+    onMasterDataChange(['categories', 'subcategories', 'brands'], (changed) => this.refreshMasterData(changed));
     // The S3 logo URLs of the brands on screen (one request per distinct key; cached URLs make none).
     effect(() => {
       const brands = this.brands();
@@ -714,16 +717,36 @@ export class BrandManagement {
       });
   }
 
-  private loadCategories(): void {
-    this.categoryLookup.set({ status: 'loading', options: [], error: '' });
+  // CHANGED: `quiet` (master data changed in another tab) keeps the options on screen while they are read again; if
+  // that read fails, they stay as they were.
+  private loadCategories({ quiet = false } = {}): void {
+    if (!quiet) this.categoryLookup.set({ status: 'loading', options: [], error: '' });
     this.catalog
       .loadCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (options) => this.categoryLookup.set({ status: 'success', options, error: '' }),
-        error: (error: unknown) =>
-          this.categoryLookup.set({ status: 'error', options: [], error: this.catalog.getErrorMessage(error) }),
+        error: (error: unknown) => {
+          if (quiet && this.categoryLookup().status === 'success') return;
+          this.categoryLookup.set({ status: 'error', options: [], error: this.catalog.getErrorMessage(error) });
+        },
       });
+  }
+
+  /**
+   * Master data changed in another tab: what this screen shows of it is read again quietly (the table, the filters and
+   * an open form keep their values and options meanwhile). Categories: the category list. Categories or subcategories:
+   * every subcategory list already read. Any of them: the brands (their rows name the category and subcategory), and a
+   * search on screen.
+   */
+  // CHANGED (new)
+  private refreshMasterData(changed: ReadonlySet<MasterDataKind>): void {
+    if (changed.has('categories')) this.loadCategories({ quiet: true });
+    if (changed.has('categories') || changed.has('subcategories')) {
+      for (const categoryId of this.subcategoryLookups().keys()) this.loadSubcategories(categoryId, { refresh: true });
+    }
+    this.loadBrands({ quiet: true });
+    this.refreshSearch();
   }
 
   /**

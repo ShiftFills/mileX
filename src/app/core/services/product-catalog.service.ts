@@ -1,11 +1,13 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, ReplaySubject, catchError, map, shareReplay, tap, throwError } from 'rxjs';
 import { PaginatedResponse, Product, ProductGalleryImage, ProductVariantOption } from '@shared/models';
 import { productImageUrl } from '@shared/utils/product-image-url';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
+import { MasterDataSyncService } from './master-data-sync.service';
 import { isS3ImageKey } from './s3-image.service';
 
 export type ProductCatalogStatus = 'idle' | 'loading' | 'success' | 'error';
@@ -1332,6 +1334,16 @@ export class ProductCatalogService {
   readonly status = this._status.asReadonly();
   readonly error = this._error.asReadonly();
   readonly productsLoaded$ = this.productsLoaded.asObservable();
+
+  constructor() {
+    // CHANGED (new): another tab changed master data: the cached lists go, as after a change made in this tab, so the
+    // next read (and the screens on show, through onMasterDataChange) gets the new ones. Nothing is posted back.
+    inject(MasterDataSyncService).stale$.pipe(takeUntilDestroyed()).subscribe((kind) => {
+      if (kind === 'categories' || kind === 'subcategories') this.invalidateCategoryLookups();
+      else if (kind === 'brands') this.invalidateBrandLookups();
+      else if (kind === 'taxRates') this.invalidateTaxRateLookups();
+    });
+  }
 
   /**
    * The storefront catalog (cart, checkout, wishlist, "You may also like"): `products/get?STATUS=ACTIVE`, active

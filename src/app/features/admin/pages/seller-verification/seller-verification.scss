@@ -161,13 +161,57 @@
     color: var(--color-text-muted);
     font-size: 0.7rem;
   }
+}
+
+// CHANGED (new): the approval / rejection confirmation popup, over Seller Details or the document preview. Sized and
+// framed like the other admin confirmation popups (28rem); its heading and close button are Seller Details' own.
+.seller-confirm-dialog {
+  width: min(100%, 28rem);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+
+  &:focus {
+    outline: none;
+  }
+
+  &__text {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.7rem;
+  }
+
+  &__remarks {
+    margin-top: var(--space-3);
+
+    .seller-dialog__section {
+      margin-top: 0;
+    }
+  }
+
+  &__notice {
+    margin: var(--space-3) 0 0;
+    color: var(--color-danger);
+    font-size: 0.64rem;
+    overflow-wrap: anywhere;
+  }
 
   &__actions {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--space-2);
-    margin-top: var(--space-3);
+    margin-top: var(--space-4);
+  }
+
+  // The buttons keep the size they had inside Seller Details.
+  ::ng-deep .btn.btn-sm {
+    font-size: 0.8rem;
   }
 }
 
@@ -259,27 +303,6 @@
     stroke-width: 1.8;
     stroke-linecap: round;
     stroke-linejoin: round;
-  }
-
-  &__confirmation {
-    margin-top: var(--space-3);
-    padding: var(--space-3);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-bg);
-
-    h3 {
-      margin: 0;
-      color: var(--color-text);
-      font-size: 0.7rem;
-      font-weight: var(--weight-bold);
-    }
-
-    p {
-      margin: var(--space-1) 0 0;
-      color: var(--color-text-muted);
-      font-size: 0.6rem;
-    }
   }
 
   &__error {
@@ -426,6 +449,16 @@
 
   .seller-document-preview {
     padding: var(--space-3);
+  }
+
+  // CHANGED (new): the popup's Cancel and Confirm share its width on phones.
+  .seller-confirm-dialog {
+    padding: var(--space-3);
+  }
+
+  .seller-confirm-dialog__actions app-button {
+    min-width: 0;
+    flex: 1 1 0;
   }
 
   .seller-document-preview__decision-actions {

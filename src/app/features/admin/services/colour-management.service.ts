@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductVariantService } from './product-variant.service';
 
 // CHANGED (new): Admin Colour Management (colours/get, insert, update, delete).
@@ -134,6 +135,8 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
 @Injectable({ providedIn: 'root' })
 export class ColourManagementService {
   private readonly api = inject(ApiService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
   private readonly variants = inject(ProductVariantService);
 
   /** Every colour: GET colours/get?COLOUR_ID=-1, one request for the whole list (the screen pages it). */
@@ -159,7 +162,7 @@ export class ColourManagementService {
     const payload: ColourInsertPayload = { COLOUR_NAME: colourName };
     return this.api.post<unknown>(API_ENDPOINTS.colourManagement.insert, payload).pipe(
       map((response) => mapMutationResponse(response, 'Colour added successfully.', 'The colour could not be added.')),
-      tap(() => this.variants.invalidateLookup('colours')),
+      tap(() => this.coloursChanged()),
     );
   }
 
@@ -173,7 +176,7 @@ export class ColourManagementService {
       map((response) =>
         mapMutationResponse(response, 'Colour updated successfully.', 'The colour could not be updated.'),
       ),
-      tap(() => this.variants.invalidateLookup('colours')),
+      tap(() => this.coloursChanged()),
     );
   }
 
@@ -185,8 +188,18 @@ export class ColourManagementService {
       map((response) =>
         mapMutationResponse(response, 'Colour deleted successfully.', 'The colour could not be deleted.'),
       ),
-      tap(() => this.variants.invalidateLookup('colours')),
+      tap(() => this.coloursChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached colour list goes (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's list).
+  private coloursChanged(): void {
+    this.variants.invalidateLookup('colours');
+    this.masterData.publish('colours');
   }
 
   /** A readable message for a failed request: the API's message when it sends one, else `fallback` (HTTP status). */

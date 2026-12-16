@@ -1,9 +1,10 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map, throwError } from 'rxjs';
+import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 
 // CHANGED (new): Admin Business Type Management (business_type/get, insert, update, delete).
 
@@ -137,12 +138,15 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
 /**
  * Admin Business Type Management. CREATED_BY / UPDATED_BY are the signed-in Admin's user ID (AuthService.userId); with
  * no signed-in user nothing is sent. Seller Onboarding and Seller Verification read business_type/get afresh each time
- * (no cache), so they show the changes the next time they load.
+ * (no cache), so they show the changes the next time they load. Every saved insert, update and delete also tells the
+ * app's other open tabs (MasterDataSyncService), so an open Seller Onboarding form there reads its list again.
  */
 @Injectable({ providedIn: 'root' })
 export class BusinessTypeManagementService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
 
   /** Every business type: GET business_type/get?BUSINESS_TYPE_ID=-1, one request for the whole list (the screen pages it). */
   loadAll(): Observable<BusinessType[]> {
@@ -175,6 +179,7 @@ export class BusinessTypeManagementService {
       map((response) =>
         mapMutationResponse(response, 'Business type added successfully.', 'The business type could not be added.'),
       ),
+      tap(() => this.masterData.publish('businessTypes')),
     );
   }
 
@@ -198,6 +203,7 @@ export class BusinessTypeManagementService {
       map((response) =>
         mapMutationResponse(response, 'Business type updated successfully.', 'The business type could not be updated.'),
       ),
+      tap(() => this.masterData.publish('businessTypes')),
     );
   }
 
@@ -211,6 +217,7 @@ export class BusinessTypeManagementService {
       map((response) =>
         mapMutationResponse(response, 'Business type deleted successfully.', 'The business type could not be deleted.'),
       ),
+      tap(() => this.masterData.publish('businessTypes')),
     );
   }
 

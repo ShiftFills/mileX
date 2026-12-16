@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductVariantService } from './product-variant.service';
 
 // CHANGED (new): Admin Material Management (materials/get, insert, update, delete).
@@ -134,6 +135,8 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
 @Injectable({ providedIn: 'root' })
 export class MaterialManagementService {
   private readonly api = inject(ApiService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
   private readonly variants = inject(ProductVariantService);
 
   /** Every material: GET materials/get?MATERIAL_ID=-1, one request for the whole list (the screen pages it). */
@@ -159,7 +162,7 @@ export class MaterialManagementService {
     const payload: MaterialInsertPayload = { MATERIAL_NAME: materialName };
     return this.api.post<unknown>(API_ENDPOINTS.materialManagement.insert, payload).pipe(
       map((response) => mapMutationResponse(response, 'Material added successfully.', 'The material could not be added.')),
-      tap(() => this.variants.invalidateLookup('materials')),
+      tap(() => this.materialsChanged()),
     );
   }
 
@@ -173,7 +176,7 @@ export class MaterialManagementService {
       map((response) =>
         mapMutationResponse(response, 'Material updated successfully.', 'The material could not be updated.'),
       ),
-      tap(() => this.variants.invalidateLookup('materials')),
+      tap(() => this.materialsChanged()),
     );
   }
 
@@ -185,8 +188,18 @@ export class MaterialManagementService {
       map((response) =>
         mapMutationResponse(response, 'Material deleted successfully.', 'The material could not be deleted.'),
       ),
-      tap(() => this.variants.invalidateLookup('materials')),
+      tap(() => this.materialsChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached material list goes (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's list).
+  private materialsChanged(): void {
+    this.variants.invalidateLookup('materials');
+    this.masterData.publish('materials');
   }
 
   /** A readable message for a failed request: the API's message when it sends one, else `fallback` (HTTP status). */

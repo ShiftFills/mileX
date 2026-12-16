@@ -18,6 +18,7 @@ import { RouterLink } from '@angular/router';
 import { Observable, Subscription, catchError, finalize, of, switchMap, tap, throwError } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { LoadingSpinner } from '@shared';
 import { Alert } from '@shared/components/alert/alert';
@@ -394,6 +395,10 @@ export class HelpSupport {
       this.loadTickets();
       if (this.isCustomer()) this.loadOrderNumbers();
     }
+    // CHANGED (new): another tab added, changed or deleted a category: the request form's list is read again, quietly.
+    onMasterDataChange(['categories'], () => {
+      if (this.categoriesStatus() !== 'loading' && this.canRequest()) this.loadCategories({ quiet: true });
+    });
   }
 
   // ---- FAQ ----
@@ -480,9 +485,13 @@ export class HelpSupport {
     (this.element('help-request-category') ?? this.element('help-request-signin'))?.focus({ preventScroll: true });
   }
 
-  /** all_category/get's categories (cached by ProductCatalogService). */
-  protected loadCategories(): void {
-    this.categoriesStatus.set('loading');
+  /**
+   * all_category/get's categories (cached by ProductCatalogService). `quiet` (categories changed in another tab) keeps
+   * the options on screen while they are read again; if that read fails, they stay as they were.
+   */
+  // CHANGED: `quiet`.
+  protected loadCategories({ quiet = false }: { quiet?: boolean } = {}): void {
+    if (!quiet) this.categoriesStatus.set('loading');
     this.support
       .loadCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -491,7 +500,10 @@ export class HelpSupport {
           this.requestCategories.set(categories);
           this.categoriesStatus.set('ready');
         },
-        error: () => this.categoriesStatus.set('error'),
+        error: () => {
+          if (quiet && this.categoriesStatus() === 'ready') return;
+          this.categoriesStatus.set('error');
+        },
       });
   }
 

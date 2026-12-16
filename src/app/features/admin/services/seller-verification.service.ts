@@ -97,6 +97,9 @@ export interface SellerDecisionPayload {
   SELLER_ID: number;
   DECISION: 'APPROVED' | 'REJECTED';
   UPDATED_BY: number;
+  /** The rejection remarks: required with REJECTED, never sent with APPROVED. */
+  // CHANGED (new): the user's choice, 2026-12-16 (the name seller_verification/get returns the seller's reason under).
+  REJECTION_REASON?: string;
 }
 
 export interface SellerSummary {
@@ -655,11 +658,22 @@ export class SellerVerificationService {
     if (!['APPROVED', 'REJECTED'].includes(payload.DECISION)) {
       throw new RangeError('A valid seller decision is required.');
     }
+    // CHANGED: a rejection carries its remarks (REJECTION_REASON, required, trimmed); an approval is sent as before,
+    // without any remarks.
+    const rejectionReason = payload.REJECTION_REASON?.trim() ?? '';
+    if (payload.DECISION === 'REJECTED' && !rejectionReason) {
+      throw new RangeError('A rejection reason is required.');
+    }
     const updatedBy = this.auth.userId();
     if (updatedBy === undefined) {
       return throwError(() => new Error('A valid authenticated user ID is required to review sellers.'));
     }
-    const request = { ...payload, UPDATED_BY: updatedBy };
+    const request: SellerDecisionPayload = {
+      SELLER_ID: payload.SELLER_ID,
+      DECISION: payload.DECISION,
+      UPDATED_BY: updatedBy,
+      ...(payload.DECISION === 'REJECTED' ? { REJECTION_REASON: rejectionReason } : {}),
+    };
     return this.api
       .put<unknown>(API_ENDPOINTS.sellerVerification.updateDecision, request)
       .pipe(

@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { MASTER_DATA_CHANNEL, MASTER_DATA_REFRESH_DELAY_MS } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { LogoManagementService, MAX_LOGO_FILE_SIZE_BYTES } from '../../services/logo-management.service';
 import { LogoManagement } from './logo-management';
@@ -109,6 +110,31 @@ describe('LogoManagement', () => {
     expect(text(root().querySelector('.logo-card__live'))).toBe('Shown on Home');
     expect(TestBed.inject(LogoManagementService).activeLogo()?.id).toBe(1);
     http.expectNone(LIST_URL);
+  });
+
+  // CHANGED (new): cross-tab logo sync. Node's BroadcastChannel delivers between channels of one process, so a second
+  // channel stands for another tab.
+  it('reads the listing again when another tab changed a logo, in one request shared with the toolbar logo', async () => {
+    const otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+    try {
+      otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['logos'] });
+      const request = await vi.waitFor(() => http.expectOne(LIST_URL), { timeout: MASTER_DATA_REFRESH_DELAY_MS + 1000 });
+      request.flush({
+        success: true,
+        data: [logo(), logo(9, { LOGO_URL: 'https://cdn.example.com/organization-logo/nine.png', UPDATED_AT: '2026-12-16T09:00:00.000Z' })],
+      });
+      fixture.detectChanges();
+
+      const cards = Array.from(root().querySelectorAll('.logo-card'));
+      expect(cards.map((card) => text(card.querySelector('.logo-card__heading')))).toEqual([
+        expect.stringContaining('Logo #1'),
+        expect.stringContaining('Logo #9'),
+      ]);
+      expect(cards.map((card) => card.classList.contains('is-live'))).toEqual([false, true]);
+      expect(TestBed.inject(LogoManagementService).activeLogo()?.id).toBe(9);
+    } finally {
+      otherTab.close();
+    }
   });
 
   // CHANGED (new): id=-1 answers every active logo: each is listed.

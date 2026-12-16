@@ -1,7 +1,12 @@
+import { DOCUMENT } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
+  booleanAttribute,
   computed,
   effect,
   inject,
@@ -34,8 +39,16 @@ export class DocumentPreview {
   readonly src = input<string | null>(null);
   readonly readOnly = input(false);
   readonly title = input.required<string>();
+  /**
+   * Shows a Close button at the end of the toolbar, which emits `closed`. For a screen that shows the preview in place
+   * of its own content (Seller Onboarding); a dialog with its own close button leaves it off.
+   */
+  // CHANGED (new)
+  readonly closable = input(false, { transform: booleanAttribute });
   readonly replaced = output<File>();
   readonly removed = output<void>();
+  // CHANGED (new): Close was pressed (closable only).
+  readonly closed = output<void>();
 
   protected readonly accept = DOCUMENT_ACCEPT;
   protected readonly page = signal(1);
@@ -45,6 +58,11 @@ export class DocumentPreview {
   protected readonly previewError = signal(false);
   private readonly objectUrl = signal<string | null>(null);
   private readonly viewer = viewChild<ElementRef<HTMLElement>>('viewer');
+  // CHANGED (new): fullscreen state and its close (×).
+  private readonly document = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
+  protected readonly fullscreen = signal(false);
+  private readonly exitFullscreenButton = viewChild('exitFullscreen', { read: ElementRef });
 
   protected readonly kind = computed<'pdf' | 'image' | 'unsupported'>(() => {
     const file = this.file();
@@ -78,6 +96,10 @@ export class DocumentPreview {
   protected readonly canZoomIn = computed(() => this.zoom() < ZOOM_MAX);
 
   constructor() {
+    // CHANGED (new): the fullscreen view's close (×) shows while this preview is fullscreen.
+    const onFullscreenChange = (): void => this.syncFullscreen();
+    this.document.addEventListener('fullscreenchange', onFullscreenChange);
+    inject(DestroyRef).onDestroy(() => this.document.removeEventListener('fullscreenchange', onFullscreenChange));
     effect((onCleanup) => {
       const file = this.file();
       this.src();
@@ -133,6 +155,25 @@ export class DocumentPreview {
 
   protected openFullscreen(): void {
     void this.viewer()?.nativeElement.requestFullscreen?.();
+  }
+
+  /** The fullscreen view's close (×): back to the preview (the same as the browser's Esc). */
+  // CHANGED (new)
+  protected closeFullscreen(): void {
+    if (this.document.fullscreenElement) this.document.exitFullscreen?.()?.catch(() => undefined);
+  }
+
+  /** Follows the browser's fullscreen state; on entering it, keyboard focus moves to the close (×). */
+  // CHANGED (new)
+  private syncFullscreen(): void {
+    const viewer = this.viewer()?.nativeElement;
+    const fullscreen = !!viewer && this.document.fullscreenElement === viewer;
+    this.fullscreen.set(fullscreen);
+    if (fullscreen) {
+      afterNextRender(() => this.exitFullscreenButton()?.nativeElement.querySelector('button')?.focus(), {
+        injector: this.injector,
+      });
+    }
   }
 
   protected onReplace(event: Event): void {

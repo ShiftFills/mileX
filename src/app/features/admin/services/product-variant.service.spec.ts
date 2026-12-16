@@ -1,7 +1,9 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
+import { MASTER_DATA_CHANNEL, MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductVariant, ProductVariantInsertPayload, ProductVariantInsertResult, ProductVariantService, VariantImage } from './product-variant.service';
 
 /** One row of product_variant/get, shaped like the sample response; `overrides` change single fields. */
@@ -690,5 +692,49 @@ describe('ProductVariantService.replaceVariantMedia', () => {
       new RangeError('Product ID must be a positive safe integer.'),
     ]);
     http.expectNone(() => true);
+  });
+});
+
+// CHANGED (new): cross-tab master data synchronization.
+describe('ProductVariantService lookups changed in another tab', () => {
+  let service: ProductVariantService;
+  let http: HttpTestingController;
+  let otherTab: BroadcastChannel;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(ProductVariantService);
+    http = TestBed.inject(HttpTestingController);
+    otherTab = new BroadcastChannel(MASTER_DATA_CHANNEL);
+  });
+
+  afterEach(() => {
+    otherTab.close();
+    http.verify();
+  });
+
+  const LOOKUP_URLS = ['/colours/get', '/sizes/get', '/materials/get'];
+  const readAll = (): string[] => {
+    for (const lookup of ['colours', 'sizes', 'materials'] as const) service.loadLookup(lookup).subscribe();
+    return http
+      .match((request) => LOOKUP_URLS.some((url) => request.url.endsWith(url)))
+      .map((request) => {
+        request.flush({ status: 'SUCCESS', data: [] });
+        return LOOKUP_URLS.find((url) => request.request.url.endsWith(url)) ?? '';
+      })
+      .sort();
+  };
+
+  it('drops the cached list another tab changed, keeping the others', async () => {
+    expect(readAll()).toHaveLength(3);
+    expect(readAll()).toEqual([]);
+
+    const heard = firstValueFrom(TestBed.inject(MasterDataSyncService).stale$);
+    otherTab.postMessage({ type: 'master-data-changed', source: 'another-tab', kinds: ['sizes'] });
+    await heard;
+
+    expect(readAll()).toEqual(['/sizes/get']);
   });
 });

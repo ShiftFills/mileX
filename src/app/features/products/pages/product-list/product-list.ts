@@ -10,6 +10,7 @@ import { Pagination } from '@shared/components/pagination/pagination';
 import { SearchBox } from '@shared/components/search-box/search-box';
 import { Select } from '@shared/components/select/select';
 import { APP_ROUTES } from '@core/constants/app-routes';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { PRODUCT_FALLBACK_IMAGE, ProductLookupOption } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
@@ -159,6 +160,10 @@ export class ProductList {
 
   constructor() {
     this.loadCategories();
+    // CHANGED (new): another tab added, changed or deleted a category: the filter's list is read again, quietly.
+    onMasterDataChange(['categories'], () => {
+      if (this.categoriesStatus() !== 'loading') this.loadCategories({ quiet: true });
+    });
     // CHANGED (new): a signed-in customer's saved items fill their hearts (one wishlist/get read per session).
     this.wishlist.sync();
     // Resolve each result's own S3 key. The API's static fallback imageUrl is only for products without an image.
@@ -349,20 +354,27 @@ export class ProductList {
     this.loadCategories();
   }
 
-  private loadCategories(): void {
-    this.categoriesStatus.set('loading');
-    this.categoriesError.set(null);
+  // CHANGED: `quiet` (categories changed in another tab) keeps the filter's categories on screen while they are read
+  // again; if that read fails, they stay as they were.
+  // CHANGED: ends with the page's DestroyRef (takeUntilDestroyed() worked only from the constructor).
+  private loadCategories({ quiet = false } = {}): void {
+    if (!quiet) {
+      this.categoriesStatus.set('loading');
+      this.categoriesError.set(null);
+    }
     this.productService.loadCategories().pipe(
       tap((categories) => {
         this.categories.set(categories);
+        this.categoriesError.set(null);
         this.categoriesStatus.set('success');
       }),
       catchError((error: unknown) => {
+        if (quiet && this.categoriesStatus() === 'success') return EMPTY;
         this.categoriesError.set(this.productService.getErrorMessage(error));
         this.categoriesStatus.set('error');
         return EMPTY;
       }),
-      takeUntilDestroyed(),
+      takeUntilDestroyed(this.destroyRef),
     ).subscribe();
   }
 

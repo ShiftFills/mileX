@@ -2,8 +2,9 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { Subject, of, throwError } from 'rxjs';
+import { Subject, filter, of, throwError } from 'rxjs';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataKind, MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductCatalogService, ProductLookupOption } from '@core/services/product-catalog.service';
 import { S3ImageService } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
@@ -954,5 +955,142 @@ describe('AddProduct Pricing & Inventory validation', () => {
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:front.png');
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:demo.mp4');
     });
+  });
+});
+
+// CHANGED (new): cross-tab master data synchronization (MasterDataSyncService itself has its own spec).
+describe('AddProduct master data changed in another tab', () => {
+  let fixture: ComponentFixture<AddProduct>;
+  let changes: Subject<ReadonlySet<MasterDataKind>>;
+  let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
+  let productCatalog: {
+    loadCategories: ReturnType<typeof vi.fn>;
+    loadSubCategories: ReturnType<typeof vi.fn>;
+    loadBrands: ReturnType<typeof vi.fn>;
+    loadTaxRates: ReturnType<typeof vi.fn>;
+    getErrorMessage: ReturnType<typeof vi.fn>;
+  };
+  type LookupState = { status: string; options: ProductLookupOption[]; error: string | null };
+  let form: {
+    updateCategory(event: Event): void;
+    updateSubcategory(event: Event): void;
+    valueFor(name: string): string;
+    categoryLookup(): LookupState;
+    subcategoryLookup(): LookupState;
+    brandLookup(): LookupState;
+    taxRateLookup(): LookupState;
+  };
+  const select = (id: string) => {
+    const element = document.createElement('select');
+    Object.defineProperty(element, 'value', { value: id });
+    return { target: element } as unknown as Event;
+  };
+  const changedInAnotherTab = (...kinds: MasterDataKind[]) => changes.next(new Set(kinds));
+
+  beforeEach(async () => {
+    changes = new Subject();
+    toast = { showError: vi.fn(), showSuccess: vi.fn() };
+    productCatalog = {
+      loadCategories: vi.fn(() => of([{ id: '1', label: 'Electronics' }])),
+      loadSubCategories: vi.fn(() => of([{ id: '11', label: 'Phones' }])),
+      loadBrands: vi.fn(() => of([{ id: '3', label: 'Samsung' }])),
+      loadTaxRates: vi.fn(() => of([{ id: '4', label: '18%' }])),
+      getErrorMessage: vi.fn(() => 'Lookup failed'),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AddProduct],
+      providers: [
+        { provide: AuthService, useValue: { user: signal({ userType: 'ADMIN' }) } },
+        { provide: ProductCatalogService, useValue: productCatalog },
+        { provide: SellerOnboardingService, useValue: { getSellerIdIfSeller: vi.fn(() => of(undefined)) } },
+        { provide: ToastService, useValue: toast },
+        { provide: Router, useValue: { navigateByUrl: vi.fn() } },
+        { provide: S3ImageService, useValue: {} },
+        {
+          provide: MasterDataSyncService,
+          useValue: {
+            changes: (...kinds: MasterDataKind[]) =>
+              changes.pipe(filter((changed) => kinds.some((kind) => changed.has(kind)))),
+          },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AddProduct);
+    form = fixture.componentInstance as unknown as typeof form;
+    fixture.detectChanges();
+    form.updateCategory(select('1'));
+    form.updateSubcategory(select('11'));
+    for (const load of Object.values(productCatalog)) load.mockClear();
+  });
+
+  it('shows a subcategory added in another tab, keeping the list usable and the choices made while it is read', () => {
+    const answer = new Subject<ProductLookupOption[]>();
+    productCatalog.loadSubCategories.mockReturnValue(answer);
+
+    changedInAnotherTab('subcategories');
+
+    expect(productCatalog.loadSubCategories).toHaveBeenCalledExactlyOnceWith('1');
+    expect(form.subcategoryLookup()).toEqual({ status: 'success', options: [{ id: '11', label: 'Phones' }], error: null });
+    answer.next([{ id: '11', label: 'Phones' }, { id: '12', label: 'Tablets' }]);
+
+    expect(form.subcategoryLookup()).toEqual({
+      status: 'success', options: [{ id: '11', label: 'Phones' }, { id: '12', label: 'Tablets' }], error: null,
+    });
+    expect(form.valueFor('category')).toBe('1');
+    expect(form.valueFor('subcategory')).toBe('11');
+    expect(productCatalog.loadCategories).not.toHaveBeenCalled();
+    expect(productCatalog.loadBrands).not.toHaveBeenCalled();
+    expect(productCatalog.loadTaxRates).not.toHaveBeenCalled();
+  });
+
+  it('drops a subcategory deleted in another tab from the list', () => {
+    productCatalog.loadSubCategories.mockReturnValue(of([]));
+
+    changedInAnotherTab('subcategories');
+
+    expect(form.subcategoryLookup()).toEqual({ status: 'success', options: [], error: null });
+  });
+
+  it('reads again only the lists another tab changed: categories, brands, tax rates', () => {
+    productCatalog.loadCategories.mockReturnValue(of([{ id: '1', label: 'Electronics & Gadgets' }]));
+    productCatalog.loadBrands.mockReturnValue(of([{ id: '3', label: 'Samsung' }, { id: '5', label: 'Sony' }]));
+    productCatalog.loadTaxRates.mockReturnValue(of([{ id: '6', label: '5%' }]));
+
+    changedInAnotherTab('categories');
+    expect(productCatalog.loadCategories).toHaveBeenCalledOnce();
+    expect(productCatalog.loadSubCategories).toHaveBeenCalledExactlyOnceWith('1');
+    expect(productCatalog.loadBrands).not.toHaveBeenCalled();
+    expect(form.categoryLookup().options).toEqual([{ id: '1', label: 'Electronics & Gadgets' }]);
+
+    changedInAnotherTab('brands');
+    expect(productCatalog.loadBrands).toHaveBeenCalledExactlyOnceWith('1', '11');
+    expect(form.brandLookup().options).toEqual([{ id: '3', label: 'Samsung' }, { id: '5', label: 'Sony' }]);
+
+    changedInAnotherTab('taxRates');
+    expect(productCatalog.loadTaxRates).toHaveBeenCalledOnce();
+    expect(form.taxRateLookup().options).toEqual([{ id: '6', label: '5%' }]);
+
+    changedInAnotherTab('colours', 'businessTypes');
+    expect(productCatalog.loadCategories).toHaveBeenCalledOnce();
+    expect(productCatalog.loadSubCategories).toHaveBeenCalledOnce();
+    expect(productCatalog.loadBrands).toHaveBeenCalledOnce();
+    expect(productCatalog.loadTaxRates).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the list on screen, with no error toast, when reading it again fails', () => {
+    productCatalog.loadSubCategories.mockReturnValue(throwError(() => new Error('Network down')));
+
+    changedInAnotherTab('subcategories');
+
+    expect(form.subcategoryLookup()).toEqual({ status: 'success', options: [{ id: '11', label: 'Phones' }], error: null });
+    expect(toast.showError).not.toHaveBeenCalled();
+  });
+
+  it('stops listening when the form closes', () => {
+    fixture.destroy();
+
+    changedInAnotherTab('categories', 'subcategories', 'brands', 'taxRates');
+
+    for (const load of Object.values(productCatalog)) expect(load).not.toHaveBeenCalled();
   });
 });

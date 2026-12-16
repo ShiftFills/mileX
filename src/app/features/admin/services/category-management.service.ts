@@ -4,6 +4,7 @@ import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { isS3ImageKey } from '@core/services/s3-image.service';
 
@@ -217,6 +218,8 @@ export class CategoryManagementService {
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
   private readonly catalog = inject(ProductCatalogService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
 
   /**
    * Every category (parents and subcategories, Active and Inactive), for the Admin listing:
@@ -244,7 +247,7 @@ export class CategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Category added successfully.', 'The category could not be added.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.categoriesChanged()),
     );
   }
 
@@ -267,7 +270,7 @@ export class CategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Category updated successfully.', 'The category could not be updated.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.categoriesChanged()),
     );
   }
 
@@ -280,8 +283,18 @@ export class CategoryManagementService {
       map((response) =>
         mapMutationResponse(response, 'Category deleted successfully.', 'The category could not be deleted.'),
       ),
-      tap(() => this.catalog.invalidateCategoryLookups()),
+      tap(() => this.categoriesChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached category lists go (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's lists).
+  private categoriesChanged(): void {
+    this.catalog.invalidateCategoryLookups();
+    this.masterData.publish('categories');
   }
 
   /** A readable message for a failed category request: the API's message when it sends one. */

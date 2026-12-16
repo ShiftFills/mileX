@@ -4,6 +4,7 @@ import {
   PreloadAllModules,
   provideRouter,
   withComponentInputBinding,
+  withHashLocation,
   withInMemoryScrolling,
   withPreloading,
 } from '@angular/router';
@@ -20,6 +21,9 @@ export const appConfig: ApplicationConfig = {
       withComponentInputBinding(), // route params -> component inputs (e.g. :id)
       withInMemoryScrolling({ scrollPositionRestoration: 'enabled' }),
       withPreloading(PreloadAllModules),
+      // CHANGED (new): hash URLs (/milex/#/admin/dashboard). The server only ever serves /milex/ (index.html), so a
+      // refresh or a direct link opens the same screen without any server rewrite rule.
+      withHashLocation(),
     ),
     provideDemoSession(),
     provideHttpClient(withFetch(), withInterceptors([authInterceptor, errorInterceptor])),

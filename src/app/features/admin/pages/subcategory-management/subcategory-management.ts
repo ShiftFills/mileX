@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, finalize } from 'rxjs';
+import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import { ToastService } from '@core/services/toast.service';
 import { Badge } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
@@ -211,6 +212,13 @@ export class SubcategoryManagement {
   constructor() {
     this.loadCategories();
     this.loadSubcategories();
+    // CHANGED (new): another tab added, changed or deleted a category or subcategory: the lists are read again quietly
+    // (the table, filters and an open form keep their values meanwhile). A category change also reads the table again,
+    // whose rows name their category.
+    onMasterDataChange(['categories', 'subcategories'], (changed) => {
+      if (changed.has('categories')) this.loadCategories({ quiet: true });
+      this.loadSubcategories({ quiet: true });
+    });
   }
 
   // ---- Lookups and list ----
@@ -398,19 +406,27 @@ export class SubcategoryManagement {
       });
   }
 
-  /** The categories (the Category Listing API, admincat): the form's Category list and the filter. */
-  private loadCategories(): void {
-    this.categoryStatus.set('loading');
-    this.categoryError.set('');
+  /**
+   * The categories (the Category Listing API, admincat): the form's Category list and the filter. `quiet` (master
+   * data changed in another tab) keeps the options on screen while they are read again; if that read fails, they stay.
+   */
+  // CHANGED: `quiet`.
+  private loadCategories({ quiet = false } = {}): void {
+    if (!quiet) {
+      this.categoryStatus.set('loading');
+      this.categoryError.set('');
+    }
     this.categoryService
       .loadAll()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (categories) => {
           this.categories.set(categories);
+          this.categoryError.set('');
           this.categoryStatus.set('success');
         },
         error: (error: unknown) => {
+          if (quiet && this.categoryStatus() === 'success') return;
           this.categories.set([]);
           this.categoryError.set(this.categoryService.getErrorMessage(error, 'Categories could not be loaded.'));
           this.categoryStatus.set('error');

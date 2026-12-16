@@ -5,6 +5,7 @@ import { API_BASE_URL } from '@core/config/api.config';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
 import { AuthService } from '@core/services/auth.service';
+import { MasterDataSyncService } from '@core/services/master-data-sync.service';
 import { ProductVariantService } from './product-variant.service';
 
 // CHANGED (new): Admin Size Management (sizes/get, insert, update, delete).
@@ -151,6 +152,8 @@ function mapMutationResponse(response: unknown, fallback: string, failure: strin
 @Injectable({ providedIn: 'root' })
 export class SizeManagementService {
   private readonly api = inject(ApiService);
+  // CHANGED (new)
+  private readonly masterData = inject(MasterDataSyncService);
   private readonly variants = inject(ProductVariantService);
   // CHANGED (new): for loadActiveSizes, which goes around the app's interceptors.
   private readonly auth = inject(AuthService);
@@ -198,7 +201,7 @@ export class SizeManagementService {
     const payload: SizeInsertPayload = { SIZE_NAME: sizeName };
     return this.api.post<unknown>(API_ENDPOINTS.sizeManagement.insert, payload).pipe(
       map((response) => mapMutationResponse(response, 'Size added successfully.', 'The size could not be added.')),
-      tap(() => this.variants.invalidateLookup('sizes')),
+      tap(() => this.sizesChanged()),
     );
   }
 
@@ -212,7 +215,7 @@ export class SizeManagementService {
       map((response) =>
         mapMutationResponse(response, 'Size updated successfully.', 'The size could not be updated.'),
       ),
-      tap(() => this.variants.invalidateLookup('sizes')),
+      tap(() => this.sizesChanged()),
     );
   }
 
@@ -224,8 +227,18 @@ export class SizeManagementService {
       map((response) =>
         mapMutationResponse(response, 'Size deleted successfully.', 'The size could not be deleted.'),
       ),
-      tap(() => this.variants.invalidateLookup('sizes')),
+      tap(() => this.sizesChanged()),
     );
+  }
+
+  /**
+   * After a saved insert, update or delete: this tab's cached size list goes (as before), and the app's other open
+   * tabs are told (MasterDataSyncService), so their dropdowns show the change without a reload.
+   */
+  // CHANGED (new): also tells the other tabs (it only dropped this tab's list).
+  private sizesChanged(): void {
+    this.variants.invalidateLookup('sizes');
+    this.masterData.publish('sizes');
   }
 
   /** A readable message for a failed request: the API's message when it sends one, else `fallback` (HTTP status). */

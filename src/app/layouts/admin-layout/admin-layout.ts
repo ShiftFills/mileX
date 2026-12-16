@@ -4,6 +4,7 @@ import { Router, RouterLink, RouterOutlet } from '@angular/router';
 import { Subject, map } from 'rxjs';
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
+import { ProductImageDisplayService } from '@core/services/product-image-display.service';
 import {
   MIN_SEARCH_LENGTH, SearchModule, SearchRecord, SearchResults, SearchService, moduleRecords,
 } from '@core/services/search.service';
@@ -13,6 +14,7 @@ import {
 import { ClickOutside } from '@shared/directives/click-outside';
 import { IDLE_SEARCH, SEARCH_QUERY_PARAM, SearchState, searchState } from '@shared/utils/search-state';
 import { Sidebar, SidebarLink } from '../components/sidebar/sidebar';
+import { BrandLogoDisplay } from '../services/brand-logo-display.service';
 
 // ---- CHANGED (new): the header's global search ----
 
@@ -61,10 +63,19 @@ function resultKey({ record }: HeaderSearchResult): string {
   templateUrl: './admin-layout.html',
   styleUrl: './admin-layout.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // CHANGED (new): the toolbar logo, as the store header shows it (BrandLogoDisplay signs an S3 key through
+  // ProductImageDisplayService). Every page that shows images provides its own ProductImageDisplayService.
+  providers: [ProductImageDisplayService, BrandLogoDisplay],
 })
 export class AdminLayout {
   // CHANGED (new): AuthService is injected so the sidebar menu can depend on the user's role.
   private readonly auth = inject(AuthService);
+  /**
+   * The logo from Logo Management (the newest active logo), for Admin and Seller logins alike; null keeps the toolbar's
+   * own "milex" badge (no active logo, not loaded yet, logo/get failed, or its image cannot be displayed).
+   */
+  // CHANGED (new): the user's request; shared with the store header, footer and the Seller Center toolbar.
+  protected readonly brandLogo = inject(BrandLogoDisplay);
   private readonly router = inject(Router);
   // CHANGED (new)
   private readonly searchService = inject(SearchService);
