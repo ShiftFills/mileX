@@ -32,3 +32,37 @@ export const APP_ROUTES = {
  * authentication and role-based redirects are unchanged.
  */
 export const SELLER_LOGIN_QUERY = { audience: 'seller' } as const;
+
+/**
+ * Areas whose pages only make sense for a signed-in user. A 401 while the user is on one of
+ * these sends them to Login; a 401 on a public page (Home, products, cart...) never does.
+ */
+// CHANGED: moved here from the error interceptor (unchanged), so the session keeper uses the same list.
+export const PROTECTED_AREAS = ['/admin', '/seller', '/account', '/checkout', '/orders', '/refund'] as const;
+
+export function isProtectedUrl(url: string): boolean {
+  const path = url.split(/[?#]/)[0];
+  return PROTECTED_AREAS.some((area) => path === area || path.startsWith(`${area}/`));
+}
+
+/** True for the Login page, with or without query parameters. */
+// CHANGED (new)
+export function isLoginUrl(url: string): boolean {
+  return url.split(/[?#]/)[0] === APP_ROUTES.login;
+}
+
+/**
+ * Where a user goes once signed in: an Admin to the Admin dashboard, a Seller to All Products, anyone else to the page
+ * that sent them to Login (`returnUrl`, an app path only) or Home.
+ */
+// CHANGED (new): Login's own rule, moved here.
+export function landingAfterSignIn(userType: string | undefined, returnUrl: string | null | undefined): string {
+  switch (userType?.trim().toUpperCase()) {
+    case 'ADMIN':
+      return APP_ROUTES.adminDashboard;
+    case 'SELLER':
+      return APP_ROUTES.allProducts;
+    default:
+      return returnUrl?.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : APP_ROUTES.home;
+  }
+}

@@ -1,11 +1,29 @@
+import { DOCUMENT } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Injectable, computed, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
-import { APP_ROUTES } from '@core/constants/app-routes';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { Product, WishlistAction, WishlistItem, WishlistPage } from '@shared/models';
-import { EMPTY, Observable, expand, finalize, map, tap, throwError } from 'rxjs';
+import {
+  EMPTY,
+  Observable,
+  catchError,
+  concatMap,
+  defer,
+  expand,
+  filter,
+  finalize,
+  from,
+  map,
+  of,
+  reduce,
+  shareReplay,
+  switchMap,
+  tap,
+  throwError,
+  toArray,
+} from 'rxjs';
 import { ApiService } from './api.service';
 import { AuthService } from './auth.service';
 import { ProductCatalogService, mapProduct } from './product-catalog.service';
@@ -24,6 +42,27 @@ const NO_KEYS: ReadonlySet<string> = new Set();
 /** The products a heart can be for. */
 // CHANGED: only the ID (the product's variant fields no longer pick a default variant).
 type HeartProduct = Pick<Product, 'id'>;
+
+/**
+ * One wishlist item saved on this device by a guest (a heart tapped without signing in): its PRODUCT_ID and
+ * PRODUCT_VARIANT_ID, null for the main product, as a customer's wishlist item.
+ */
+// CHANGED (new): the device wishlist kept product IDs only, so a guest could not save a variant.
+export interface DeviceWishlistItem {
+  productId: number;
+  variantId: number | null;
+}
+
+/** What moving the device wishlist into the signed-in customer's wishlist did (mergeDeviceItems). */
+// CHANGED (new)
+export interface WishlistMergeResult {
+  /** Added with wishlist/manage ADD, then removed from this device. */
+  added: DeviceWishlistItem[];
+  /** Already in the customer's wishlist: removed from this device, nothing sent. */
+  alreadySaved: DeviceWishlistItem[];
+  /** The ADD failed: kept on this device (listed under "Saved on this device"), tried again later. */
+  failed: (DeviceWishlistItem & { error: unknown })[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -65,6 +104,27 @@ function itemKey(productId: string | number, variantId: number | null): string {
 // products/get row's VARIANT_ID) when no variant was selected.
 function heartVariant(variantId: string | number | null | undefined): number | null | undefined {
   return variantId === null || variantId === undefined ? null : positiveId(variantId);
+}
+
+/**
+ * How a device item is kept in STORAGE_KEYS.wishlist: "<PRODUCT_ID>" for the main product (the form the device
+ * wishlist always used, so items saved before are still read), "<PRODUCT_ID>:<PRODUCT_VARIANT_ID>" for a variant.
+ */
+// CHANGED (new)
+function storedDeviceItem({ productId, variantId }: DeviceWishlistItem): string {
+  return variantId === null ? String(productId) : `${productId}:${variantId}`;
+}
+
+/** A stored device item (storedDeviceItem), or undefined for anything else. */
+// CHANGED (new)
+function parseDeviceItem(value: unknown): DeviceWishlistItem | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
+  const match = /^\s*(\d+)\s*(?::\s*(\d*)\s*)?$/.exec(String(value));
+  const productId = match ? positiveId(match[1]) : undefined;
+  if (!match || productId === undefined) return undefined;
+  if (!match[2]) return { productId, variantId: null };
+  const variantId = positiveId(match[2]);
+  return variantId === undefined ? undefined : { productId, variantId };
 }
 
 /** True for a `status` / `success` value that reports success (true, 1, 200, "SUCCESS", …). */
@@ -195,9 +255,14 @@ function assertManaged(response: unknown, productId: number, variantId: number |
  *   wishlist/manage adds or removes one (ACTION "ADD" / "REMOVE"); GET wishlist/get lists them a page at a time.
  *   Which items are saved is kept here (`has`), from wishlist/get and from every successful add or remove, so all
  *   hearts stay in step without asking the API again.
- * - Signed-out visitors: a heart sends them to Login. Product IDs saved on this device earlier (`products`, `toggle`)
- *   are still shown, and can be removed, on the Wishlist screen; a visitor's hearts show them filled.
+ * - Guests (signed out): the device wishlist (STORAGE_KEYS.wishlist, this browser's localStorage). A heart saves or
+ *   removes what it is for (the selected variant, else the main product) there, without signing in; the Wishlist
+ *   screen lists those items (`deviceItems`). Once a customer signs in, they are added to that customer's wishlist
+ *   (mergeDeviceItems; an item already in it is not added again) and leave the device, each only after it was added.
+ *   Signing out clears the device wishlist (AuthService), so the next person on this browser never gets them.
  */
+// CHANGED: guests save on this device (a heart sent them to Login), with the variant, and the items move into the
+// customer's wishlist after sign-in.
 @Injectable({ providedIn: 'root' })
 export class WishlistService {
   private readonly api = inject(ApiService);
@@ -205,14 +270,50 @@ export class WishlistService {
   private readonly catalog = inject(ProductCatalogService);
   private readonly auth = inject(AuthService);
   private readonly toast = inject(ToastService);
-  private readonly router = inject(Router);
-  private readonly productIds = signal(this.readProductIds());
+  // CHANGED: the items saved on this device, with their variant (it was their product IDs).
+  private readonly deviceEntries = signal<readonly DeviceWishlistItem[]>(this.readDeviceItems());
+  private readonly deviceKeys = computed(
+    () => new Set(this.deviceEntries().map((item) => itemKey(item.productId, item.variantId))),
+  );
   /** The saved items (PRODUCT_ID:PRODUCT_VARIANT_ID keys) and the customer they belong to. */
   private readonly saved = signal<{ customerId: number; keys: ReadonlySet<string> } | null>(null);
   /** Products whose heart request is in flight (one at a time per product). */
   private readonly pendingIds = signal<ReadonlySet<string>>(new Set());
   /** The customer whose whole wishlist was read for the hearts (once per signed-in customer). */
   private syncedCustomerId: number | null = null;
+  /** The move of the device wishlist into the customer's wishlist, while it runs (shared by its callers). */
+  // CHANGED (new)
+  private merging: Observable<WishlistMergeResult> | null = null;
+  /** The session (AuthService.sessionVersion) whose hearts already tried that move (sync tries it once per session). */
+  // CHANGED (new)
+  private mergedSession: number | null = null;
+
+  // CHANGED (new): keeps the device wishlist in step with the browser's storage, and moves it after a login.
+  constructor() {
+    // Another tab saved, removed or moved items (localStorage is shared by the tabs).
+    const view = inject(DOCUMENT).defaultView;
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === STORAGE_KEYS.wishlist) this.reloadDeviceItems();
+    };
+    view?.addEventListener('storage', onStorage);
+    inject(DestroyRef).onDestroy(() => view?.removeEventListener('storage', onStorage));
+    // Sign-in or sign-out in this tab: AuthService may have cleared the device wishlist (another account's, or at
+    // sign-out).
+    effect(() => {
+      this.auth.identity();
+      untracked(() => this.reloadDeviceItems());
+    });
+    // A login in this tab (each tab signs in on its own, so two tabs never move the same items): what the
+    // guest saved goes into the customer's wishlist at once. Failures stay on this device; the Wishlist screen shows them.
+    this.auth.sessionEvents
+      .pipe(
+        filter((event) => event.type === 'login'),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => {
+        if (this.isCustomer() && this.deviceEntries().length) this.mergeDeviceItems().subscribe({ error: () => undefined });
+      });
+  }
 
   /** True for a signed-in customer: the hearts use the server wishlist. */
   private readonly isCustomer = computed(
@@ -225,27 +326,41 @@ export class WishlistService {
     return saved && this.isCustomer() && saved.customerId === this.auth.customerId() ? saved.keys : NO_KEYS;
   });
 
-  /** Products saved on this device (the Wishlist screen's "Saved on this device" list, and guests). */
-  readonly products = computed(() => {
-    const savedIds = new Set(this.productIds());
-    return this.catalog.products().filter((product) => savedIds.has(product.id));
+  /**
+   * The items saved on this device whose product the catalog lists (products/get, loaded by the Wishlist screen), in
+   * the order they were saved, each with that catalog product: the guest's wishlist, and a customer's "Saved on this
+   * device" items that could not be added to their wishlist yet.
+   */
+  // CHANGED: each saved item, the main product or a variant (it was the catalog products whose IDs were saved).
+  readonly deviceItems = computed<WishlistItem[]>(() => {
+    const products = new Map(this.catalog.products().map((product) => [product.id, product] as const));
+    return this.deviceEntries().flatMap(({ productId, variantId }) => {
+      const product = products.get(String(productId));
+      return product ? [{ productId, variantId, product }] : [];
+    });
   });
 
+  /** True while items are saved on this device. */
+  // CHANGED (new)
+  readonly hasDeviceItems = computed(() => this.deviceEntries().length > 0);
+
   /**
-   * A filled heart. Customers: what the heart is for is in their wishlist: the variant `variantId`, or the main
-   * product without one (a product card's heart). Another saved variant of the product, or the main product for a
-   * variant, does not fill it. Guests: the product is saved on this device.
+   * A filled heart: what the heart is for (the variant `variantId`, or the main product without one, as on a product
+   * card) is saved. Another saved variant of the product, or the main product for a variant, does not fill it.
+   * Customers: in their wishlist. Guests: on this device.
    */
   // CHANGED: without `variantId`, the main product (it was the product's default variant).
+  // CHANGED: a guest's heart follows the variant too (it was filled for any saved product ID).
   has(product: HeartProduct, variantId?: string | number | null): boolean {
-    if (!this.isCustomer()) return this.productIds().includes(product.id);
     const variant = heartVariant(variantId);
-    return variant !== undefined && this.savedKeys().has(itemKey(product.id, variant));
+    if (variant === undefined) return false;
+    const key = itemKey(product.id, variant);
+    return this.isCustomer() ? this.savedKeys().has(key) : this.deviceKeys().has(key);
   }
 
-  /** True when this product ID is saved on this device (the device wishlist). */
+  /** True when this product (the main product) is saved on this device. */
   hasOnDevice(productId: string): boolean {
-    return this.productIds().includes(productId);
+    return this.deviceKeys().has(itemKey(productId, null));
   }
 
   /** True while the heart request for this product is in flight. */
@@ -253,34 +368,82 @@ export class WishlistService {
     return this.pendingIds().has(productId);
   }
 
-  /** The device wishlist (guests): adds or removes a product ID on this device. */
+  /** The device wishlist: adds or removes this product (the main product) on this device. */
+  // CHANGED: through setOnDevice (items now have a variant).
   toggle(productId: string): void {
-    const ids = this.productIds();
-    const next = ids.includes(productId)
-      ? ids.filter((id) => id !== productId)
-      : [...ids, productId];
-    this.productIds.set(next);
-    this.storage.set(STORAGE_KEYS.wishlist, next);
+    const id = positiveId(productId);
+    if (id !== undefined) this.setOnDevice({ productId: id, variantId: null }, !this.hasOnDevice(productId));
+  }
+
+  /** Removes one item (the main product when `variantId` is null) from this device. */
+  // CHANGED (new)
+  removeFromDevice(productId: string | number, variantId: number | null): void {
+    const id = positiveId(productId);
+    if (id !== undefined) this.setOnDevice({ productId: id, variantId }, false);
   }
 
   /**
    * Reads the signed-in customer's whole wishlist once (GET wishlist/get, SYNC_PAGE_SIZE rows a page), so the hearts
    * show what is saved after a page reload. Screens with hearts call it; later adds and removes keep it up to date.
+   * Items saved on this device are moved into the wishlist first (mergeDeviceItems, which reads it too), once per
+   * session from here.
    */
+  // CHANGED: moves the device wishlist first.
   sync(): void {
     const customerId = this.auth.customerId();
-    if (!this.isCustomer() || customerId === undefined || this.syncedCustomerId === customerId) return;
+    if (!this.isCustomer() || customerId === undefined || this.merging) return;
+    if (this.deviceEntries().length && this.mergedSession !== this.auth.sessionVersion()) {
+      this.mergeDeviceItems().subscribe({ error: () => undefined });
+      return;
+    }
+    if (this.syncedCustomerId === customerId) return;
     this.syncedCustomerId = customerId;
-    this.loadPage(SYNC_PAGE_SIZE, 0)
-      .pipe(
-        expand((page, index) =>
-          page.hasNext && index + 1 < MAX_SYNC_PAGES
-            ? this.loadPage(SYNC_PAGE_SIZE, (index + 1) * SYNC_PAGE_SIZE)
-            : EMPTY,
+    // Each page fills its hearts (loadPage); a failed read is tried again on the next screen with hearts.
+    // CHANGED: readAllPages (it was inline here).
+    this.readAllPages().subscribe({ error: () => (this.syncedCustomerId = null) });
+  }
+
+  /**
+   * Moves the items saved on this device into the signed-in customer's wishlist: reads the whole wishlist (as sync,
+   * which fills the hearts), then, one item at a time, sends POST wishlist/manage ADD for each item it does not have
+   * yet. An item leaves this device once it was added, or when the wishlist already had it (it is never added twice);
+   * an item whose ADD failed stays, and is tried again by the Wishlist screen, the next login or the next session's
+   * hearts. The items are read from storage again before each one, so an item another tab moved or removed meanwhile
+   * is skipped. One move at a time: a second call shares the running one. Nothing for a guest, a Seller or an Admin.
+   * Errors only when the wishlist cannot be read or the signed-in customer changes meanwhile.
+   */
+  // CHANGED (new)
+  mergeDeviceItems(): Observable<WishlistMergeResult> {
+    if (this.merging) return this.merging;
+    const customerId = this.auth.customerId();
+    this.reloadDeviceItems();
+    if (!this.isCustomer() || customerId === undefined || !this.deviceEntries().length) {
+      return of({ added: [], alreadySaved: [], failed: [] });
+    }
+    const sessionVersion = this.auth.sessionVersion();
+    this.mergedSession = sessionVersion;
+    const result: WishlistMergeResult = { added: [], alreadySaved: [], failed: [] };
+    this.merging = this.readAllPages().pipe(
+      reduce((keys, page) => {
+        for (const item of page.items) keys.add(itemKey(item.productId, item.variantId));
+        return keys;
+      }, new Set<string>()),
+      tap({
+        next: () => (this.syncedCustomerId = customerId),
+        // Not read: the next screen with hearts tries again.
+        error: () => (this.mergedSession = null),
+      }),
+      switchMap((saved) =>
+        from([...this.deviceEntries()]).pipe(
+          concatMap((item) => this.mergeDeviceItem(item, saved, customerId, sessionVersion, result)),
+          toArray(),
         ),
-      )
-      // Each page fills its hearts (loadPage); a failed read is tried again on the next screen with hearts.
-      .subscribe({ error: () => (this.syncedCustomerId = null) });
+      ),
+      map(() => result),
+      finalize(() => (this.merging = null)),
+      shareReplay({ bufferSize: 1, refCount: false }),
+    );
+    return this.merging;
   }
 
   /**
@@ -334,15 +497,21 @@ export class WishlistService {
   }
 
   /**
-   * A heart was tapped. Signed out: Login, then back to this page. Signed in but not as a customer: an error.
-   * Customers: POST wishlist/manage for what the heart is for (`variantId`, the screen's selected variant; without
-   * one, the main product with PRODUCT_VARIANT_ID null): ACTION "REMOVE" for a filled heart, "ADD" for an empty one.
-   * One request at a time per product; the heart changes only after the API succeeded, and a toast reports the result.
+   * A heart was tapped, for `variantId` (the screen's selected variant; without one, the main product, PRODUCT_VARIANT_ID
+   * null). Signed out: saved on (or removed from) this device at once, no Login. Signed in but not as a customer: an
+   * error. Customers: POST wishlist/manage, ACTION "REMOVE" for a filled heart, "ADD" for an empty one. One request at
+   * a time per product; the heart changes only after the API succeeded, and a toast reports the result.
    */
   // CHANGED: without `variantId`, the main product (it was the product's default variant, else its saved one).
+  // CHANGED: a guest's heart saves on this device (it opened Login).
   toggleProduct(product: Product, variantId?: string | number | null): void {
     if (!this.auth.isAuthenticated()) {
-      this.signInAndReturn();
+      const variant = heartVariant(variantId);
+      if (variant === undefined) {
+        this.toast.showError(`${product.name} cannot be saved to your wishlist right now. Variant details are missing.`);
+        return;
+      }
+      this.changeOnDevice(product, variant, !this.has(product, variant));
       return;
     }
     if (!this.isCustomer()) {
@@ -372,13 +541,18 @@ export class WishlistService {
               : `${product.name} was removed from your wishlist.`,
           ),
         error: (error: unknown) => {
-          // CHANGED: a 401 / 403 never shows the backend's auth text ("Access token is required"). The session ended
-          // meanwhile (the interceptor could not renew it): Login, then back. Still signed in: a plain message.
+          // CHANGED: a 401 / 403 never shows the backend's auth text ("Access token is required"). Still signed in: a
+          // plain message.
+          // CHANGED: the session ended meanwhile (the interceptor could not renew it; SessionKeeperService opens Login):
+          // an ADD is saved on this device, as a guest's heart is, and reaches the wishlist at the next sign-in (it
+          // opened Login itself). A REMOVE needs the account.
           if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) {
             if (this.auth.isAuthenticated()) {
               this.toast.showError(`${product.name} could not be saved to your wishlist. Please try again.`);
+            } else if (action === 'ADD') {
+              this.changeOnDevice(product, variant, true);
             } else {
-              this.signInAndReturn();
+              this.toast.showError(`Your session has ended. Sign in to remove ${product.name} from your wishlist.`);
             }
             return;
           }
@@ -387,10 +561,67 @@ export class WishlistService {
       });
   }
 
-  /** Login, then back to the page the heart was tapped on (Login reads returnUrl). */
-  // CHANGED (new): shared by the signed-out check and an ended session.
-  private signInAndReturn(): void {
-    void this.router.navigate([APP_ROUTES.login], { queryParams: { returnUrl: this.router.url } });
+  /** A guest's heart: saves (`add`) or removes the item on this device, and says so. */
+  // CHANGED (new)
+  private changeOnDevice(product: Product, variantId: number | null, add: boolean): void {
+    const productId = positiveId(product.id);
+    if (productId === undefined) {
+      this.toast.showError(`${product.name} cannot be saved to your wishlist right now.`);
+      return;
+    }
+    this.setOnDevice({ productId, variantId }, add);
+    this.toast.showSuccess(
+      add ? `${product.name} was added to your wishlist.` : `${product.name} was removed from your wishlist.`,
+    );
+  }
+
+  /**
+   * One item of mergeDeviceItems: skipped when it left this device meanwhile, dropped from the device when the wishlist
+   * `saved` has it, else added (wishlist/manage ADD) and then dropped. A failed ADD is recorded and the item kept.
+   */
+  // CHANGED (new)
+  private mergeDeviceItem(
+    item: DeviceWishlistItem,
+    saved: ReadonlySet<string>,
+    customerId: number,
+    sessionVersion: number,
+    result: WishlistMergeResult,
+  ): Observable<void> {
+    return defer(() => {
+      if (this.auth.customerId() !== customerId || this.auth.sessionVersion() !== sessionVersion) {
+        return throwError(() => new Error('The signed-in customer changed while the wishlist was being updated.'));
+      }
+      this.reloadDeviceItems();
+      const key = itemKey(item.productId, item.variantId);
+      if (!this.deviceKeys().has(key)) return of(undefined);
+      if (saved.has(key)) {
+        result.alreadySaved.push(item);
+        this.setOnDevice(item, false);
+        return of(undefined);
+      }
+      return this.manage(item.productId, item.variantId, 'ADD').pipe(
+        tap(() => {
+          result.added.push(item);
+          this.setOnDevice(item, false);
+        }),
+        catchError((error: unknown) => {
+          result.failed.push({ ...item, error });
+          return of(undefined);
+        }),
+      );
+    });
+  }
+
+  /** Every page of the signed-in customer's wishlist (SYNC_PAGE_SIZE rows a page, at most MAX_SYNC_PAGES). */
+  // CHANGED (new): was inline in sync.
+  private readAllPages(): Observable<WishlistPage> {
+    return this.loadPage(SYNC_PAGE_SIZE, 0).pipe(
+      expand((page, index) =>
+        page.hasNext && index + 1 < MAX_SYNC_PAGES
+          ? this.loadPage(SYNC_PAGE_SIZE, (index + 1) * SYNC_PAGE_SIZE)
+          : EMPTY,
+      ),
+    );
   }
 
   /** Changes this customer's saved items (another customer's are dropped first). */
@@ -411,10 +642,42 @@ export class WishlistService {
     });
   }
 
-  private readProductIds(): string[] {
+  /** Saves (`add`) or removes one item on this device; nothing changes when it already is (or is not) there. */
+  // CHANGED (new): was inline in toggle.
+  private setOnDevice(item: DeviceWishlistItem, add: boolean): void {
+    const key = itemKey(item.productId, item.variantId);
+    const items = this.readDeviceItems();
+    const present = items.some((entry) => itemKey(entry.productId, entry.variantId) === key);
+    if (present === add) {
+      this.reloadDeviceItems();
+      return;
+    }
+    const next = add ? [...items, item] : items.filter((entry) => itemKey(entry.productId, entry.variantId) !== key);
+    if (next.length) this.storage.set(STORAGE_KEYS.wishlist, next.map(storedDeviceItem));
+    else this.storage.remove(STORAGE_KEYS.wishlist);
+    this.deviceEntries.set(next);
+  }
+
+  /** Reads the device wishlist again (another tab, or AuthService at sign-in / sign-out, may have changed it). */
+  // CHANGED (new)
+  private reloadDeviceItems(): void {
+    const items = this.readDeviceItems();
+    const current = this.deviceEntries();
+    const same = items.length === current.length &&
+      items.every((item, index) => storedDeviceItem(item) === storedDeviceItem(current[index]));
+    if (!same) this.deviceEntries.set(items);
+  }
+
+  // CHANGED: items with their variant (it was product IDs); one per item, in the order they were saved.
+  private readDeviceItems(): DeviceWishlistItem[] {
     const stored = this.storage.get<unknown>(STORAGE_KEYS.wishlist);
     if (!Array.isArray(stored)) return [];
-
-    return [...new Set(stored.filter((id): id is string => typeof id === 'string'))];
+    const seen = new Set<string>();
+    return stored.flatMap((value) => {
+      const item = parseDeviceItem(value);
+      if (!item || seen.has(itemKey(item.productId, item.variantId))) return [];
+      seen.add(itemKey(item.productId, item.variantId));
+      return [item];
+    });
   }
 }

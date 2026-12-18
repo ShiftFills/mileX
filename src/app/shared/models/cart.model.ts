@@ -103,3 +103,14 @@ export interface CartInsertPayload {
   CUSTOMER_ID: number;
   CREATED_BY: number;
 }
+
+/** What PUT quantity does to a cart row: one unit more, or one unit less. */
+// CHANGED (new)
+export type CartQuantityAction = 'INCREASE' | 'DECREASE';
+
+/** Request body for PUT quantity: the cart row (its CART_ID from shopping_cart/get, never its PRODUCT_ID). */
+// CHANGED (new)
+export interface CartQuantityPayload {
+  CART_ID: number;
+  ACTION: CartQuantityAction;
+}

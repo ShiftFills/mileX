@@ -253,6 +253,10 @@ describe('Cart', () => {
     expect(customerRoot.textContent).toContain('₹1,694');
 
     customerRoot.querySelector<HTMLButtonElement>('.cart-item .quantity-control button:last-child')!.click();
+    // CHANGED: the change goes through PUT quantity with the row's CART_ID; the row shows the answered QUANTITY.
+    const quantityRequest = http.expectOne('/api/quantity');
+    expect(quantityRequest.request.body).toEqual({ CART_ID: 70, ACTION: 'INCREASE' });
+    quantityRequest.flush({ success: true, message: 'Quantity increased successfully', data: { CART_ID: 70, PRODUCT_ID: 12, QUANTITY: 3 } });
     await customerFixture.whenStable();
     customerFixture.detectChanges();
     expect(customerRoot.querySelector('.cart-item output')?.textContent).toBe('3');
@@ -848,6 +852,115 @@ describe('Cart', () => {
     expect(compact()).toContain('Ordertotal₹1,247');
     expect(text()).toContain('You\'re saving ₹1,750 on this order');
   });
+  // CHANGED (new): a customer's row changes through PUT quantity (it changed on this device only).
+  describe('Quantity buttons (customer cart)', () => {
+    const QUANTITY_URL = '/api/quantity';
+    const answer = (quantity: number, message = 'Quantity increased successfully') =>
+      ({ success: true, message, data: { CART_ID: 70, PRODUCT_ID: 12, QUANTITY: quantity } });
+    const headSetRow = (container: HTMLElement): HTMLElement =>
+      Array.from(container.querySelectorAll<HTMLElement>('.cart-items .cart-item'))
+        .find((article) => article.querySelector('h2')?.textContent?.includes('Head Set'))!;
+    const buttonsOf = (row: HTMLElement) => {
+      const [decrease, increase] = Array.from(row.querySelectorAll<HTMLButtonElement>('.quantity-control button'));
+      const action = (label: string): HTMLButtonElement =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>('.cart-item__actions button')).find((button) => button.textContent?.includes(label))!;
+      return { decrease: decrease!, increase: increase!, save: action('Save for later'), remove: action('Remove') };
+    };
+    const settle = async (customerFixture: ComponentFixture<Cart>): Promise<void> => {
+      await customerFixture.whenStable();
+      customerFixture.detectChanges();
+    };
+
+    it('sends INCREASE and DECREASE with the row\'s CART_ID and shows the answered quantity with its totals', async () => {
+      // Head Set: CART_ID 70, PRODUCT_ID 12, 2 × ₹600 (MRP ₹3,000), tax ₹45, total ₹945; and the local mouse (₹749).
+      const { customerFixture, customerRoot } = await openCustomerCart([cartRow()]);
+      const compactText = (): string => customerRoot.textContent?.replace(/\s+/g, '') ?? '';
+      expect(compactText()).toContain('Price(3items)₹6,999');
+
+      buttonsOf(headSetRow(customerRoot)).increase.click();
+      const increase = http.expectOne(QUANTITY_URL);
+      expect(increase.request.method).toBe('PUT');
+      expect(increase.request.body).toEqual({ CART_ID: 70, ACTION: 'INCREASE' });
+      increase.flush(answer(3));
+      await settle(customerFixture);
+
+      const row = headSetRow(customerRoot);
+      expect(row.querySelector('output')?.textContent).toBe('3');
+      expect(row.querySelector('.cart-item__tax')?.textContent).toContain('₹67.50');
+      expect(row.querySelector('.cart-item__total')?.textContent).toContain('₹1,417.50');
+      expect(compactText()).toContain('Price(4items)₹9,999');
+      expect(compactText()).toContain('Subtotal₹2,549');
+      expect(cart.badgeCount()).toBe(4);
+
+      buttonsOf(row).decrease.click();
+      const decrease = http.expectOne(QUANTITY_URL);
+      expect(decrease.request.body).toEqual({ CART_ID: 70, ACTION: 'DECREASE' });
+      decrease.flush(answer(2, 'Quantity decreased successfully'));
+      await settle(customerFixture);
+
+      expect(headSetRow(customerRoot).querySelector('output')?.textContent).toBe('2');
+      expect(headSetRow(customerRoot).querySelector('.cart-item__total')?.textContent).toContain('₹945.00');
+      expect(compactText()).toContain('Price(3items)₹6,999');
+      expect(cart.badgeCount()).toBe(3);
+      customerFixture.destroy();
+    });
+
+    it('sends one request at a time: the row\'s buttons wait for the answer, a double click sends one', async () => {
+      const { customerFixture, customerRoot } = await openCustomerCart([cartRow()]);
+      const { increase } = buttonsOf(headSetRow(customerRoot));
+
+      increase.click();
+      increase.click();
+      const request = http.expectOne(QUANTITY_URL);
+      await settle(customerFixture);
+      const waiting = buttonsOf(headSetRow(customerRoot));
+      expect([waiting.decrease, waiting.increase, waiting.save, waiting.remove].every((button) => button.disabled)).toBe(true);
+      expect(headSetRow(customerRoot).querySelector('.quantity-control')?.getAttribute('aria-busy')).toBe('true');
+
+      request.flush(answer(3));
+      await settle(customerFixture);
+      const answered = buttonsOf(headSetRow(customerRoot));
+      expect([answered.decrease, answered.increase, answered.save, answered.remove].some((button) => button.disabled)).toBe(false);
+      expect(headSetRow(customerRoot).querySelector('.quantity-control')?.hasAttribute('aria-busy')).toBe(false);
+      expect(headSetRow(customerRoot).querySelector('output')?.textContent).toBe('3');
+      customerFixture.destroy();
+    });
+
+    it('keeps the previous quantity and says why when the request fails', async () => {
+      const { customerFixture, customerRoot } = await openCustomerCart([cartRow()]);
+
+      buttonsOf(headSetRow(customerRoot)).increase.click();
+      http.expectOne(QUANTITY_URL).flush(
+        { success: false, message: 'Only 2 left in stock' },
+        { status: 400, statusText: 'Bad Request' },
+      );
+      await settle(customerFixture);
+      expect(headSetRow(customerRoot).querySelector('output')?.textContent).toBe('2');
+      expect(headSetRow(customerRoot).querySelector('.cart-item__total')?.textContent).toContain('₹945.00');
+      expect(TestBed.inject(ToastService).current()).toEqual({
+        type: 'error', message: 'The quantity of Head Set was not changed. Only 2 left in stock',
+      });
+
+      // A 200 answer that reports a failure is one too.
+      buttonsOf(headSetRow(customerRoot)).increase.click();
+      http.expectOne(QUANTITY_URL).flush({ success: false, message: 'Quantity could not be updated', data: null });
+      await settle(customerFixture);
+      expect(headSetRow(customerRoot).querySelector('output')?.textContent).toBe('2');
+      expect(TestBed.inject(ToastService).current()?.message).toBe('The quantity of Head Set was not changed. Quantity could not be updated');
+      expect(buttonsOf(headSetRow(customerRoot)).increase.disabled).toBe(false);
+      customerFixture.destroy();
+    });
+
+    it('never asks for less than 1', async () => {
+      const { customerFixture, customerRoot } = await openCustomerCart([cartRow({ CART_QUANTITY: 1, TAX: '22.50', TOTAL_AMOUNT: '472.50' })]);
+      const { decrease } = buttonsOf(headSetRow(customerRoot));
+      expect(decrease.disabled).toBe(true);
+      decrease.click();
+      http.expectNone(QUANTITY_URL);
+      customerFixture.destroy();
+    });
+  });
+
   describe('Remove item (customer cart)', () => {
     const removeButtonOf = (container: HTMLElement, name: string): HTMLButtonElement => {
       const row = Array.from(container.querySelectorAll('.cart-items .cart-item'))

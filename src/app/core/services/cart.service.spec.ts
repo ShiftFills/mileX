@@ -844,6 +844,118 @@ describe('CartService', () => {
       });
     });
 
+    // CHANGED (new): the Cart page's quantity buttons change the customer's row through PUT quantity.
+    describe('quantity changes (PUT quantity)', () => {
+      const QUANTITY_URL = '/api/quantity';
+      const answer = (cartId: number, productId: number, quantity: number, message = 'Quantity increased successfully') =>
+        ({ success: true, message, data: { CART_ID: cartId, PRODUCT_ID: productId, QUANTITY: quantity } });
+      const rows = (): [string | undefined, number][] => cart.items().map((row) => [row.apiDetails?.cartId, row.quantity]);
+
+      it('gives only the row with that CART_ID the answered QUANTITY, with the badge and totals', () => {
+        // Two rows of product 5: only the CART_ID tells them apart.
+        signIn(4, 3, [apiCartRow(70, 5, 2), apiCartRow(71, 5, 1)]);
+        answerStatus(5);
+        const [row70] = cart.items();
+
+        cart.changeQuantity(row70!, 'INCREASE').subscribe();
+        expect(cart.quantityChanging(row70!)).toBe(true);
+        // Unchanged until the backend answers.
+        expect(rows()).toEqual([['70', 2], ['71', 1]]);
+        const request = http.expectOne(QUANTITY_URL);
+        expect(request.request.method).toBe('PUT');
+        expect(request.request.body).toEqual({ CART_ID: 70, ACTION: 'INCREASE' });
+        request.flush(answer(70, 5, 3));
+
+        expect(rows()).toEqual([['70', 3], ['71', 1]]);
+        expect(cart.quantityChanging(row70!)).toBe(false);
+        expect(cart.badgeCount()).toBe(4);
+        expect(cart.subtotal()).toBe(899 * 4);
+      });
+
+      it('recalculates shipping after a DECREASE, and never goes below 1', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2)]);
+        answerStatus(5);
+        const [row] = cart.items();
+        expect(cart.shippingCost()).toBe(0);
+
+        cart.changeQuantity(row!, 'DECREASE').subscribe();
+        const request = http.expectOne(QUANTITY_URL);
+        expect(request.request.body).toEqual({ CART_ID: 70, ACTION: 'DECREASE' });
+        request.flush(answer(70, 5, 1, 'Quantity decreased successfully'));
+        expect(rows()).toEqual([['70', 1]]);
+        expect(cart.subtotal()).toBe(899);
+        expect(cart.shippingCost()).toBe(50);
+        expect(cart.total()).toBe(949);
+
+        // The page's older copy of the row (quantity 2): the cart's own row (quantity 1) decides.
+        const refused = vi.fn();
+        cart.changeQuantity(row!, 'DECREASE').subscribe({ error: refused });
+        expect(refused).toHaveBeenCalledWith(new RangeError('The quantity cannot be less than 1.'));
+        // A row without a CART_ID changes on this device only (setItemQuantity).
+        cart.changeQuantity({ product: row!.product, quantity: 2 }, 'DECREASE').subscribe({ error: refused });
+        expect(refused).toHaveBeenLastCalledWith(
+          new Error('This item is not in the saved shopping cart, so its quantity cannot be changed through the API.'),
+        );
+        http.expectNone(QUANTITY_URL);
+      });
+
+      it('sends one change per row at a time, and keeps the quantity when the request fails', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2), apiCartRow(71, 6, 1)]);
+        answerStatus(5);
+        answerStatus(6);
+        const [row70, row71] = cart.items();
+        const failed = vi.fn();
+
+        cart.changeQuantity(row70!, 'INCREASE').subscribe({ error: failed });
+        cart.changeQuantity(row70!, 'INCREASE').subscribe({ error: failed });
+        cart.changeQuantity(row71!, 'INCREASE').subscribe({ error: failed });
+        const requests = http.match(QUANTITY_URL);
+        expect(requests.map((request) => request.request.body.CART_ID)).toEqual([70, 71]);
+
+        requests[0]!.flush({ success: false, message: 'Only 2 left in stock' }, { status: 400, statusText: 'Bad Request' });
+        expect(failed).toHaveBeenCalledOnce();
+        expect(rows()).toEqual([['70', 2], ['71', 1]]);
+        expect(cart.quantityChanging(row70!)).toBe(false);
+        expect(cart.quantityChanging(row71!)).toBe(true);
+        requests[1]!.flush(answer(71, 6, 2));
+        expect(rows()).toEqual([['70', 2], ['71', 2]]);
+
+        // Answered: the row can change again.
+        cart.changeQuantity(row70!, 'INCREASE').subscribe({ error: failed });
+        http.expectOne(QUANTITY_URL).flush(answer(70, 5, 3));
+        expect(rows()).toEqual([['70', 3], ['71', 2]]);
+        expect(failed).toHaveBeenCalledOnce();
+      });
+
+      it('changes nothing when the answer comes after the customer signed out', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2)]);
+        answerStatus(5);
+        cart.changeQuantity(cart.items()[0]!, 'INCREASE').subscribe();
+        const request = http.expectOne(QUANTITY_URL);
+
+        signOut();
+        request.flush(answer(70, 5, 3));
+
+        // The row stays on this device as it was (a guest row), at its old quantity.
+        expect(cart.items().map((row) => [row.guest?.fromCustomerId, row.quantity])).toEqual([[4, 2]]);
+      });
+
+      it('changes nothing in another customer\'s cart when the answer comes after their sign-in', () => {
+        signIn(4, 3, [apiCartRow(70, 5, 2)]);
+        answerStatus(5);
+        cart.changeQuantity(cart.items()[0]!, 'INCREASE').subscribe();
+        const request = http.expectOne(QUANTITY_URL);
+
+        signIn(7, 8, [apiCartRow(70, 6, 1, 7)]);
+        answerStatus(6);
+        request.flush(answer(70, 5, 3));
+
+        // Customer 7's row (even with the same CART_ID) keeps its own quantity.
+        expect(cart.items().map((row) => [row.apiDetails?.customerId, row.quantity])).toEqual([[7, 1]]);
+        expect(cart.badgeCount()).toBe(1);
+      });
+    });
+
     // CHANGED (new): the Product View's Go to Cart (hasLine, customerRowOf) and its wait for the session's cart read
     // (customerCartLoaded).
     describe('cart lines', () => {

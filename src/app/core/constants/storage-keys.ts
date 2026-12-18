@@ -15,10 +15,11 @@ export const STORAGE_KEYS = {
   // customer, product, variant and size. Kept across sign-outs (it has no personal details; the cart itself is read
   // from the server again).
   cartImages: 'milex.cartImages',
-  // CHANGED (new): the key of this tab's login (AUTH_TAB_HEADER; one per account) for the development proxy's refresh
-  // cookie. Tab-scoped (sessionStorage), replaced at every login, removed at sign-out.
+  // CHANGED (new): the key of this tab's login (AUTH_TAB_HEADER; one per account) for its refresh cookie, where the auth
+  // API keeps one per account (AUTH_TAB_COOKIES). Tab-scoped (sessionStorage), replaced at every login, removed at
+  // sign-out. Not a secret: the refresh token itself stays in the HttpOnly cookie.
   authTab: 'milex.authTab',
-  // CHANGED (new): the refresh token the backend may return in the login / refresh JSON (REFRESHTOKEN), so each tab
-  // renews its own login. Tab-scoped (sessionStorage), removed at sign-out. Unused while the backend sends only the cookie.
-  refreshToken: 'milex.refreshToken',
+  // CHANGED (new): which tab is renewing the access token, so the tabs of a plain-http page (no Web Locks) renew one
+  // after another (AuthService). Shared by the tabs (localStorage), held only during one refresh; no personal details.
+  refreshLease: 'milex.refreshLease',
 } as const;

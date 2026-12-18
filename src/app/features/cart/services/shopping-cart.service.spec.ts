@@ -633,6 +633,80 @@ describe('ShoppingCartService', () => {
       expect(error).toEqual(new Error('The shopping cart API returned an invalid seller ID.'));
     });
   });
+  // CHANGED (new): the cart's quantity buttons.
+  describe('changeQuantity (PUT quantity)', () => {
+    const QUANTITY_URL = '/api/quantity';
+
+    function loadRows(): CartItem[] {
+      signIn('CUSTOMER', { USER_ID: 3, CUSTOMER_ID: 3 });
+      let items: CartItem[] = [];
+      service.getCart(3).subscribe((result) => (items = result));
+      http.expectOne((request) => request.url.endsWith('/shopping_cart/get')).flush(CART_RESPONSE);
+      return items;
+    }
+
+    function answer(cartId: number, productId: number, quantity: unknown, message = 'Quantity increased successfully') {
+      return { success: true, message, data: { CART_ID: cartId, PRODUCT_ID: productId, QUANTITY: quantity } };
+    }
+
+    it('sends the row\'s CART_ID (not its PRODUCT_ID) with INCREASE or DECREASE and emits the answered QUANTITY', () => {
+      const [headSet, mug] = loadRows();
+      const quantities: number[] = [];
+
+      service.changeQuantity(headSet, 'INCREASE').subscribe((quantity) => quantities.push(quantity));
+      const increase = http.expectOne(QUANTITY_URL);
+      expect(increase.request.method).toBe('PUT');
+      expect(increase.request.body).toEqual({ CART_ID: 70, ACTION: 'INCREASE' });
+      increase.flush(answer(70, 12, 3));
+
+      service.changeQuantity(mug, 'DECREASE').subscribe((quantity) => quantities.push(quantity));
+      const decrease = http.expectOne(QUANTITY_URL);
+      expect(decrease.request.body).toEqual({ CART_ID: 71, ACTION: 'DECREASE' });
+      decrease.flush(answer(71, 13, 1, 'Quantity decreased successfully'));
+
+      expect(quantities).toEqual([3, 1]);
+    });
+
+    it('reports a failure the answer gives, with its message', () => {
+      const [headSet] = loadRows();
+      let error: unknown;
+      service.changeQuantity(headSet, 'INCREASE').subscribe({ error: (caught: unknown) => (error = caught) });
+      http.expectOne(QUANTITY_URL).flush({ success: false, message: 'Only 2 left in stock', data: null });
+      expect(error).toEqual(new Error('Only 2 left in stock'));
+    });
+
+    it('rejects an answer for another cart row or product, or without a valid QUANTITY', () => {
+      const [headSet] = loadRows();
+      const cases: [unknown, string][] = [
+        [answer(71, 12, 3), 'The cart quantity API returned another cart item.'],
+        [answer(70, 13, 3), 'The cart quantity API returned another product.'],
+        [answer(70, 12, 0), 'The cart quantity API returned an invalid quantity.'],
+        [answer(70, 12, '2.5'), 'The cart quantity API returned an invalid quantity.'],
+        [{ success: true, message: 'Quantity increased successfully' }, 'The cart quantity API returned an invalid response.'],
+        ['OK', 'The cart quantity API returned an invalid response.'],
+      ];
+      for (const [body, message] of cases) {
+        let error: unknown;
+        service.changeQuantity(headSet, 'INCREASE').subscribe({ error: (caught: unknown) => (error = caught) });
+        http.expectOne(QUANTITY_URL).flush(body as object);
+        expect(error).toEqual(new Error(message));
+      }
+    });
+
+    it('sends nothing for a row of another customer or a row that is not in the saved cart', () => {
+      const [headSet] = loadRows();
+      const errors: unknown[] = [];
+      service.changeQuantity({ product: headSet.product, quantity: 2 }, 'INCREASE').subscribe({ error: (caught: unknown) => errors.push(caught) });
+      signIn('CUSTOMER', { USER_ID: 8, CUSTOMER_ID: 8 });
+      service.changeQuantity(headSet, 'INCREASE').subscribe({ error: (caught: unknown) => errors.push(caught) });
+
+      expect(errors).toEqual([
+        new Error('This item is not in the saved shopping cart, so its quantity cannot be changed through the API.'),
+        new Error('This cart item does not belong to the signed-in customer.'),
+      ]);
+      http.expectNone(QUANTITY_URL);
+    });
+  });
   // CHANGED: the wishlist tests (move_to_cart/get, move_to_cart/update, wishlist/save_for_later) moved to
   // wishlist.service.spec.ts with the new wishlist APIs.
 });

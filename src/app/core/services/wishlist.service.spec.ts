@@ -4,12 +4,12 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { APP_ROUTES } from '@core/constants/app-routes';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { Product, WishlistPage } from '@shared/models';
 import { AuthService } from './auth.service';
+import { ProductCatalogService } from './product-catalog.service';
 import { ToastService } from './toast.service';
-import { WishlistService } from './wishlist.service';
+import { WishlistMergeResult, WishlistService } from './wishlist.service';
 
 const USER_ID = 3;
 const CUSTOMER_ID = 1;
@@ -77,8 +77,14 @@ describe('WishlistService', () => {
     return request;
   }
 
+  /** The device wishlist as stored (STORAGE_KEYS.wishlist), or null when there is none. */
+  // CHANGED (new)
+  const stored = (): unknown => JSON.parse(localStorage.getItem(STORAGE_KEYS.wishlist) ?? 'null');
+
+  // CHANGED: sessionStorage is cleared too (the session lives there), so a test's sign-in never reaches a guest test.
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     wishlist = TestBed.inject(WishlistService);
     toast = TestBed.inject(ToastService);
@@ -89,17 +95,264 @@ describe('WishlistService', () => {
     toast.dismiss();
     http.verify();
     localStorage.clear();
+    sessionStorage.clear();
+    document.cookie = 'milex_resume=; Path=/; Max-Age=0';
   });
 
-  it('sends a signed-out visitor to Login instead of saving on the device', () => {
-    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
-    wishlist.sync();
-    wishlist.toggleProduct(TISSUE);
+  // CHANGED: a guest's heart saves on this device (it opened Login instead).
+  describe('a guest (the device wishlist)', () => {
+    const EAR_BUDS: Product = { ...TISSUE, id: '19', name: 'Ear Buds' };
 
-    expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/' } });
-    expect(wishlist.has(TISSUE)).toBe(false);
-    expect(localStorage.getItem(STORAGE_KEYS.wishlist)).toBeNull();
-    http.expectNone(() => true);
+    it('saves and removes the main product on this device, without Login or any request', () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      wishlist.sync();
+
+      wishlist.toggleProduct(TISSUE);
+      expect(wishlist.has(TISSUE)).toBe(true);
+      expect(wishlist.hasOnDevice('18')).toBe(true);
+      expect(stored()).toEqual(['18']);
+      expect(toast.current()).toEqual({ type: 'success', message: 'tissuee was added to your wishlist.' });
+
+      wishlist.toggleProduct(TISSUE);
+      expect(wishlist.has(TISSUE)).toBe(false);
+      expect(stored()).toBeNull();
+      expect(toast.current()).toEqual({ type: 'success', message: 'tissuee was removed from your wishlist.' });
+
+      expect(navigate).not.toHaveBeenCalled();
+      http.expectNone(() => true);
+    });
+
+    it('saves the variant selected on the Product View as an item apart from the main product', () => {
+      wishlist.toggleProduct(TISSUE, '28');
+      expect(wishlist.has(TISSUE, '28')).toBe(true);
+      expect(wishlist.has(TISSUE)).toBe(false);
+      expect(wishlist.has(TISSUE, '29')).toBe(false);
+
+      wishlist.toggleProduct(TISSUE);
+      wishlist.toggleProduct(EAR_BUDS, 31);
+      expect(stored()).toEqual(['18:28', '18', '19:31']);
+
+      // Removing the main product leaves its saved variant.
+      wishlist.toggleProduct(TISSUE, null);
+      expect(stored()).toEqual(['18:28', '19:31']);
+      expect(wishlist.has(TISSUE, 28)).toBe(true);
+      expect(wishlist.hasOnDevice('18')).toBe(false);
+      http.expectNone(() => true);
+    });
+
+    it('says why an invalid variant ID cannot be saved, saving nothing', () => {
+      wishlist.toggleProduct(TISSUE, 'abc');
+
+      expect(stored()).toBeNull();
+      expect(toast.current()).toEqual({
+        type: 'error', message: 'tissuee cannot be saved to your wishlist right now. Variant details are missing.',
+      });
+    });
+
+    it('reads the items saved before (product IDs) and follows another tab\'s changes', () => {
+      localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(['18', 'abc', '18', '19:31', '19:x', 7]));
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEYS.wishlist }));
+
+      expect(wishlist.has(TISSUE)).toBe(true);
+      expect(wishlist.has(EAR_BUDS, 31)).toBe(true);
+      expect(wishlist.has({ id: '7' })).toBe(true);
+
+      // One entry per item; anything else is dropped at the next change.
+      wishlist.toggleProduct(TISSUE);
+      expect(stored()).toEqual(['19:31', '7']);
+
+      // Another tab cleared it.
+      localStorage.removeItem(STORAGE_KEYS.wishlist);
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEYS.wishlist }));
+      expect(wishlist.has(EAR_BUDS, 31)).toBe(false);
+    });
+
+    it('lists each saved item with its catalog product, in the order saved', () => {
+      wishlist.toggleProduct(EAR_BUDS, 31);
+      wishlist.toggleProduct(TISSUE);
+      wishlist.toggleProduct({ ...TISSUE, id: '99', name: 'Not listed' });
+      expect(wishlist.deviceItems()).toEqual([]);
+
+      TestBed.inject(ProductCatalogService).load();
+      http.expectOne('/api/products/get?STATUS=ACTIVE').flush({
+        status: 'SUCCESS',
+        data: [
+          { PRODUCT_ID: 18, PRODUCT_NAME: 'tissuee', SELLING_PRICE: '70.00', STOCK_QUANTITY: 5, IS_ACTIVE: 'ACTIVE' },
+          { PRODUCT_ID: 19, PRODUCT_NAME: 'Ear Buds', SELLING_PRICE: '3000.00', STOCK_QUANTITY: 5, IS_ACTIVE: 'ACTIVE' },
+        ],
+      });
+
+      // Product 99 is not in the catalog: not listed (it stays saved).
+      expect(wishlist.deviceItems().map(({ productId, variantId, product }) => [productId, variantId, product.name]))
+        .toEqual([[19, 31, 'Ear Buds'], [18, null, 'tissuee']]);
+      expect(wishlist.hasDeviceItems()).toBe(true);
+
+      wishlist.removeFromDevice(19, 31);
+      expect(wishlist.deviceItems().map((item) => item.productId)).toEqual([18]);
+      expect(stored()).toEqual(['18', '99']);
+    });
+  });
+
+  // CHANGED (new): what a guest saved goes into the customer's wishlist after sign-in.
+  describe('moving the device wishlist into the customer\'s wishlist', () => {
+    const EAR_BUDS: Product = { ...TISSUE, id: '19', name: 'Ear Buds' };
+    const MUG: Product = { ...TISSUE, id: '20', name: 'Mug' };
+    const LOGIN = { success: true, USER_ID, USER_NAME: 'pooja123', USER_TYPE: 'CUSTOMER', USER_TYPE_ID: 2, CUSTOMER_ID };
+
+    function logIn(body: Record<string, unknown> = { ...LOGIN, ACCESSTOKEN: tokenWithClaims({ USER_ID, CUSTOMER_ID }) }): void {
+      TestBed.inject(AuthService).login('pooja123', 'secret').subscribe();
+      http.expectOne((request) => request.url.endsWith('/user/login')).flush(body);
+    }
+
+    function saveAsGuest(): void {
+      wishlist.toggleProduct(TISSUE);
+      wishlist.toggleProduct(EAR_BUDS, 31);
+      wishlist.toggleProduct(MUG);
+      expect(stored()).toEqual(['18', '19:31', '20']);
+    }
+
+    it('adds each item after login, skipping those already saved, and clears only the ones that were added', () => {
+      saveAsGuest();
+      logIn();
+
+      // The whole wishlist is read first: Ear Buds variant 31 is in it already.
+      http.expectOne(syncUrl()).flush(wishlistResponse([wishlistRow({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: 31 })]));
+      const tissue = http.expectOne(MANAGE_URL);
+      expect(tissue.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+      // One at a time.
+      http.expectNone(MANAGE_URL);
+      tissue.flush(managed(18, null, 'ADD'));
+      const mug = http.expectOne(MANAGE_URL);
+      expect(mug.request.body).toEqual({ PRODUCT_ID: 20, PRODUCT_VARIANT_ID: null, ACTION: 'ADD' });
+      mug.flush({ message: 'Server error' }, { status: 500, statusText: 'Server Error' });
+
+      // The failed one stays on this device; the hearts show the account's wishlist.
+      expect(stored()).toEqual(['20']);
+      expect(wishlist.has(TISSUE)).toBe(true);
+      expect(wishlist.has(EAR_BUDS, 31)).toBe(true);
+      expect(wishlist.has(MUG)).toBe(false);
+
+      // The hearts do not try again in this session (nor read the wishlist again)…
+      wishlist.sync();
+      http.expectNone(() => true);
+
+      // …the Wishlist screen does.
+      let result: WishlistMergeResult | undefined;
+      wishlist.mergeDeviceItems().subscribe((value) => (result = value));
+      http.expectOne(syncUrl()).flush(wishlistResponse([
+        wishlistRow({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: 31 }), wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null }),
+      ]));
+      http.expectOne(MANAGE_URL).flush(managed(20, null, 'ADD'));
+      expect(result).toEqual({ added: [{ productId: 20, variantId: null }], alreadySaved: [], failed: [] });
+      expect(stored()).toBeNull();
+      expect(wishlist.has(MUG)).toBe(true);
+    });
+
+    it('adds a saved variant with its PRODUCT_VARIANT_ID, and reports what it did', () => {
+      wishlist.toggleProduct(TISSUE, 28);
+      wishlist.toggleProduct(EAR_BUDS);
+      TestBed.inject(AuthService).setSession(
+        { id: String(USER_ID), email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID, CUSTOMER_ID }),
+      );
+
+      let result: WishlistMergeResult | undefined;
+      wishlist.mergeDeviceItems().subscribe((value) => (result = value));
+      // A second call (another screen) shares the running move.
+      wishlist.mergeDeviceItems().subscribe();
+      http.expectOne(syncUrl()).flush(wishlistResponse([wishlistRow({ PRODUCT_ID: 19, PRODUCT_VARIANT_ID: null })]));
+      const variant = http.expectOne(MANAGE_URL);
+      expect(variant.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: 28, ACTION: 'ADD' });
+      variant.flush(managed(18, 28, 'ADD'));
+
+      expect(result).toEqual({
+        added: [{ productId: 18, variantId: 28 }],
+        alreadySaved: [{ productId: 19, variantId: null }],
+        failed: [],
+      });
+      expect(stored()).toBeNull();
+      expect(wishlist.has(TISSUE, 28)).toBe(true);
+      expect(wishlist.has(TISSUE)).toBe(false);
+    });
+
+    it('moves the items when the hearts first read the wishlist of a session that did not log in here', () => {
+      wishlist.toggleProduct(TISSUE);
+      signInCustomer();
+
+      wishlist.sync();
+      http.expectOne(syncUrl()).flush(wishlistResponse([]));
+      http.expectOne(MANAGE_URL).flush(managed(18, null, 'ADD'));
+      expect(stored()).toBeNull();
+
+      wishlist.sync();
+      http.expectNone(() => true);
+    });
+
+    it('skips an item another tab moved or removed meanwhile', () => {
+      saveAsGuest();
+      logIn();
+      http.expectOne(syncUrl()).flush(wishlistResponse([]));
+      const tissue = http.expectOne(MANAGE_URL);
+      // Another tab removed Ear Buds and Mug while the first ADD ran.
+      localStorage.setItem(STORAGE_KEYS.wishlist, JSON.stringify(['18']));
+      tissue.flush(managed(18, null, 'ADD'));
+
+      http.expectNone(MANAGE_URL);
+      expect(stored()).toBeNull();
+    });
+
+    it('keeps every item on this device when the wishlist cannot be read, and tries again on the next screen', () => {
+      saveAsGuest();
+      logIn();
+      http.expectOne(syncUrl()).flush({ message: 'Server error' }, { status: 500, statusText: 'Server Error' });
+      expect(stored()).toEqual(['18', '19:31', '20']);
+
+      wishlist.sync();
+      http.expectOne(syncUrl()).flush(wishlistResponse([]));
+      for (const [productId, variantId] of [[18, null], [19, 31], [20, null]] as const) {
+        const request = http.expectOne(MANAGE_URL);
+        expect(request.request.body).toEqual({ PRODUCT_ID: productId, PRODUCT_VARIANT_ID: variantId, ACTION: 'ADD' });
+        request.flush(managed(productId, variantId, 'ADD'));
+      }
+      expect(stored()).toBeNull();
+    });
+
+    it('moves nothing for a Seller login, and the sign-out after it clears the device wishlist', () => {
+      saveAsGuest();
+      logIn({
+        success: true, USER_ID: 8, USER_NAME: 'seller', USER_TYPE: 'SELLER', USER_TYPE_ID: 3, SELLER_ID: 5,
+        ACCESSTOKEN: tokenWithClaims({ USER_ID: 8, SELLER_ID: 5 }),
+      });
+      wishlist.sync();
+      http.expectNone(() => true);
+
+      TestBed.inject(AuthService).clearSession();
+      TestBed.tick();
+      expect(stored()).toBeNull();
+      expect(wishlist.has(TISSUE)).toBe(false);
+      expect(wishlist.hasDeviceItems()).toBe(false);
+    });
+
+    it('never gives one customer\'s unsent items to the next account', () => {
+      wishlist.toggleProduct(TISSUE);
+      signInCustomer();
+      // Signed out before they were moved: they go with the session.
+      TestBed.inject(AuthService).clearSession();
+      TestBed.tick();
+      expect(wishlist.has(TISSUE)).toBe(false);
+
+      TestBed.inject(AuthService).setSession(
+        { id: '9', email: '', firstName: 'asha', lastName: '', userType: 'CUSTOMER' },
+        tokenWithClaims({ USER_ID: 9, CUSTOMER_ID: 2 }),
+      );
+      wishlist.sync();
+      http.expectOne(syncUrl()).flush(wishlistResponse([]));
+      http.expectNone(MANAGE_URL);
+      let result: WishlistMergeResult | undefined;
+      wishlist.mergeDeviceItems().subscribe((value) => (result = value));
+      expect(result).toEqual({ added: [], alreadySaved: [], failed: [] });
+      http.expectNone(() => true);
+    });
   });
 
   it('tells a seller that only customers can save items, without any request', () => {
@@ -268,9 +521,9 @@ describe('WishlistService', () => {
   });
 
   // CHANGED (new): the backend's auth text ("Access token is required") is never shown.
-  it('sends a customer whose session ended to Login and back, and otherwise shows a plain message, on a 401', () => {
+  // CHANGED: a session that ended saves the ADD on this device, as a guest's heart (it opened Login).
+  it('saves on this device when the session ended during an ADD, and otherwise shows a plain message, on a 401', () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
-    vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/products/18');
     const unauthorized = { status: 401, statusText: 'Unauthorized' };
     syncWishlist([]);
 
@@ -280,17 +533,32 @@ describe('WishlistService', () => {
       type: 'error',
       message: `${TISSUE.name} could not be saved to your wishlist. Please try again.`,
     });
-    expect(navigate).not.toHaveBeenCalled();
 
-    // The error interceptor ended the session: Login, then back to the product.
+    // The error interceptor ended the session: saved on this device, for the next sign-in.
     toast.dismiss();
-    wishlist.toggleProduct(TISSUE);
+    wishlist.toggleProduct(TISSUE, 28);
     const request = http.expectOne(MANAGE_URL);
     TestBed.inject(AuthService).clearSession();
     request.flush({ status: 'FAILED', message: 'Access token is required' }, unauthorized);
-    expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/products/18' } });
-    expect(toast.current()).toBeNull();
-    expect(wishlist.has(TISSUE)).toBe(false);
+    expect(toast.current()).toEqual({ type: 'success', message: 'tissuee was added to your wishlist.' });
+    expect(stored()).toEqual(['18:28']);
+    expect(wishlist.has(TISSUE, 28)).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // CHANGED (new)
+  it('says a REMOVE needs the account when the session ended during it, changing nothing on this device', () => {
+    syncWishlist([wishlistRow({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null })]);
+
+    const request = tap(TISSUE);
+    expect(request.request.body).toEqual({ PRODUCT_ID: 18, PRODUCT_VARIANT_ID: null, ACTION: 'REMOVE' });
+    TestBed.inject(AuthService).clearSession();
+    request.flush({ status: 'FAILED', message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
+
+    expect(toast.current()).toEqual({
+      type: 'error', message: 'Your session has ended. Sign in to remove tissuee from your wishlist.',
+    });
+    expect(stored()).toBeNull();
   });
 
   it('never shows another customer\'s saved items', () => {

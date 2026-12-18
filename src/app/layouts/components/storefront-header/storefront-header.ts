@@ -275,7 +275,8 @@ export class StorefrontHeader {
   }
 
   protected logout(): void {
-    this.auth.clearSession();
+    // CHANGED: logout (was clearSession): also ends the login's refresh cookie and its "Remember me", in every tab.
+    this.auth.logout();
     this.closeAccountMenu();
     void this.router.navigateByUrl(this.routes.home);
   }

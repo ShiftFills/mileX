@@ -17,9 +17,8 @@ import { EMPTY, Observable, Subscription, catchError, defer, forkJoin, map, of, 
 import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
 import { PaymentMethodService } from '@core/services/payment-method.service';
-import { ProductCatalogService, ProductDetails } from '@core/services/product-catalog.service';
+import { ProductCatalogService, ProductDetails, productDetailsImage } from '@core/services/product-catalog.service';
 import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
-import { isS3ImageKey } from '@core/services/s3-image.service';
 import { ToastService } from '@core/services/toast.service';
 import { ProductVariant, ProductVariantService } from '@features/admin/services/product-variant.service';
 import {
@@ -35,7 +34,6 @@ import { orderStatusKey, orderStatusTone } from '@shared/components/order-card/o
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Table, TableCellContext, TableColumn } from '@shared/components/table/table';
 import { CustomerOrderDetail, CustomerOrderLine } from '@shared/models';
-import { productImageUrl } from '@shared/utils/product-image-url';
 import { OrderService } from '../../services/order.service';
 
 type OrderDetailStatus = 'loading' | 'success' | 'not-found' | 'error';
@@ -90,16 +88,15 @@ function statusLabel(status: string): string {
 }
 
 /** A variant uses only its own image. A product-only order line uses PRODUCT_IMAGE. */
+// CHANGED: productDetailsImage (as Customer Orders), so a PRODUCT_IMAGE stored as "products/<id>/images/<file>" shows
+// its products/get IMAGES URL instead of the broken URL "/products/<id>/images/<file>".
 function productImageSource(
   variant: ProductVariant | undefined,
   product: ProductDetails | null,
   hasVariant: boolean,
 ): ProductImageSource {
   if (hasVariant) return variant ? variantImageSource(variant) : {};
-  const productImage = product?.PRODUCT_IMAGE?.trim() ?? '';
-  if (isS3ImageKey(productImage)) return { imageKey: productImage };
-  const url = productImageUrl(productImage);
-  return url ? { imageUrl: url } : {};
+  return productDetailsImage(product);
 }
 
 function orderItem(

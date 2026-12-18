@@ -289,7 +289,8 @@ export class AdminLayout {
   // CHANGED (new): Logout clears the session (user, token and per-user data) and opens the login screen.
   protected logout(): void {
     this.closeAccountMenu();
-    this.auth.clearSession();
+    // CHANGED: logout (was clearSession): also ends the login's refresh cookie and its "Remember me", in every tab.
+    this.auth.logout();
     void this.router.navigateByUrl(APP_ROUTES.login);
   }
 }

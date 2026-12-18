@@ -42,11 +42,14 @@ The API base URL is provided by `src/environments/environment.ts` for production
 the Angular dev-server proxy configured in `proxy.conf.mjs`; set the production environment's
 `apiUrl` to the deployed API base URL before release.
 
-The dev proxy also keeps the backend's refresh cookie apart per account (login and refresh send an
-`X-Milex-Auth-Tab` header with a key of the user name in development), so an Admin tab and a Seller tab of one browser
-each stay signed in, and tabs of one account share a cookie. Run only one `ng serve` on port 4200. A
-production build talks to the backend directly; per-tab logins there need the backend to return the refresh token in the
-login / refresh JSON (`REFRESHTOKEN`) and accept it in the `user/refresh` body, which the app already uses when present.
+Each browser tab keeps its own login (sessionStorage). A tab opened while another MileX tab is open starts signed
+out, so each tab can sign in to its own account; only the first tab after a browser restart resumes the latest login
+(with "Remember me"). The dev proxy also keeps the backend's refresh cookie apart per account (login, refresh and
+logout send an `X-Milex-Auth-Tab` header with a key of the user name in development), so an Admin tab and a Seller tab
+of one browser each stay signed in, and tabs of one account share a cookie. Run only one `ng serve` on port 4200. A
+production build talks to the backend directly, which keeps one refresh cookie per browser; set `authCookiePerTab: true`
+in `environment.ts` once the backend names its refresh cookie per `X-Milex-Auth-Tab` (as `proxy.conf.mjs` does) and
+allows that header in CORS. The refresh token stays in the HttpOnly cookie: the app never reads it.
 
 The shared `ApiService` owns HTTP methods and base-URL joining. Endpoint paths are centralized in
 `src/app/core/constants/api-endpoints.ts`; product response mapping and paged requests live in

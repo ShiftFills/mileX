@@ -11,8 +11,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '@core/services/auth.service';
-import { ProductCatalogService, ProductDetails } from '@core/services/product-catalog.service';
-import { isS3ImageKey } from '@core/services/s3-image.service';
+import { ProductCatalogService, ProductDetails, productDetailsImage } from '@core/services/product-catalog.service';
 import { SearchRecord, SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { APP_ROUTES } from '@core/constants/app-routes';
@@ -25,7 +24,6 @@ import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Pagination } from '@shared/components/pagination/pagination';
 import { SearchBox } from '@shared/components/search-box/search-box';
 import { CustomerOrdersPage, OrderSummary } from '@shared/models';
-import { productImageUrl } from '@shared/utils/product-image-url';
 import { findInPages, screenSearch, searchErrorMessage } from '@shared/utils/search-state';
 import { Observable, Subscription, catchError, defer, forkJoin, map, of, switchMap, throwError } from 'rxjs';
 import { OrderService } from '../../services/order.service';
@@ -265,12 +263,12 @@ export class OrderList {
           const variantImage = variant ? variantImageSource(variant) : {};
           // CHANGED: an S3 key is passed as imageKey (the card shows its signed URL) instead of being turned
           // into the broken relative URL "/products/<file>". Legacy "uploads/..." paths keep their URL.
-          const productImage = details?.PRODUCT_IMAGE?.trim() ?? '';
+          // CHANGED: productDetailsImage, so a PRODUCT_IMAGE the backend stored as "products/<id>/images/<file>"
+          // shows its products/get IMAGES URL; it became the broken URL "/products/<id>/images/<file>".
           const hasVariant = item.productVariantId !== null && item.productVariantId !== undefined;
-          const imageKey = hasVariant
-            ? variantImage.imageKey ?? ''
-            : isS3ImageKey(productImage) ? productImage : '';
-          const image = imageKey ? undefined : hasVariant ? variantImage.imageUrl : productImageUrl(productImage);
+          const productImage = hasVariant ? {} : productDetailsImage(details);
+          const imageKey = hasVariant ? variantImage.imageKey ?? '' : productImage.imageKey ?? '';
+          const image = imageKey ? undefined : hasVariant ? variantImage.imageUrl : productImage.imageUrl;
           return {
             ...item,
             ...(details?.PRODUCT_NAME.trim() ? { name: details.PRODUCT_NAME.trim() } : {}),

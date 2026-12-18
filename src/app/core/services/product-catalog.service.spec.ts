@@ -9,6 +9,7 @@ import { MASTER_DATA_CHANNEL, MasterDataKind, MasterDataSyncService } from './ma
 import { authInterceptor } from '../interceptors/auth.interceptor';
 import {
   ProductCatalogService, ProductDetails, ProductFormFields, ProductInsertPayload, ProductInsertResult, ProductUpdatePayload,
+  productDetailsImage,
 } from './product-catalog.service';
 import { API_BASE_URL } from '../config/api.config';
 import { API_ENDPOINTS } from '../constants/api-endpoints';
@@ -1380,6 +1381,35 @@ describe('ProductCatalogService', () => {
       http.expectNone((request) => request.url.endsWith('/products/get'));
     });
 
+    // CHANGED (new): the Admin listing's All products (STATUS=-1), and `fresh` reads (All Products).
+    it('sends STATUS=-1, and asks the API again for a fresh read, keeping its answer for later cached reads', () => {
+      const url = '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&STATUS=-1&LIMIT=5&OFFSET=0';
+      const product = (name: string) => ({
+        status: 'SUCCESS', data: [{ PRODUCT_ID: 9, PRODUCT_NAME: name, SELLING_PRICE: '100.00', IS_ACTIVE: 'ACTIVE' }],
+      });
+      const names: string[] = [];
+      const read = (fresh?: boolean) =>
+        catalog.loadListingPage({ status: -1 }, 1, 5, fresh === undefined ? {} : { fresh })
+          .subscribe((page) => names.push(page.items[0]?.name ?? ''));
+
+      read(true);
+      http.expectOne(url).flush(product('First'));
+      read(true);
+      http.expectOne(url).flush(product('Second'));
+      // A read without `fresh` gets the latest answer without a request.
+      read();
+      http.expectNone((request) => request.url.endsWith('/products/get'));
+      read(false);
+      http.expectNone((request) => request.url.endsWith('/products/get'));
+      expect(names).toEqual(['First', 'Second', 'Second', 'Second']);
+
+      catalog.loadListingProduct(9, { status: -1 }, { fresh: true }).subscribe();
+      http.expectOne('/api/products/get?PRODUCT_ID=9&CATEGORY_ID=-1&BRAND_ID=-1&STATUS=-1&LIMIT=1&OFFSET=0')
+        .flush(product('Third'));
+      catalog.loadListingProduct(9, { status: -1 }, { fresh: true }).subscribe();
+      http.expectOne((request) => request.params.get('PRODUCT_ID') === '9').flush(product('Fourth'));
+    });
+
     it('rejects invalid paging or IDs without making an API request', () => {
       const errors: unknown[] = [];
       const record = { error: (error: unknown) => errors.push(error) };
@@ -1675,5 +1705,37 @@ describe('ProductCatalogService', () => {
       http.expectOne('/api/products/get?PRODUCT_ID=3').flush({ status: false, message: 'Product lookup failed' });
       expect(error).toEqual(new Error('Product lookup failed'));
     });
+  });
+});
+
+// CHANGED (new): the image Customer Orders and Order Details show for a product ordered without a variant.
+describe('productDetailsImage', () => {
+  const BUCKET = 'https://shiftfills.s3.ap-south-1.amazonaws.com';
+  const MAIN = 'products/1/images/69794ba9-9068-49e5-80c5-a996c958b927.jpg';
+  const SECOND = 'products/1/images/df6407b6-3403-47c2-909c-aa4cb8000d7c.webp';
+  const product = (image: string | null, images: { path: string; url: string }[] = []): ProductDetails =>
+    ({ PRODUCT_ID: 1, PRODUCT_NAME: 'samsung s23', PRODUCT_IMAGE: image, ...(images.length ? { IMAGES: images } : {}) }) as ProductDetails;
+
+  it('shows the backend\'s own "products/<id>/images/<file>" path by its IMAGES URL, never as an app-relative path', () => {
+    const details = product(MAIN, [{ path: SECOND, url: `${BUCKET}/${SECOND}` }, { path: MAIN, url: `${BUCKET}/${MAIN}` }]);
+    expect(productDetailsImage(details)).toEqual({ imageUrl: `${BUCKET}/${MAIN}` });
+  });
+
+  it('keeps an S3 key as a key (signed through s3/images), and a full URL or an uploads path as its URL', () => {
+    expect(productDetailsImage(product('products/866dea6f.png'))).toEqual({ imageKey: 'products/866dea6f.png' });
+    expect(productDetailsImage(product(`${BUCKET}/${MAIN}`))).toEqual({ imageUrl: `${BUCKET}/${MAIN}` });
+    expect(productDetailsImage(product('uploads/products/headset.png'))).toEqual({ imageUrl: '/uploads/products/headset.png' });
+  });
+
+  it('falls back to the first IMAGES URL (the listing image) when PRODUCT_IMAGE is empty or held by no entry', () => {
+    const images = [{ path: SECOND, url: `${BUCKET}/${SECOND}` }];
+    expect(productDetailsImage(product(null, images))).toEqual({ imageUrl: `${BUCKET}/${SECOND}` });
+    expect(productDetailsImage(product(MAIN, images))).toEqual({ imageUrl: `${BUCKET}/${SECOND}` });
+  });
+
+  it('gives nothing to show, never a broken URL, without a usable image or without a product', () => {
+    expect(productDetailsImage(product(null))).toEqual({});
+    expect(productDetailsImage(product(MAIN))).toEqual({});
+    expect(productDetailsImage(null)).toEqual({});
   });
 });

@@ -8,6 +8,8 @@ export const environment = {
   // CHANGED (new): ng serve's proxy (proxy.conf.mjs) keeps the backend's one refresh cookie apart per account, so each
   // tab keeps its own login (an Admin tab and a Seller tab renew independently). Needs authApiUrl to stay "/api".
   authCookiePerTab: true,
+  // CHANGED (new): the backend's refresh-token lifetime in days (see environment.ts).
+  refreshTokenDays: 7,
   // CHANGED (new): AWS S3 file API (upload, image URL, list, delete), reached through the dev-server proxy. That
   // server sends no CORS headers, so the browser cannot call it directly from the app's origin.
   // CHANGED: "/api" (was "/s3-api"), so the upload is "/api/s3/upload". proxy.conf.mjs sends "/api/s3/**" to the

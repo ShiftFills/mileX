@@ -6,8 +6,10 @@
     "start": "ng serve",
     "build": "ng build",
     "build:milex": "ng build --configuration production --base-href /milex/",
+    "serve:milex": "node scripts/serve-milex.mjs test-server 8081",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test"
+    "test": "ng test",
+    "test:scripts": "node --test scripts/*.test.mjs"
   },
   "private": true,
   "packageManager": "npm@10.9.7",

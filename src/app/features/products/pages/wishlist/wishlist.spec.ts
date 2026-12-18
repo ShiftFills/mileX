@@ -12,7 +12,8 @@ import { Wishlist } from './wishlist';
 
 const USER_ID = 3;
 const CUSTOMER_ID = 1;
-const WISHLIST_URL = (offset = 0): string => `/api/wishlist/get?LIMIT=10&OFFSET=${offset}`;
+// CHANGED: LIMIT 5, the page size since 26aaf17 (it was 10).
+const WISHLIST_URL = (offset = 0): string => `/api/wishlist/get?LIMIT=5&OFFSET=${offset}`;
 const MANAGE_URL = '/api/wishlist/manage';
 const INSERT_URL = '/api/shopping_cart/insert';
 const CART_URL = `/api/shopping_cart/get?CUSTOMER_ID=${CUSTOMER_ID}`;
@@ -763,24 +764,25 @@ describe('Wishlist', () => {
     });
   });
 
-  it('pages through the wishlist with LIMIT 10 and OFFSET', async () => {
-    const firstPage = Array.from({ length: 10 }, (_, index) => wishlistRow({ WISHLIST_ID: 100 + index, PRODUCT_VARIANT_ID: 100 + index }));
+  // CHANGED: LIMIT 5 (it was 10).
+  it('pages through the wishlist with LIMIT 5 and OFFSET', async () => {
+    const firstPage = Array.from({ length: 5 }, (_, index) => wishlistRow({ WISHLIST_ID: 100 + index, PRODUCT_VARIANT_ID: 100 + index }));
     await openAsCustomer(firstPage);
     flushDetails([3]);
     await settle();
     ignoreImages();
-    expect(cards()).toHaveLength(10);
-    expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–10 items on this page');
+    expect(cards()).toHaveLength(5);
+    expect(text(root().querySelector('app-pagination'))).toContain('Showing 1–5 items on this page');
 
     (root().querySelector('app-pagination button[aria-label="Next page"]') as HTMLButtonElement).click();
     await settle();
-    http.expectOne(WISHLIST_URL(10)).flush(wishlistResponse([
-      wishlistRow({ WISHLIST_ID: 110, PRODUCT_VARIANT_ID: 110 }), wishlistRow({ WISHLIST_ID: 111, PRODUCT_VARIANT_ID: 111 }),
+    http.expectOne(WISHLIST_URL(5)).flush(wishlistResponse([
+      wishlistRow({ WISHLIST_ID: 105, PRODUCT_VARIANT_ID: 105 }), wishlistRow({ WISHLIST_ID: 106, PRODUCT_VARIANT_ID: 106 }),
     ]));
     await settle();
 
     expect(cards()).toHaveLength(2);
-    expect(text(root().querySelector('app-pagination'))).toContain('Showing 11–12 of 12 items');
+    expect(text(root().querySelector('app-pagination'))).toContain('Showing 6–7 of 7 items');
   });
 
   it('shows the empty state, and the API error with Try again', async () => {
@@ -801,6 +803,7 @@ describe('Wishlist', () => {
     expect(text()).toContain('Your wishlist is empty');
   });
 
+  // CHANGED: the device items' cards read the brand names (as the account's items do).
   it('keeps the device wishlist for a guest and never calls wishlist/get', async () => {
     localStorage.setItem('milex.wishlist', JSON.stringify(['3']));
     fixture = TestBed.createComponent(Wishlist);
@@ -810,6 +813,8 @@ describe('Wishlist', () => {
       data: [{ PRODUCT_ID: 3, PRODUCT_NAME: 'Leather Wallet', SELLING_PRICE: '999.00', PRICE: '1299.00', STOCK_QUANTITY: 20, IS_ACTIVE: 'ACTIVE' }],
     });
     await settle();
+    flushDetails([]);
+    await settle();
 
     http.expectNone((request) => request.url.endsWith('/wishlist/get'));
     expect(cards()).toHaveLength(1);
@@ -817,8 +822,148 @@ describe('Wishlist', () => {
     expect(moveButton(cards()[0]).textContent).toContain('Add to Cart');
   });
 
+  // CHANGED (new): a guest saves without signing in; the screen lists each saved item as an account's item is shown.
+  describe('a guest\'s saved items (this device)', () => {
+    /** The catalog's Leather Wallet (product 3) and Travel Mug (product 4). */
+    const CATALOG = [
+      { PRODUCT_ID: 3, VARIANT_ID: 9, SELLER_ID: 6, CATEGORY_ID: 1, BRAND_ID: 2, PRODUCT_NAME: 'Leather Wallet', PRODUCT_CODE_SKU: 'SKU0003', SELLING_PRICE: '999.00', PRICE: '1299.00', STOCK_QUANTITY: 20, IS_ACTIVE: 'ACTIVE' },
+      { PRODUCT_ID: 4, VARIANT_ID: 12, SELLER_ID: 7, CATEGORY_ID: 2, BRAND_ID: 3, PRODUCT_NAME: 'Travel Mug', SELLING_PRICE: '450.00', PRICE: '500.00', STOCK_QUANTITY: 8, IS_ACTIVE: 'ACTIVE' },
+    ];
+
+    async function openWith(saved: string[]): Promise<void> {
+      localStorage.setItem('milex.wishlist', JSON.stringify(saved));
+      fixture = TestBed.createComponent(Wishlist);
+      fixture.detectChanges();
+      http.expectOne('/api/products/get?STATUS=ACTIVE').flush({ status: 'SUCCESS', data: CATALOG });
+      await settle();
+    }
+
+    it('shows a saved variant with its own price, options and image, apart from the main product', async () => {
+      await openWith(['3', '3:9']);
+      flushDetails([3]);
+      await settle();
+
+      const [main, variant] = cards();
+      expect(cards()).toHaveLength(2);
+      expect(text(main.querySelector('h2'))).toBe('Leather Wallet');
+      expect(priceRow(main)).toBe('₹999 ₹1,299 23% OFF');
+      expect(text(main)).toContain('Brand: Hidesign');
+      expect(text(main)).not.toContain('Classic');
+      expect(text(variant.querySelector('h2'))).toBe('Leather Wallet');
+      expect(text(variant)).toContain('Classic · Brown / M');
+      expect(text(variant)).toContain('Brand: Hidesign');
+      expect(priceRow(variant)).toBe('₹949');
+      http.expectOne((request) => request.url.endsWith('/s3/images/variants/brown.png')).flush({
+        success: true, imageKey: 'variants/brown.png', imageUrl: 'https://bucket.s3.amazonaws.com/variants/brown.png?sig=1', expiresIn: 3600,
+      });
+      await settle();
+      expect(variant.querySelector('img')?.getAttribute('src')).toBe('https://bucket.s3.amazonaws.com/variants/brown.png?sig=1');
+      http.expectNone((request) => request.url.endsWith('/wishlist/get'));
+    });
+
+    it('removes an item from this device with its heart, without Login or any request', async () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      await openWith(['3', '3:9', '4']);
+      flushDetails([3]);
+      await settle();
+      ignoreImages();
+
+      removeButton(cards()[1]).click();
+      await settle();
+
+      expect(JSON.parse(localStorage.getItem('milex.wishlist') ?? 'null')).toEqual(['3', '4']);
+      expect(cards().map((card) => text(card.querySelector('h2')))).toEqual(['Leather Wallet', 'Travel Mug']);
+      expect(text(cards()[0])).not.toContain('Classic');
+      expect(toast.current()).toEqual({ type: 'success', message: 'Leather Wallet was removed from your wishlist.' });
+      expect(navigate).not.toHaveBeenCalled();
+      http.expectNone((request) => request.url.includes('/wishlist/'));
+    });
+
+    it('adds a saved variant to the guest\'s cart as that variant, with its seller and price', async () => {
+      await openWith(['4:13']);
+      flushDetails([]);
+      http.expectOne(variantUrl(4)).flush({
+        status: 'SUCCESS',
+        data: [{ VARIANT_ID: 13, VARIANT_NAME: 'Steel', PRODUCT_ID: 4, SELLER_ID: 8, PRICE: '420.00', STOCK_QUANTITY: 3, COLOUR_NAME: 'Silver', SIZE_NAME: null, STATUS: 'ACTIVE' }],
+      });
+      await settle();
+      ignoreImages();
+
+      moveButton(cards()[0]).click();
+      await settle();
+      http.expectOne((request) => request.url.endsWith('/all_category/get')).flush({
+        status: 'SUCCESS', data: [{ CATEGORY_ID: 2, CATEGORY_NAME: 'Kitchen' }],
+      });
+      await settle();
+
+      expect(TestBed.inject(CartService).guestItems()).toEqual([
+        expect.objectContaining({
+          product: expect.objectContaining({ id: '4', price: 420 }),
+          quantity: 1,
+          guest: expect.objectContaining({ variantId: 13, sellerId: 8, sizeId: null, unitPrice: 420 }),
+        }),
+      ]);
+    });
+  });
+
+  // CHANGED (new): what was saved on this device as a guest goes into the customer's wishlist.
+  describe('items saved on this device before signing in', () => {
+    const LIST_URL = '/api/wishlist/get?LIMIT=100&OFFSET=0';
+
+    it('adds them to the wishlist when the page opens, then lists them', async () => {
+      localStorage.setItem('milex.wishlist', JSON.stringify(['3:9']));
+      signInCustomer();
+      fixture = TestBed.createComponent(Wishlist);
+      fixture.detectChanges();
+      http.expectOne('/api/products/get?STATUS=ACTIVE').flush({ status: 'SUCCESS', data: [] });
+      http.expectOne(LIST_URL).flush(wishlistResponse([]));
+      const add = http.expectOne(MANAGE_URL);
+      expect(add.request.body).toEqual({ PRODUCT_ID: 3, PRODUCT_VARIANT_ID: 9, ACTION: 'ADD' });
+      add.flush(managed(3, 9, 'ADD'));
+      http.expectOne(WISHLIST_URL()).flush(wishlistResponse([wishlistRow()]));
+      await settle();
+      http.expectOne(CART_URL).flush({ success: true, data: [] });
+      flushDetails([3]);
+      await settle();
+      ignoreImages();
+
+      expect(localStorage.getItem('milex.wishlist')).toBeNull();
+      expect(cards()).toHaveLength(1);
+      expect(text(cards()[0])).toContain('Classic · Brown / M');
+      expect(text()).not.toContain('Saved on this device');
+    });
+
+    it('keeps an item it could not add under "Saved on this device", and says so', async () => {
+      localStorage.setItem('milex.wishlist', JSON.stringify(['3']));
+      signInCustomer();
+      fixture = TestBed.createComponent(Wishlist);
+      fixture.detectChanges();
+      http.expectOne('/api/products/get?STATUS=ACTIVE').flush({
+        status: 'SUCCESS',
+        data: [{ PRODUCT_ID: 3, PRODUCT_NAME: 'Leather Wallet', SELLING_PRICE: '999.00', PRICE: '1299.00', STOCK_QUANTITY: 20, IS_ACTIVE: 'ACTIVE' }],
+      });
+      http.expectOne(LIST_URL).flush(wishlistResponse([]));
+      http.expectOne(MANAGE_URL).flush({ status: false, message: 'PRODUCT NOT FOUND' });
+      http.expectOne(WISHLIST_URL()).flush(wishlistResponse([]));
+      await settle();
+      http.expectOne(CART_URL).flush({ success: true, data: [] });
+      flushDetails([]);
+      await settle();
+
+      expect(toast.current()).toEqual({
+        type: 'error',
+        message: 'An item saved on this device could not be added to your wishlist. It is still listed under “Saved on this device”.',
+      });
+      expect(JSON.parse(localStorage.getItem('milex.wishlist') ?? 'null')).toEqual(['3']);
+      expect(text()).toContain('Your wishlist is empty');
+      expect(text(root().querySelector('#wishlist-device-title'))).toBe('Saved on this device');
+      expect(cards().map((card) => text(card.querySelector('h2')))).toEqual(['Leather Wallet']);
+    });
+  });
+
   // CHANGED (new): a guest's Add to Cart adds a guest row (no Login); clothing opens its page to choose a size.
   describe('a guest\'s Add to Cart', () => {
+    // CHANGED: and the brand names the cards show.
     async function openAsGuest(): Promise<void> {
       localStorage.setItem('milex.wishlist', JSON.stringify(['3', '4']));
       fixture = TestBed.createComponent(Wishlist);
@@ -830,6 +975,8 @@ describe('Wishlist', () => {
           { PRODUCT_ID: 4, VARIANT_ID: 12, SELLER_ID: 7, CATEGORY_ID: 2, PRODUCT_NAME: 'Travel Mug', SELLING_PRICE: '450.00', PRICE: '500.00', STOCK_QUANTITY: 8, IS_ACTIVE: 'ACTIVE' },
         ],
       });
+      await settle();
+      flushDetails([]);
       await settle();
       ignoreImages();
     }

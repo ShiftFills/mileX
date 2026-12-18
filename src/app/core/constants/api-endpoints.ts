@@ -246,6 +246,9 @@ export const API_ENDPOINTS = {
     login: 'user/login',
     // CHANGED (new): POST, no body. The backend reads the HttpOnly `refreshToken` cookie it sets at login.
     refresh: 'user/refresh',
+    // CHANGED (new): POST at Logout. The backend is to revoke the refresh token and clear its HttpOnly cookie; until it
+    // has this route the call fails quietly and Logout still ends the session in the app (AuthService.logout).
+    logout: 'user/logout',
   },
   orderManagement: {
     get: 'order_dashboard/get',
@@ -354,6 +357,9 @@ export const API_ENDPOINTS = {
     get: 'shopping_cart/get',
     insert: 'shopping_cart/insert',
     delete: 'shopping_cart/delete',
+    // CHANGED (new): PUT `{ CART_ID, ACTION: "INCREASE" | "DECREASE" }` changes one cart row's quantity by one; the answer
+    // `data` has the row's new QUANTITY.
+    quantity: 'quantity',
   },
   // CHANGED: the wishlist has its own APIs. They replace wishlist/save_for_later (the hearts and the cart's Save for
   // later) and move_to_cart/get + move_to_cart/update (the Wishlist screen), which worked on saved cart rows (CART_ID).

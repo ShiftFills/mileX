@@ -30,7 +30,8 @@ export interface ProductLookupOption {
 }
 
 // CHANGED (new): API STATUS values for the All Products status filter.
-export type ProductListingStatus = 'ACTIVE' | 'INACTIVE';
+// CHANGED: -1, every status in the Admin listing ("All" tab, `STATUS=-1`); a Seller's "All" sends no STATUS (AllProducts).
+export type ProductListingStatus = 'ACTIVE' | 'INACTIVE' | -1;
 /** STATUS sent by the storefront's products/get calls: inactive products are delisted. */
 // CHANGED (new)
 const ACTIVE_STATUS: ProductListingStatus = 'ACTIVE';
@@ -47,6 +48,16 @@ export interface ProductListingFilters {
   brandId?: number;
   status?: ProductListingStatus;
   sellerId?: number;
+}
+
+/**
+ * How a listing read uses the kept pages. `fresh`: always ask the API (the answer then replaces the kept one), for a
+ * screen whose every tab, filter or page change must show the API's current data (Admin / Seller All Products).
+ * Without it, a page already read for the same request is reused (Home, Products).
+ */
+// CHANGED (new)
+export interface ProductListingReadOptions {
+  fresh?: boolean;
 }
 
 export interface ProductInsertPayload {
@@ -524,6 +535,31 @@ export function productMainImage(product: Product, path: string): { imageKey?: s
   if (stored?.imageUrl) return { imageUrl: stored.imageUrl };
   if (product.imageKey) return { imageKey: product.imageKey };
   return product.imageUrl && product.imageUrl !== PRODUCT_FALLBACK_IMAGE ? { imageUrl: product.imageUrl } : null;
+}
+
+/**
+ * The main image of a product read with loadProductById (products/get?PRODUCT_ID=<id>), by the same rule as
+ * productMainImage, for ProductImageDisplayService:
+ * - an S3 key in PRODUCT_IMAGE ("<folder>/<file name>") as `imageKey`: shown by its signed s3/images URL;
+ * - a full URL or a legacy "uploads/..." path as its `imageUrl`;
+ * - the backend's own "products/<id>/images/<file>" path (s3/images answers 404 for it, and as a path it is a broken
+ *   app-relative URL): the IMAGE_URL of the product's IMAGES entry stored under that path;
+ * - otherwise (no PRODUCT_IMAGE, or a path no IMAGES entry holds) the product's first IMAGES URL, the image the
+ *   product listing shows; nothing ({}) when it has none, so the screen never shows a broken image.
+ */
+// CHANGED (new): Customer Orders and Order Details turned such a PRODUCT_IMAGE into "/products/<id>/images/<file>" on
+// the app's own host, a broken image (e.g. "samsung s23", product 1, on orders ORD0004 and ORD0005).
+export function productDetailsImage(product: ProductDetails | null | undefined): { imageKey?: string; imageUrl?: string } {
+  if (!product) return {};
+  const path = product.PRODUCT_IMAGE?.trim() ?? '';
+  if (isS3ImageKey(path)) return { imageKey: path };
+  if (isDisplayableImagePath(path)) {
+    const url = productImageUrl(path);
+    return url ? { imageUrl: url } : {};
+  }
+  const images = product.IMAGES ?? [];
+  const url = (path ? images.find((image) => image.path === path)?.url : undefined) ?? images[0]?.url;
+  return url ? { imageUrl: url } : {};
 }
 
 /** The first of `fields` the record has a non-empty text or number in, trimmed ('' when none). */
@@ -1644,10 +1680,12 @@ export class ProductCatalogService {
    * every seller on the Home page).
    */
   // CHANGED (new): replaces loadSellerPage. Admin and Seller share this request and differ only by SELLER_ID.
+  // CHANGED: `options.fresh` asks the API even when this page was read before (ProductListingReadOptions).
   loadListingPage(
     filters: ProductListingFilters,
     page: number,
     pageSize: number,
+    options: ProductListingReadOptions = {},
   ): Observable<PaginatedResponse<Product>> {
     const error =
       invalidPaging(page, pageSize) ??
@@ -1663,7 +1701,7 @@ export class ProductCatalogService {
       BRAND_ID: filters.brandId ?? -1,
       ...(filters.sellerId !== undefined ? { SELLER_ID: filters.sellerId } : {}),
       ...(filters.status !== undefined ? { STATUS: filters.status } : {}),
-    }, page, pageSize);
+    }, page, pageSize, options.fresh === true);
   }
 
   /**
@@ -1673,7 +1711,12 @@ export class ProductCatalogService {
    * PRODUCTS on All Products, whose records do not carry the stock, status or IDs a row needs.
    */
   // CHANGED (new)
-  loadListingProduct(productId: number, filters: ProductListingFilters): Observable<Product | null> {
+  // CHANGED: `options.fresh`, as for loadListingPage.
+  loadListingProduct(
+    productId: number,
+    filters: ProductListingFilters,
+    options: ProductListingReadOptions = {},
+  ): Observable<Product | null> {
     if (!Number.isSafeInteger(productId) || productId <= 0) {
       return throwError(() => new RangeError('Product ID must be a positive safe integer.'));
     }
@@ -1689,15 +1732,19 @@ export class ProductCatalogService {
       BRAND_ID: filters.brandId ?? -1,
       ...(filters.sellerId !== undefined ? { SELLER_ID: filters.sellerId } : {}),
       ...(filters.status !== undefined ? { STATUS: filters.status } : {}),
-    }, 1, 1).pipe(map((page) => page.items.find((product) => product.id === String(productId)) ?? null));
+    }, 1, 1, options.fresh === true).pipe(
+      map((page) => page.items.find((product) => product.id === String(productId)) ?? null),
+    );
   }
 
   // CHANGED: shared page request + cache for loadPage and loadListingPage. The cache key is built from
   // the request params, so different filters, sellers and storefront pages never share a cached page.
+  // CHANGED: `fresh` skips a kept page and sends the request; its answer is kept in its place.
   private requestProductPage(
     scopeParams: Record<string, string | number>,
     page: number,
     pageSize: number,
+    fresh = false,
   ): Observable<PaginatedResponse<Product>> {
     const offset = offsetForPage(page, pageSize);
     if (!Number.isSafeInteger(offset)) {
@@ -1705,7 +1752,7 @@ export class ProductCatalogService {
     }
     const scope = Object.entries(scopeParams).map(([key, value]) => `${key}=${value}`).join('&');
     const cacheKey = `${scope}:${pageSize}:${offset}`;
-    const cachedRequest = this.pageRequests.get(cacheKey);
+    const cachedRequest = fresh ? undefined : this.pageRequests.get(cacheKey);
     if (cachedRequest) {
       // Map preserves insertion order, so reinserting marks this page as recently used.
       this.pageRequests.delete(cacheKey);
@@ -1729,6 +1776,8 @@ export class ProductCatalogService {
         }),
         shareReplay({ bufferSize: 1, refCount: true }),
       );
+    // CHANGED: a fresh read replaces the kept page, as the most recently used one.
+    this.pageRequests.delete(cacheKey);
     this.pageRequests.set(cacheKey, request);
     while (this.pageRequests.size > MAX_CACHED_PRODUCT_PAGES) {
       const oldestKey = this.pageRequests.keys().next().value;

@@ -14,6 +14,8 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const loginUrl = `${baseUrl}/${API_ENDPOINTS.user.login}`;
   // CHANGED (new): the refresh request gets no Authorization header.
   const refreshUrl = `${baseUrl}/${API_ENDPOINTS.user.refresh}`;
+  // CHANGED (new): nor does Logout's call (the refresh-token cookie names the session to end, as for the refresh).
+  const logoutUrl = `${baseUrl}/${API_ENDPOINTS.user.logout}`;
   const isApiCall = req.url === baseUrl || req.url.startsWith(`${baseUrl}/`);
   // CHANGED (new): S3 requests (s3/upload, s3/images/...) stay without the token now that the S3 API base can be
   // the main API base (both are "/api" in development).
@@ -22,7 +24,7 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
     .map((path) => `${s3BaseUrl}/${path}`)
     .some((url) => req.url === url || req.url.startsWith(`${url}/`));
 
-  return token && isApiCall && !isS3Call && req.url !== loginUrl && req.url !== refreshUrl
+  return token && isApiCall && !isS3Call && req.url !== loginUrl && req.url !== refreshUrl && req.url !== logoutUrl
     ? next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }))
     : next(req);
 };

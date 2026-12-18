@@ -106,7 +106,7 @@
         class="products-table-wrap"
         [columns]="tableColumns()"
         [rows]="visibleRows()"
-        [emptyMessage]="search.active() ? 'No products found for “' + search.state().term + '”.' : 'No API products match these filters on this page.'"
+        [emptyMessage]="emptyMessage()"
       />
 
       <ng-template #selectAllHeader>

@@ -76,9 +76,11 @@ describe('SessionPrompt', () => {
     fixture.detectChanges();
 
     expect(auth.isAuthenticated()).toBe(false);
+    // CHANGED: Login's "Your session expired" comes from a one-time note now, not from `sessionExpired=true`.
     expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], {
-      queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/all' },
+      queryParams: { returnUrl: '/admin/products/all' },
     });
+    expect(auth.takeSessionExpiredNotice()).toBe(true);
     expect(prompt()).toBeNull();
   });
 

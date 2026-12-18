@@ -11,6 +11,7 @@ import {
 import { authInterceptor } from '@core/interceptors/auth.interceptor';
 import { errorInterceptor } from '@core/interceptors/error.interceptor';
 import { provideDemoSession } from '@core/demo-session';
+import { provideSessionKeeper } from '@core/services/session-keeper.service';
 import { routes } from './app.routes';
 
 export const appConfig: ApplicationConfig = {
@@ -26,6 +27,9 @@ export const appConfig: ApplicationConfig = {
       withHashLocation(),
     ),
     provideDemoSession(),
+    // CHANGED (new): before the first navigation, resumes this browser's login in a tab without one ("Remember me",
+    // new tabs) and renews an expired access token; then keeps the session in step on return to the tab and across tabs.
+    provideSessionKeeper(),
     provideHttpClient(withFetch(), withInterceptors([authInterceptor, errorInterceptor])),
   ],
 };

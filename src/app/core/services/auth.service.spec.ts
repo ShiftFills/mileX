@@ -8,7 +8,10 @@ import { API_BASE_URL, AUTH_API_BASE_URL, AUTH_TAB_COOKIES, AUTH_TAB_HEADER } fr
 import { authInterceptor } from '../interceptors/auth.interceptor';
 import { SESSION_ACCOUNT_SWITCHED_MESSAGE, errorInterceptor } from '../interceptors/error.interceptor';
 import { ApiService } from './api.service';
-import { AuthService, CustomerRegistrationPayload } from './auth.service';
+import {
+  AuthService, AuthSessionEvent, CustomerRegistrationPayload, REFRESH_LEASE_MS, REFRESH_LEASE_POLL_MS,
+  REMEMBERED_LOGIN_DAYS, SESSION_RESUME_COOKIE,
+} from './auth.service';
 
 function tokenWithClaims(claims: Record<string, unknown>): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=/g, '')}.signature`;
@@ -48,6 +51,9 @@ describe('AuthService', () => {
         provideHttpClientTesting(),
         { provide: API_BASE_URL, useValue: API },
         { provide: AUTH_API_BASE_URL, useValue: AUTH_API },
+        // CHANGED (new): production's one refresh cookie per browser (the test build has the development environment,
+        // whose flag is on; the per-account cookie has its own describe below).
+        { provide: AUTH_TAB_COOKIES, useValue: false },
         { provide: Router, useValue: { url: '/admin/products/all', navigate: vi.fn() } },
       ],
     });
@@ -702,9 +708,12 @@ describe('AuthService', () => {
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.isAuthenticated()).toBe(false);
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      // CHANGED: the Seller Login for a Seller; the session-expired note is a one-time notice, not a URL parameter.
       expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
-        queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/all' },
+        queryParams: { audience: 'seller', returnUrl: '/admin/products/all' },
       });
+      expect(service.takeSessionExpiredNotice()).toBe(true);
+      expect(service.takeSessionExpiredNotice()).toBe(false);
     });
 
     it('preserves the signed-in session when a refresh error does not confirm session invalidation', () => {
@@ -762,7 +771,7 @@ describe('AuthService', () => {
       expect(service.isAuthenticated()).toBe(false);
       expect(navigate()).toHaveBeenCalledTimes(1);
       expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
-        queryParams: { sessionExpired: 'true', returnUrl: '/admin/products/all' },
+        queryParams: { audience: 'seller', returnUrl: '/admin/products/all' },
       });
     });
 
@@ -778,7 +787,7 @@ describe('AuthService', () => {
       expect((outcome.error as HttpErrorResponse).status).toBe(401);
       expect(service.isAuthenticated()).toBe(false);
       expect(navigate()).toHaveBeenCalledWith([APP_ROUTES.login], {
-        queryParams: { sessionExpired: 'true', returnUrl: '/products/17' },
+        queryParams: { audience: 'seller', returnUrl: '/products/17' },
       });
     });
 
@@ -914,53 +923,141 @@ describe('AuthService', () => {
       http.expectNone(REFRESH_URL);
     });
 
-    // CHANGED (new): a refresh token the backend may return in the JSON is kept per tab and sent back in the body.
-    describe('refresh token in the JSON (REFRESHTOKEN)', () => {
-      const loginResponse = (refreshToken?: string): Record<string, unknown> => ({
-        success: true, USER_ID: 60, USER_NAME: 'rahul_ocean', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, SELLER_ID: 24,
-        ACCESSTOKEN: OLD_TOKEN, ...(refreshToken ? { REFRESHTOKEN: refreshToken } : {}),
-      });
+    // CHANGED (new): plain http (the live site) has no Web Locks, so tabs renew one after another through a lease in
+    // localStorage; otherwise two tabs could send the same refresh cookie at once.
+    describe('one refresh at a time across tabs without Web Locks (refresh lease)', () => {
+      const lease = (): unknown => JSON.parse(localStorage.getItem(STORAGE_KEYS.refreshLease) ?? 'null');
+      const holdLease = (until = Date.now() + REFRESH_LEASE_MS): void =>
+        localStorage.setItem(STORAGE_KEYS.refreshLease, JSON.stringify({ owner: 'another-tab', until }));
 
-      it('keeps the login\'s refresh token for this tab, sends it in the refresh body and keeps a rotated one', () => {
-        service.clearSession();
-        loginWith(loginResponse('rt-login'));
-        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-login'));
-        expect(localStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+      afterEach(() => vi.useRealTimers());
 
-        get('/products/get');
-        http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
+      it('holds the lease while it renews and lets it go afterwards, also when the refresh fails', () => {
+        expect(navigator.locks).toBeUndefined();
+        service.refreshAccessToken().subscribe();
         const refresh = http.expectOne(REFRESH_URL);
-        expect(refresh.request.body).toEqual({ REFRESHTOKEN: 'rt-login' });
-        refresh.flush({ ...refreshResponse(), REFRESHTOKEN: 'rt-rotated' });
-        http.expectOne(`${API}/products/get`).flush({});
-        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-rotated'));
+        expect(lease()).toEqual({ owner: expect.any(String), until: expect.any(Number) });
+        refresh.flush(refreshResponse());
+        expect(lease()).toBeNull();
+        expect(service.token()).toBe(NEW_TOKEN);
 
-        // A refresh answer without one keeps the stored token.
-        get('/orders');
-        http.expectOne(`${API}/orders`).flush({}, UNAUTHORIZED);
-        const second = http.expectOne(REFRESH_URL);
-        expect(second.request.body).toEqual({ REFRESHTOKEN: 'rt-rotated' });
-        second.flush(refreshResponse(tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 3 })));
-        http.expectOne(`${API}/orders`).flush({});
-        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBe(JSON.stringify('rt-rotated'));
+        service.refreshAccessToken().subscribe({ error: () => undefined });
+        http.expectOne(REFRESH_URL).error(new ProgressEvent('error'));
+        expect(lease()).toBeNull();
       });
 
-      it('drops it at sign-out and at a login that brings none, and then sends an empty body as before', () => {
-        service.clearSession();
-        loginWith(loginResponse('rt-login'));
-        service.clearSession();
-        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+      it('waits while another tab renews, then uses the token that tab got instead of sending its own', () => {
+        vi.useFakeTimers();
+        holdLease();
+        let token: string | undefined;
+        service.refreshAccessToken().subscribe((value) => (token = value));
 
-        loginWith(loginResponse('rt-again'));
-        loginWith(loginResponse());
-        expect(sessionStorage.getItem(STORAGE_KEYS.refreshToken)).toBeNull();
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 5);
+        http.expectNone(REFRESH_URL);
+        // The other tab's new token arrives (SessionKeeperService), then its lease goes.
+        expect(service.adoptRenewedToken(service.identity()!, NEW_TOKEN)).toBe(true);
+        localStorage.removeItem(STORAGE_KEYS.refreshLease);
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
+
+        http.expectNone(REFRESH_URL);
+        expect(token).toBe(NEW_TOKEN);
+        expect(lease()).toBeNull();
+      });
+
+      it('waits while another tab renews, then sends its own refresh (with the cookie that tab left)', () => {
+        vi.useFakeTimers();
+        holdLease();
+        let token: string | undefined;
+        service.refreshAccessToken().subscribe((value) => (token = value));
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 3);
+        http.expectNone(REFRESH_URL);
+
+        localStorage.removeItem(STORAGE_KEYS.refreshLease);
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
+        http.expectOne(REFRESH_URL).flush(refreshResponse());
+
+        expect(token).toBe(NEW_TOKEN);
+        expect(lease()).toBeNull();
+      });
+
+      it('does not wait for a lease that lapsed (a tab closed during its refresh), nor longer than the lease lasts', () => {
+        holdLease(Date.now() - 1);
+        service.refreshAccessToken().subscribe();
+        http.expectOne(REFRESH_URL).flush(refreshResponse());
+
+        vi.useFakeTimers();
+        holdLease();
+        service.refreshAccessToken().subscribe();
+        vi.advanceTimersByTime(REFRESH_LEASE_MS - REFRESH_LEASE_POLL_MS);
+        http.expectNone(REFRESH_URL);
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 2);
+        http.expectOne(REFRESH_URL).flush(refreshResponse(tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 3 })));
+      });
+
+      it('renews at once where localStorage cannot keep the lease', () => {
+        const setItem = Storage.prototype.setItem;
+        const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key === STORAGE_KEYS.refreshLease) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          setItem.call(this, key, value);
+        });
+        try {
+          service.refreshAccessToken().subscribe();
+          http.expectOne(REFRESH_URL).flush(refreshResponse());
+          expect(service.token()).toBe(NEW_TOKEN);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('makes a resumed login wait for another tab\'s refresh too', () => {
+        vi.useFakeTimers();
+        service.clearSession();
+        document.cookie = `${SESSION_RESUME_COOKIE}=session.; Path=/`;
+        holdLease();
+        let resumed: boolean | undefined;
+        service.restoreSession().subscribe((value) => (resumed = value));
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 2);
+        http.expectNone(REFRESH_URL);
+
+        localStorage.removeItem(STORAGE_KEYS.refreshLease);
+        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
+        http.expectOne(REFRESH_URL).flush(refreshResponse());
+        expect(resumed).toBe(true);
+        document.cookie = `${SESSION_RESUME_COOKIE}=; Path=/; Max-Age=0`;
+      });
+    });
+
+    // CHANGED: the refresh token stays in the backend's HttpOnly cookie. One in the JSON is never kept or sent back, so
+    // script on the page cannot read a 7-day credential (was: kept per tab and sent in the refresh body).
+    describe('refresh token in the JSON (REFRESHTOKEN)', () => {
+      const storedValues = (): string[] =>
+        [sessionStorage, localStorage].flatMap((storage) =>
+          Array.from({ length: storage.length }, (_, index) => storage.getItem(storage.key(index) ?? '') ?? ''),
+        );
+
+      it('is never stored, and refresh and logout send an empty body (the cookie carries it)', () => {
+        service.clearSession();
+        loginWith({
+          success: true, USER_ID: 60, USER_NAME: 'rahul_ocean', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, SELLER_ID: 24,
+          ACCESSTOKEN: OLD_TOKEN, REFRESHTOKEN: 'rt-login',
+        });
+        expect(service.isAuthenticated()).toBe(true);
+        expect(storedValues().some((value) => value.includes('rt-login'))).toBe(false);
 
         get('/products/get');
         http.expectOne(`${API}/products/get`).flush({}, UNAUTHORIZED);
         const refresh = http.expectOne(REFRESH_URL);
         expect(refresh.request.body).toBeNull();
-        refresh.flush(refreshResponse());
+        expect(refresh.request.withCredentials).toBe(true);
+        refresh.flush({ ...refreshResponse(), REFRESHTOKEN: 'rt-rotated' });
         http.expectOne(`${API}/products/get`).flush({});
+        expect(service.token()).toBe(NEW_TOKEN);
+        expect(storedValues().some((value) => value.includes('rt-'))).toBe(false);
+
+        service.logout();
+        const logout = http.expectOne(`${AUTH_API}/user/logout`);
+        expect(logout.request.body).toBeNull();
+        logout.flush({ success: true });
       });
     });
   });
@@ -1051,8 +1148,17 @@ describe('AuthService', () => {
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
     });
 
-    it('sends no key header to a cross-origin auth URL or when the build has no per-tab proxy', () => {
+    // CHANGED: a cross-origin auth URL gets the key too when per-account cookies are on (the backend, once it does what
+    // the proxy does); was never sent there.
+    it('sends the key to the backend directly when per-account cookies are on, and no key when they are off', () => {
       configureWith(AUTH_API, true);
+      const key = signIn(AUTH_API).tabHeader;
+      expect(key).toMatch(/^[0-9a-f]{16}$/);
+      expect(refreshTabHeader(AUTH_API)).toBe(key);
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBe(JSON.stringify(key));
+
+      configureWith(AUTH_API, false);
+      service.clearSession();
       expect(signIn(AUTH_API).tabHeader).toBeNull();
       expect(refreshTabHeader(AUTH_API)).toBeNull();
       expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
@@ -1060,6 +1166,33 @@ describe('AuthService', () => {
       configureWith(SAME_ORIGIN_AUTH, false);
       expect(signIn(SAME_ORIGIN_AUTH).tabHeader).toBeNull();
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBeNull();
+    });
+
+    // CHANGED (new): a resumed login (new tab, browser restart after Remember me) and Logout name the account's cookie.
+    it("resumes a remembered login and logs out with that account's key", () => {
+      document.cookie = 'milex_resume=; Path=/; Max-Age=0';
+      configureWith(SAME_ORIGIN_AUTH, true);
+      service.login('rahul_ocean', 'Secret@123', true).subscribe();
+      const login = http.expectOne(`${SAME_ORIGIN_AUTH}/user/login`);
+      const key = login.request.headers.get(AUTH_TAB_HEADER);
+      login.flush(SELLER_LOGIN);
+      expect(document.cookie).toContain(`milex_resume=remember.${key}`);
+
+      sessionStorage.clear();
+      configureWith(SAME_ORIGIN_AUTH, true);
+      let restored: boolean | undefined;
+      service.restoreSession().subscribe((value) => (restored = value));
+      const refresh = http.expectOne(`${SAME_ORIGIN_AUTH}/user/refresh`);
+      expect(refresh.request.headers.get(AUTH_TAB_HEADER)).toBe(key);
+      refresh.flush(SELLER_LOGIN);
+      expect(restored).toBe(true);
+      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBe(JSON.stringify(key));
+
+      service.logout();
+      const logout = http.expectOne(`${SAME_ORIGIN_AUTH}/user/logout`);
+      expect(logout.request.headers.get(AUTH_TAB_HEADER)).toBe(key);
+      logout.flush({ success: true });
+      expect(document.cookie).not.toContain('milex_resume=');
     });
 
     it('refreshes a tab signed in before this change with the key its account gets at login', () => {
@@ -1070,6 +1203,234 @@ describe('AuthService', () => {
       service.setSession(SELLER_USER, tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 1 }));
       expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
+    });
+  });
+
+  // CHANGED (new): "Remember me on this device", resuming a login in a tab without a session, Logout, and the tabs.
+  describe('Remember me, resuming a login and Logout', () => {
+    const REFRESH_URL = `${AUTH_API}/user/refresh`;
+    const LOGOUT_URL = `${AUTH_API}/user/logout`;
+    const UNAUTHORIZED = { status: 401, statusText: 'Unauthorized' };
+    const customerToken = (claims: Record<string, unknown> = {}): string =>
+      tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1, iat: 1, ...claims });
+    const CUSTOMER_LOGIN = {
+      success: true, message: 'Login successful',
+      USER_ID: 3, USER_NAME: 'john123', USER_TYPE: 'CUSTOMER', USER_TYPE_ID: 2, CUSTOMER_ID: 1,
+      ACCESSTOKEN: customerToken(),
+    };
+
+    const resumeCookie = (): string | undefined =>
+      document.cookie.split(';').map((part) => part.trim())
+        .find((part) => part.startsWith(`${SESSION_RESUME_COOKIE}=`))?.slice(SESSION_RESUME_COOKIE.length + 1);
+    const clearResumeCookie = (): void => {
+      document.cookie = `${SESSION_RESUME_COOKIE}=; Path=/; Max-Age=0`;
+    };
+
+    /** Signs in through the login API; returns the request body the backend got. */
+    function signIn(rememberMe: boolean): unknown {
+      service.login(' john123 ', 'John@123', rememberMe).subscribe();
+      const login = http.expectOne(LOGIN_URL);
+      login.flush(CUSTOMER_LOGIN);
+      return login.request.body;
+    }
+
+    /** A new tab, or the browser opened again: this tab's session (sessionStorage) is gone, cookies are not. */
+    function openNewTab(): void {
+      http.verify();
+      sessionStorage.clear();
+      TestBed.resetTestingModule();
+      configure();
+    }
+
+    function restore(): { restored?: boolean } {
+      const outcome: { restored?: boolean } = {};
+      service.restoreSession().subscribe((restored) => (outcome.restored = restored));
+      return outcome;
+    }
+
+    beforeEach(clearResumeCookie);
+    afterEach(clearResumeCookie);
+
+    it('sends REMEMBER_ME to the login API only when Remember me is ticked', () => {
+      expect(signIn(true)).toEqual({ USER_NAME: 'john123', USER_PASSWORD: 'John@123', REMEMBER_ME: true });
+      service.clearSession();
+      expect(signIn(false)).toEqual({ USER_NAME: 'john123', USER_PASSWORD: 'John@123' });
+    });
+
+    // CHANGED: 7 days, the backend's refresh-token lifetime (was 30).
+    it('keeps a remembered login resumable for 7 days, and an unremembered one for this browser session only', () => {
+      const written = vi.spyOn(document, 'cookie', 'set');
+
+      signIn(true);
+      expect(REMEMBERED_LOGIN_DAYS).toBe(7);
+      expect(written).toHaveBeenLastCalledWith(`${SESSION_RESUME_COOKIE}=remember.; Path=/; SameSite=Lax; Max-Age=604800`);
+      expect(resumeCookie()).toBe('remember.');
+
+      signIn(false);
+      // No Max-Age / Expires: the browser drops it when it is closed, so a restart never resumes this login.
+      expect(written).toHaveBeenLastCalledWith(`${SESSION_RESUME_COOKIE}=session.; Path=/; SameSite=Lax`);
+      expect(resumeCookie()).toBe('session.');
+      written.mockRestore();
+    });
+
+    it('resumes the login in a new tab or after a browser restart, with the account and role the refresh names', () => {
+      signIn(true);
+      openNewTab();
+      expect(service.isAuthenticated()).toBe(false);
+
+      const outcome = restore();
+      const refresh = http.expectOne(REFRESH_URL);
+      expect(refresh.request.method).toBe('POST');
+      expect(refresh.request.body).toBeNull();
+      expect(refresh.request.withCredentials).toBe(true);
+      expect(refresh.request.headers.has('Authorization')).toBe(false);
+      refresh.flush({ ...CUSTOMER_LOGIN, message: 'Token refreshed successfully', ACCESSTOKEN: customerToken({ iat: 2 }) });
+
+      expect(outcome.restored).toBe(true);
+      expect(service.user()).toMatchObject({ id: '3', userName: 'john123', userType: 'CUSTOMER', userTypeId: 2 });
+      expect(service.customerId()).toBe(1);
+      expect(service.token()).toBe(customerToken({ iat: 2 }));
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(customerToken({ iat: 2 })));
+      expect(resumeCookie()).toBe('remember.');
+    });
+
+    it('never resumes for a guest who never signed in, or after Logout', () => {
+      expect(restore().restored).toBe(false);
+      http.expectNone(REFRESH_URL);
+
+      signIn(true);
+      service.logout();
+      http.expectOne(LOGOUT_URL).flush({ success: true });
+      openNewTab();
+      expect(restore().restored).toBe(false);
+      http.expectNone(REFRESH_URL);
+      expect(service.isAuthenticated()).toBe(false);
+    });
+
+    it('forgets the login when the backend rejects the refresh session, and keeps it after a network failure', () => {
+      signIn(true);
+      openNewTab();
+
+      const offline = restore();
+      http.expectOne(REFRESH_URL).error(new ProgressEvent('error'));
+      expect(offline.restored).toBe(false);
+      expect(resumeCookie()).toBe('remember.');
+
+      const expired = restore();
+      http.expectOne(REFRESH_URL).flush({ success: false, message: 'Invalid or expired refresh token' }, UNAUTHORIZED);
+      expect(expired.restored).toBe(false);
+      expect(resumeCookie()).toBeUndefined();
+      expect(restore().restored).toBe(false);
+      http.expectNone(REFRESH_URL);
+    });
+
+    it('sends one resume request for callers that ask at the same time', () => {
+      signIn(false);
+      openNewTab();
+      const first = restore();
+      const second = restore();
+      http.expectOne(REFRESH_URL).flush({ ...CUSTOMER_LOGIN, ACCESSTOKEN: customerToken({ iat: 2 }) });
+      expect([first.restored, second.restored]).toEqual([true, true]);
+    });
+
+    it('Logout asks the backend to end the refresh cookie, forgets the login and tells the other tabs', () => {
+      signIn(true);
+      const identity = service.identity();
+      expect(identity).toBe('3|1|||CUSTOMER|2');
+      const events: AuthSessionEvent[] = [];
+      service.sessionEvents.subscribe((event) => events.push(event));
+
+      service.logout();
+      const logout = http.expectOne(LOGOUT_URL);
+      expect(logout.request.method).toBe('POST');
+      expect(logout.request.withCredentials).toBe(true);
+      expect(logout.request.headers.has('Authorization')).toBe(false);
+      // The backend has no logout route yet: the session still ends here.
+      logout.flush('Cannot POST /api/user/logout', { status: 404, statusText: 'Not Found' });
+
+      expect(service.isAuthenticated()).toBe(false);
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
+      expect(resumeCookie()).toBeUndefined();
+      expect(events).toEqual([{ type: 'logout', identity }]);
+      http.expectNone(REFRESH_URL);
+      expect((TestBed.inject(Router).navigate as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+    });
+
+    // CHANGED: the login event is for this tab's services only (SessionKeeperService no longer posts it).
+    it("announces a login (to this tab's services) and a renewed token, and renews a remembered login", () => {
+      const events: AuthSessionEvent[] = [];
+      service.sessionEvents.subscribe((event) => events.push(event));
+      signIn(true);
+      expect(events).toEqual([{ type: 'login', user: service.user(), token: customerToken() }]);
+
+      const written = vi.spyOn(document, 'cookie', 'set');
+      TestBed.inject(ApiService).get('/orders').subscribe();
+      http.expectOne(`${API}/orders`).flush({}, UNAUTHORIZED);
+      http.expectOne(REFRESH_URL).flush({ ...CUSTOMER_LOGIN, ACCESSTOKEN: customerToken({ iat: 2 }) });
+      http.expectOne(`${API}/orders`).flush({});
+
+      expect(events[1]).toEqual({ type: 'token', identity: '3|1|||CUSTOMER|2', token: customerToken({ iat: 2 }) });
+      expect(written).toHaveBeenCalledWith(
+        `${SESSION_RESUME_COOKIE}=remember.; Path=/; SameSite=Lax; Max-Age=${REMEMBERED_LOGIN_DAYS * 86400}`,
+      );
+      written.mockRestore();
+    });
+
+    // CHANGED (new): replaces adoptSession (a tab no longer takes over another tab's login).
+    it('says whether there is a login to resume: after a login, not after Logout', () => {
+      expect(service.hasResumableLogin()).toBe(false);
+      signIn(false);
+      expect(service.hasResumableLogin()).toBe(true);
+      service.logout();
+      http.expectOne(LOGOUT_URL).flush({ success: true });
+      expect(service.hasResumableLogin()).toBe(false);
+    });
+
+    it("takes another tab's renewed token only for the same account and role, and never a shorter one", () => {
+      signIn(false);
+      const identity = service.identity() ?? '';
+      const later = customerToken({ iat: 2, exp: 2_000_000_000 });
+
+      expect(service.adoptRenewedToken('60|||24|SELLER|1', later)).toBe(false);
+      expect(service.adoptRenewedToken(identity, tokenWithClaims({ USER_ID: 4, CUSTOMER_ID: 9 }))).toBe(false);
+      expect(service.adoptRenewedToken(identity, later)).toBe(true);
+      expect(service.token()).toBe(later);
+      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(later));
+
+      expect(service.adoptRenewedToken(identity, customerToken({ iat: 3, exp: 1_900_000_000 }))).toBe(false);
+      expect(service.token()).toBe(later);
+    });
+
+    it("reads the access token's expiry from its exp claim", () => {
+      const now = Math.floor(Date.now() / 1000);
+      expect(service.accessTokenExpiresWithin()).toBe(false);
+      const user = { id: '3', email: '', firstName: 'john123', lastName: '', userType: 'CUSTOMER', userTypeId: 2 };
+
+      service.setSession(user, customerToken({ exp: now - 5 }));
+      expect(service.accessTokenExpiresWithin()).toBe(true);
+      service.setSession(user, customerToken({ exp: now + 600 }));
+      expect(service.accessTokenExpiresWithin()).toBe(false);
+      expect(service.accessTokenExpiresWithin(700_000)).toBe(true);
+      service.setSession(user, customerToken());
+      expect(service.accessTokenExpiresWithin(700_000)).toBe(false);
+    });
+
+    it("leaves Login's session-expired note once, never for a signed-in user, and never after Logout", () => {
+      signIn(true);
+      service.expireSession();
+      expect(resumeCookie()).toBeUndefined();
+      expect(service.takeSessionExpiredNotice()).toBe(true);
+      expect(service.takeSessionExpiredNotice()).toBe(false);
+
+      signIn(true);
+      service.expireSession({ keepResume: true });
+      expect(resumeCookie()).toBe('remember.');
+      signIn(true);
+      expect(service.takeSessionExpiredNotice()).toBe(false);
+
+      service.expireSession();
+      service.logout();
+      expect(service.takeSessionExpiredNotice()).toBe(false);
     });
   });
 

@@ -63,17 +63,65 @@ describe('Login', () => {
     expect(password.type).toBe('password');
   });
 
-  it('shows a session-expired message when redirected after refresh rejection', () => {
-    const route = TestBed.inject(ActivatedRoute);
-    Object.defineProperty(route, 'snapshot', {
-      configurable: true,
-      value: { ...route.snapshot, queryParamMap: convertToParamMap({ sessionExpired: 'true' }) },
-    });
+  // CHANGED: the note comes from the session that just expired in this tab (AuthService.expireSession), once.
+  it('shows a session-expired message once, when this tab was sent here after its session expired', () => {
+    const auth = TestBed.inject(AuthService);
+    auth.setSession(
+      { id: '60', email: '', firstName: 'rahul_ocean', lastName: '', userName: 'rahul_ocean', userType: 'SELLER', userTypeId: 1 },
+      tokenFor(60),
+    );
+    auth.expireSession();
     const expiredFixture = TestBed.createComponent(Login);
     expiredFixture.detectChanges();
 
     expect(expiredFixture.nativeElement.querySelector('.login-message')?.textContent)
       .toContain('Your session expired. Please sign in again.');
+
+    // Opening Login again (a reload, Back, a saved link) no longer shows it.
+    const againFixture = TestBed.createComponent(Login);
+    againFixture.detectChanges();
+    expect(againFixture.nativeElement.querySelector('.login-message')).toBeNull();
+  });
+
+  // CHANGED (new): the stale message of the user's report: Login opened from an old `?sessionExpired=true` URL (the
+  // address bar's suggestion, a restored tab, a bookmark) long after, with no session that expired.
+  it('shows no session-expired message for a stale sessionExpired=true URL', () => {
+    const route = TestBed.inject(ActivatedRoute);
+    Object.defineProperty(route, 'snapshot', {
+      configurable: true,
+      value: { ...route.snapshot, queryParamMap: convertToParamMap({ sessionExpired: 'true', returnUrl: '/admin/dashboard' }) },
+    });
+    const staleFixture = TestBed.createComponent(Login);
+    staleFixture.detectChanges();
+
+    expect(staleFixture.nativeElement.querySelector('.login-message')).toBeNull();
+  });
+
+  // CHANGED (new): "Remember me on this device" reaches the login API (it was not read).
+  it('sends Remember me with the login when the box is ticked', async () => {
+    const remember = fixture.nativeElement.querySelector('input[name="remember"]') as HTMLInputElement;
+    expect(remember.checked).toBe(false);
+    remember.click();
+    const userName = fixture.nativeElement.querySelector('#login-username') as HTMLInputElement;
+    const password = fixture.nativeElement.querySelector('#login-password') as HTMLInputElement;
+    userName.value = 'john123';
+    userName.dispatchEvent(new Event('input', { bubbles: true }));
+    password.value = 'John@123';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(remember.checked).toBe(true);
+
+    (fixture.nativeElement.querySelector('form') as HTMLFormElement).dispatchEvent(
+      new SubmitEvent('submit', { bubbles: true, cancelable: true }),
+    );
+    const request = http.expectOne('/api/user/login');
+    expect(request.request.body).toEqual({ USER_NAME: 'john123', USER_PASSWORD: 'John@123', REMEMBER_ME: true });
+    request.flush({
+      success: true, USER_ID: 3, USER_NAME: 'john123', USER_TYPE: 'CUSTOMER', USER_TYPE_ID: 2, ACCESSTOKEN: tokenFor(3),
+    });
+    await fixture.whenStable();
+    expect(TestBed.inject(Router).url).toBe('/');
+    document.cookie = 'milex_resume=; Path=/; Max-Age=0';
   });
 
   it('toggles password visibility', () => {

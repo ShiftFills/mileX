@@ -1,5 +1,8 @@
 import { Injectable, inject } from '@angular/core';
-import { CartApiDetails, CartInsertPayload, CartItem, CartVariantDetails, Product } from '@shared/models';
+// CHANGED: CartQuantityAction and CartQuantityPayload (PUT quantity).
+import {
+  CartApiDetails, CartInsertPayload, CartItem, CartQuantityAction, CartQuantityPayload, CartVariantDetails, Product,
+} from '@shared/models';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
@@ -219,10 +222,11 @@ function mapCartItem(value: unknown): CartItem {
 }
 
 /**
- * Checks the `status` / `success` envelope of a list of cart rows (shopping_cart/get) and returns its `data` rows
- * (none for `data: null`). `subject` names the API in the errors.
+ * Checks the `status` / `success` envelope of an answer and returns it. A failure it reports is thrown with its
+ * `message`, else with `failure`. `subject` names the API in the errors.
  */
-function responseRows(response: unknown, subject: string): unknown[] {
+// CHANGED (new): split from responseRows (unchanged), for the quantity answer too.
+function successfulEnvelope(response: unknown, subject: string, failure: string): Record<string, unknown> {
   if (!isRecord(response)) {
     throw new Error(`The ${subject} API returned an invalid response.`);
   }
@@ -244,10 +248,18 @@ function responseRows(response: unknown, subject: string): unknown[] {
     !successfulStatus ||
     (success !== undefined && !isSuccessFlag(success))
   ) {
-    throw new Error(message ?? `The ${subject} could not be loaded.`);
+    throw new Error(message ?? failure);
   }
+  return response;
+}
 
-  const data = response['data'] ?? response['DATA'];
+/**
+ * Checks the `status` / `success` envelope of a list of cart rows (shopping_cart/get) and returns its `data` rows
+ * (none for `data: null`). `subject` names the API in the errors.
+ */
+function responseRows(response: unknown, subject: string): unknown[] {
+  const envelope = successfulEnvelope(response, subject, `The ${subject} could not be loaded.`);
+  const data = envelope['data'] ?? envelope['DATA'];
   if (data === null) return [];
   if (!Array.isArray(data)) {
     throw new Error(`The ${subject} API returned an invalid item list.`);
@@ -262,6 +274,32 @@ function mapCartResponse(response: unknown, requestedCustomerId: number): CartIt
     throw new Error('The shopping cart API returned an item for a different customer.');
   }
   return items;
+}
+
+/** API name used in the quantity answer's errors (CHANGED (new)). */
+const CART_QUANTITY = 'cart quantity';
+
+/**
+ * The row's new QUANTITY in a PUT quantity answer: `{ success, message, data: { CART_ID, PRODUCT_ID, QUANTITY } }`.
+ * Throws a failure the answer reports (with its message), and an answer whose data is missing, names another CART_ID
+ * or PRODUCT_ID than the row's, or has no positive whole QUANTITY.
+ */
+// CHANGED (new)
+function updatedQuantity(response: unknown, cartId: number, productId: number): number {
+  const envelope = successfulEnvelope(response, CART_QUANTITY, 'The cart did not accept the new quantity.');
+  const data = envelope['data'] ?? envelope['DATA'];
+  if (!isRecord(data)) {
+    throw new Error(`The ${CART_QUANTITY} API returned an invalid response.`);
+  }
+  const answeredCartId = data['CART_ID'];
+  if (answeredCartId !== undefined && answeredCartId !== null && Number(answeredCartId) !== cartId) {
+    throw new Error(`The ${CART_QUANTITY} API returned another cart item.`);
+  }
+  const answeredProductId = data['PRODUCT_ID'];
+  if (answeredProductId !== undefined && answeredProductId !== null && Number(answeredProductId) !== productId) {
+    throw new Error(`The ${CART_QUANTITY} API returned another product.`);
+  }
+  return requiredId(data['QUANTITY'], 'quantity', CART_QUANTITY);
 }
 
 const CART_ACTION_FAILURE = /\b(?:failure|failed|error|could not|unable|invalid|not found)\b/i;
@@ -420,6 +458,30 @@ export class ShoppingCartService {
       // CHANGED (new): a line that left the cart no longer keeps its image (added again, it gets the new one).
       tap(() => this.imageChoices.forget(details.customerId, cartItemLine(item))),
     );
+  }
+
+  /**
+   * Changes one cart row's quantity by one unit (PUT quantity `{ CART_ID, ACTION }`, ACTION "INCREASE" or "DECREASE")
+   * and emits the row's new QUANTITY as the backend answers it. The CART_ID is the row's own (shopping_cart/get), never
+   * its PRODUCT_ID. Nothing is sent for a row that is not in the saved cart (no CART_ID) or that belongs to another
+   * customer; an answer that reports a failure, names another cart row or product, or has no valid QUANTITY is an error.
+   */
+  // CHANGED (new)
+  changeQuantity(item: CartItem, action: CartQuantityAction): Observable<number> {
+    const details = item.apiDetails;
+    if (!details) {
+      return throwError(() => new Error('This item is not in the saved shopping cart, so its quantity cannot be changed through the API.'));
+    }
+    if (this.auth.customerId() !== details.customerId) {
+      return throwError(() => new Error('This cart item does not belong to the signed-in customer.'));
+    }
+    const payload: CartQuantityPayload = { CART_ID: Number(details.cartId), ACTION: action };
+    if (!Number.isSafeInteger(payload.CART_ID) || payload.CART_ID <= 0) {
+      return throwError(() => new RangeError('The cart ID must be a positive whole number.'));
+    }
+    return this.api
+      .put<unknown>(API_ENDPOINTS.shoppingCart.quantity, payload)
+      .pipe(map((response) => updatedQuantity(response, payload.CART_ID, Number(item.product.id))));
   }
 
   private deleteCartRow(payload: CartDeletePayload, defaultError: string): Observable<void> {

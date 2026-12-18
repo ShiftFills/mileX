@@ -63,7 +63,8 @@
         </div>
 
         <div class="login-form-options">
-          <label><input type="checkbox" name="remember" /> Remember me on this device</label>
+          <!-- CHANGED: the box is read now (same markup and look). -->
+          <label><input type="checkbox" name="remember" [checked]="rememberMe()" (change)="updateRememberMe($event)" /> Remember me on this device</label>
           <!-- CHANGED: hash routing would read a bare href="#forgot-password" as a route; this stays on this page. -->
           <a [routerLink]="[]" fragment="forgot-password" queryParamsHandling="preserve">Forgot Password?</a>
         </div>

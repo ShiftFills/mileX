@@ -30,7 +30,8 @@ import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Stepper } from '@shared/components/stepper/stepper';
-import { CartItem } from '@shared/models';
+// CHANGED: CartQuantityAction (the quantity buttons).
+import { CartItem, CartQuantityAction } from '@shared/models';
 import { eventValue } from '@shared/utils/form-events';
 import { Observable, finalize, map, of, switchMap, tap } from 'rxjs';
 
@@ -221,12 +222,29 @@ export class Cart {
     );
   }
 
-  protected setQuantity(item: CartItem, quantity: number): void {
+  /**
+   * The quantity buttons: one unit more or less, never below 1 or above maxQuantity. A customer's row (it has a CART_ID)
+   * changes through the cart API (CartService.changeQuantity, PUT quantity): it shows the quantity the backend answers,
+   * its buttons wait for that answer, and when the request fails it keeps its quantity and a message says why. A guest's
+   * row, or one saved only on this device (no CART_ID), changes on this device as before.
+   */
+  // CHANGED: was setQuantity(item, quantity), which changed a customer's row on this device only (the backend kept the
+  // old quantity, so a reload showed it again).
+  protected changeQuantity(item: CartItem, action: CartQuantityAction): void {
     // CHANGED: a delisted row's quantity cannot change (it can only be removed).
     if (this.isBusy(item) || this.isDelisted(item)) return;
+    const quantity = item.quantity + (action === 'INCREASE' ? 1 : -1);
     if (quantity < 1 || quantity > this.maxQuantity(item)) return;
-    // CHANGED: setItemQuantity (a guest's row is found by its product, variant and size).
-    this.cart.setItemQuantity(item, quantity);
+    if (!item.apiDetails) {
+      // CHANGED: setItemQuantity (a guest's row is found by its product, variant and size).
+      this.cart.setItemQuantity(item, quantity);
+      return;
+    }
+    // Not cancelled when the page closes: the backend may have the change already, so the cart (and its badge) take it.
+    this.cart.changeQuantity(item, action).subscribe({
+      error: (error: unknown) =>
+        this.toast.showError(`The quantity of ${item.product.name} was not changed. ${this.catalog.getErrorMessage(error)}`),
+    });
   }
 
   protected isSaving(item: CartItem): boolean {
@@ -238,8 +256,9 @@ export class Cart {
   }
 
   /** True while any API request for this row is in flight. */
+  // CHANGED: also its quantity change (CartService.quantityChanging).
   protected isBusy(item: CartItem): boolean {
-    return this.pendingAction(item) !== undefined;
+    return this.pendingAction(item) !== undefined || this.cart.quantityChanging(item);
   }
 
   /**
@@ -495,7 +514,8 @@ export class Cart {
   private scaledAmount(amount: number, item: CartItem): number {
     const originalQuantity = item.apiDetails?.originalQuantity ?? item.quantity;
     if (originalQuantity <= 0) return 0;
-    // Scale API line amounts when the existing local quantity control changes quantity.
+    // Scale API line amounts (read for originalQuantity) to the row's quantity: the backend's answer to a quantity
+    // button, or a quantity changed on this device.
     return Math.round((amount * item.quantity / originalQuantity + Number.EPSILON) * 100) / 100;
   }
 }

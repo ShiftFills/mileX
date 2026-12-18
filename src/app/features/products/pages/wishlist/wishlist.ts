@@ -234,12 +234,36 @@ export class Wishlist {
   private readonly selectedCategory = signal(ALL);
   protected readonly notice = signal('');
 
+  // ---- The items saved on this device (WishlistService.deviceItems): a guest's wishlist, and a customer's items not
+  // added to their wishlist yet ("Saved on this device") ----
+  /** The brand names for the device items' cards (loadDeviceDetails). */
+  // CHANGED (new)
+  private readonly deviceBrands = signal<ReadonlyMap<string, string>>(new Map());
+  /** Changes when loadDeviceDetails has read variant or image details (productVariants, productImageSources). */
+  // CHANGED (new)
+  private readonly deviceDetailsRead = signal(0);
+  private deviceDetailsRequest?: Subscription;
+
+  /**
+   * Each device item as a card, built as a customer's wishlist item is (savedItem): a saved variant shows its own
+   * image, price, options and SKU once its details are read; the main product its own; with its brand and stock.
+   */
+  // CHANGED (new): the device list showed the catalog products whose IDs were saved, without variant or details.
+  protected readonly deviceSaved = computed<SavedItem[]>(() => {
+    this.deviceDetailsRead();
+    const brands = this.deviceBrands();
+    return this.wishlist.deviceItems().map((item) =>
+      savedItem(item, this.productVariants.get(item.productId), brands, this.productImageSources.get(item.productId)),
+    );
+  });
+
+  // CHANGED: counts the device items (it counted the saved products).
   protected readonly filterOptions = computed<FilterOption[]>(() => {
-    const products = this.wishlist.products();
+    const items = this.wishlist.deviceItems();
     const counts = new Map<string, number>();
-    for (const { category } of products) counts.set(category, (counts.get(category) ?? 0) + 1);
+    for (const { product: { category } } of items) counts.set(category, (counts.get(category) ?? 0) + 1);
     return [
-      { value: ALL, label: 'All', count: products.length },
+      { value: ALL, label: 'All', count: items.length },
       ...[...counts.keys()].sort().map((category) => ({
         value: category,
         label: productCategoryLabel(category),
@@ -254,13 +278,11 @@ export class Wishlist {
     return this.filterOptions().some((option) => option.value === selected && option.count) ? selected : ALL;
   });
 
-  /** Filtered products displayed in the responsive product grid. */
-  protected readonly products = computed<Product[]>(() => {
+  /** The device items of the selected category, displayed in the responsive product grid. */
+  // CHANGED: device items (it was products).
+  protected readonly deviceShown = computed<SavedItem[]>(() => {
     const category = this.activeCategory();
-    const products = this.wishlist
-      .products()
-      .filter((product) => category === ALL || product.category === category);
-    return products;
+    return this.deviceSaved().filter((entry) => category === ALL || entry.item.product.category === category);
   });
 
   // ---- The account's wishlist (wishlist/get): signed-in customers ----
@@ -301,10 +323,16 @@ export class Wishlist {
     this.catalog.load();
     // A customer's wishlist, and the S3 image URLs of the products on screen (one request per distinct key; cached
     // URLs make none).
-    if (this.isCustomer()) this.loadSaved();
+    if (this.isCustomer()) this.loadSaved({ moveDeviceItems: true });
+    // CHANGED: the device items' images too.
     effect(() => {
-      const products = this.savedItems().map((item) => item.product);
+      const products = [...this.savedItems(), ...this.deviceSaved()].map((item) => item.product);
       untracked(() => this.productImages.show(products));
+    });
+    // CHANGED (new): the device items' brands, variants and images.
+    effect(() => {
+      const items = this.wishlist.deviceItems();
+      untracked(() => this.loadDeviceDetails(items));
     });
   }
 
@@ -312,15 +340,36 @@ export class Wishlist {
     this.selectedCategory.set(category);
   }
 
-  protected remove(productId: string): void {
-    this.wishlist.toggle(productId);
+  /** The heart of a device item: removes it from this device. */
+  // CHANGED: the item's product and variant (it was a product ID), and a toast as for the account's items.
+  protected remove(entry: SavedItem): void {
+    this.wishlist.removeFromDevice(entry.item.productId, entry.item.variantId);
+    this.toast.showSuccess(`${entry.product.name} was removed from your wishlist.`);
+  }
+
+  /**
+   * Add to Cart on a device item (addToCart). The main product is added as before; a saved variant is added as that
+   * variant, with its own seller and the price its card shows. Nothing for a delisted or out-of-stock item.
+   */
+  // CHANGED (new): device items can be variants now.
+  protected addDeviceItemToCart(entry: SavedItem): void {
+    if (entry.unavailable || !entry.product.inStock) return;
+    const { variantId, product } = entry.item;
+    if (variantId === null) {
+      this.addToCart(product);
+      return;
+    }
+    const variantProduct: Product = { ...entry.product, variantId };
+    delete variantProduct.sellerId;
+    if (entry.sellerId !== undefined) variantProduct.sellerId = entry.sellerId;
+    this.addToCart(variantProduct);
   }
 
   // CHANGED: a guest's product goes to their cart on this device as a guest row (CartService.addGuestItem, with the
   // product's own variant, seller and price), which Proceed to Checkout moves into their cart after Login. Clothing
   // (or a product whose category is unknown, or without variant or seller details) opens its page, where its size and
   // options are chosen. A signed-in visitor's Add to Cart is unchanged.
-  protected addToCart(product: Product): void {
+  private addToCart(product: Product): void {
     if (this.auth.isAuthenticated()) {
       this.cart.add(product);
       this.notice.set(`${product.name} added to your cart`);
@@ -364,7 +413,7 @@ export class Wishlist {
       void this.router.navigate([this.routes.login], { queryParams: { returnUrl: this.routes.wishlist } });
       return;
     }
-    if (this.savedStatus() !== 'loading') this.loadSaved();
+    if (this.savedStatus() !== 'loading') this.loadSaved({ moveDeviceItems: true });
   }
 
   /** The card button that shows this item's request in flight (heart: Remove, Add to Cart: Move to Cart). */
@@ -523,7 +572,10 @@ export class Wishlist {
       });
   }
 
-  private loadSaved(): void {
+  // CHANGED: `moveDeviceItems` (when the page opens, and Try again): items saved on this device (as a guest) are added
+  // to the wishlist first (WishlistService.mergeDeviceItems, shared with the move a login started), so the page lists
+  // them; any that could not be added stay "Saved on this device" and are reported. Paging moves nothing.
+  private loadSaved({ moveDeviceItems = false }: { moveDeviceItems?: boolean } = {}): void {
     this.request?.unsubscribe();
     if (this.needsSignIn()) {
       this.showSavedError('A valid customer ID is unavailable. Sign in again to load your wishlist.');
@@ -531,11 +583,45 @@ export class Wishlist {
     }
     this.savedStatus.set('loading');
     this.savedError.set('');
-    this.request = this.fetchPage(this.page())
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    const merged$ = moveDeviceItems && this.wishlist.hasDeviceItems()
+      ? this.wishlist.mergeDeviceItems().pipe(
+          tap(({ failed }) => {
+            if (failed.length) {
+              this.toast.showError(
+                failed.length === 1
+                  ? 'An item saved on this device could not be added to your wishlist. It is still listed under “Saved on this device”.'
+                  : `${failed.length} items saved on this device could not be added to your wishlist. They are still listed under “Saved on this device”.`,
+              );
+            }
+          }),
+          // The wishlist is still read: its own error, if any, is shown below.
+          catchError(() => of(null)),
+        )
+      : of(null);
+    this.request = merged$
+      .pipe(
+        switchMap(() => this.fetchPage(this.page())),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => this.applyPage(result),
         error: (error: unknown) => this.showSavedError(this.catalog.getErrorMessage(error)),
+      });
+  }
+
+  /**
+   * Reads what the device items' cards need (loadItemDetails: brand names, the saved variants' details, a main
+   * product's image its row cannot show), then builds them again. Details read before are not requested again.
+   */
+  // CHANGED (new)
+  private loadDeviceDetails(items: readonly WishlistItem[]): void {
+    this.deviceDetailsRequest?.unsubscribe();
+    if (!items.length) return;
+    this.deviceDetailsRequest = this.loadItemDetails(items)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((brands) => {
+        this.deviceBrands.set(brands);
+        this.deviceDetailsRead.update((count) => count + 1);
       });
   }
 

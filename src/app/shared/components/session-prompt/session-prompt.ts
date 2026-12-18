@@ -1,7 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
-import { Router } from '@angular/router';
-import { APP_ROUTES } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
+import { SessionKeeperService } from '@core/services/session-keeper.service';
 import { Button } from '@shared/components/button/button';
 
 /**
@@ -20,7 +19,8 @@ import { Button } from '@shared/components/button/button';
 })
 export class SessionPrompt {
   private readonly auth = inject(AuthService);
-  private readonly router = inject(Router);
+  // CHANGED: "Sign in again" goes through SessionKeeperService (was clearSession + Login with `sessionExpired=true`).
+  private readonly sessionKeeper = inject(SessionKeeperService);
 
   protected readonly blocked = this.auth.renewalBlocked;
   /** This tab's own account name, to say which account to sign in with. */
@@ -31,11 +31,7 @@ export class SessionPrompt {
 
   /** Signs this tab out and opens Login (with the session-expired note and a way back to this page). */
   protected signInAgain(): void {
-    const returnUrl = this.router.url;
-    this.auth.clearSession();
-    const queryParams: Record<string, string> = { sessionExpired: 'true' };
-    if (returnUrl && returnUrl !== APP_ROUTES.login) queryParams['returnUrl'] = returnUrl;
-    void this.router.navigate([APP_ROUTES.login], { queryParams });
+    this.sessionKeeper.signInAgain();
   }
 
   protected dismiss(): void {

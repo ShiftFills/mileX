@@ -89,12 +89,13 @@
 
                   <div class="cart-item__quantity">
                     <span id="qty-{{ rowKey(item) }}">Quantity:</span>
-                    <div class="quantity-control" role="group" [attr.aria-labelledby]="'qty-' + rowKey(item)">
-                      <button type="button" [attr.aria-label]="'Decrease ' + product.name + ' quantity'" [disabled]="item.quantity <= 1 || isBusy(item) || delisted" (click)="setQuantity(item, item.quantity - 1)">
+                    <!-- CHANGED: a customer's row changes through the cart API (busy until it answers). -->
+                    <div class="quantity-control" role="group" [attr.aria-labelledby]="'qty-' + rowKey(item)" [attr.aria-busy]="cart.quantityChanging(item) || null">
+                      <button type="button" [attr.aria-label]="'Decrease ' + product.name + ' quantity'" [disabled]="item.quantity <= 1 || isBusy(item) || delisted" (click)="changeQuantity(item, 'DECREASE')">
                         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" /></svg>
                       </button>
                       <output [attr.aria-label]="'Quantity ' + item.quantity">{{ item.quantity }}</output>
-                      <button type="button" [attr.aria-label]="'Increase ' + product.name + ' quantity'" [disabled]="item.quantity >= maxQuantity(item) || isBusy(item) || delisted" (click)="setQuantity(item, item.quantity + 1)">
+                      <button type="button" [attr.aria-label]="'Increase ' + product.name + ' quantity'" [disabled]="item.quantity >= maxQuantity(item) || isBusy(item) || delisted" (click)="changeQuantity(item, 'INCREASE')">
                         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" /></svg>
                       </button>
                     </div>

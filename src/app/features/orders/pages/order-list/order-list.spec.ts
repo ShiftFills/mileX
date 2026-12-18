@@ -80,13 +80,18 @@ describe('OrderList', () => {
     http = TestBed.inject(HttpTestingController);
     fixture = TestBed.createComponent(OrderList);
 
-    const request = http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=0');
+    // CHANGED: LIMIT=5, the screen's page size since it pages 5 orders at a time (was 10).
+    const request = http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=0');
     expect(request.request.headers.get('Authorization')).toBe(`Bearer ${TOKEN}`);
     request.flush(response);
 
     if (Array.isArray(response['data']) && response['data'].length) {
       http.expectOne('/api/products/get?PRODUCT_ID=1').flush(productResponse);
-      http.expectOne('/api/product_variant/get?PRODUCT_ID=1&VARIANT_ID=-1&LIMIT=10&OFFSET=0').flush(variantResponse);
+      // CHANGED: variants are read only for lines that ordered a variant.
+      const rows = response['data'] as Record<string, unknown>[];
+      if (rows.some((row) => row['PRODUCT_VARIANT_ID'] !== null && row['PRODUCT_VARIANT_ID'] !== undefined)) {
+        http.expectOne('/api/product_variant/get?PRODUCT_ID=1&VARIANT_ID=-1&LIMIT=10&OFFSET=0').flush(variantResponse);
+      }
     }
 
     await fixture.whenStable();
@@ -112,7 +117,9 @@ describe('OrderList', () => {
   });
 
   it('renders the existing order summary from API data without duplicate financial details', async () => {
-    await render(ordersResponse(9));
+    // CHANGED: 5 orders, one page of 5 (was 9 of 10): no pagination. The line orders the product itself
+    // (no variant): a variant line shows only its own image, never PRODUCT_IMAGE.
+    await render(ordersResponse(5, [{ ...orderRow(), PRODUCT_VARIANT_ID: null }]));
 
     expect(root.querySelector('h1')?.textContent).toContain('My Orders');
     expect(root.querySelector('.my-order__id')?.textContent).toContain('#ORD0005');
@@ -134,7 +141,8 @@ describe('OrderList', () => {
     root.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
     fixture.detectChanges();
 
-    const request = http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=10');
+    // CHANGED: 5 orders a page (was 10).
+    const request = http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=5');
     request.flush(ordersResponse(11, [orderRow(16, 'ORD0006')]));
     await fixture.whenStable();
     fixture.detectChanges();
@@ -161,7 +169,7 @@ describe('OrderList', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelector('app-loading-spinner')).not.toBeNull();
-    http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=0').flush(ordersResponse(0, []));
+    http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=0').flush(ordersResponse(0, []));
     await fixture.whenStable();
     fixture.detectChanges();
 
@@ -172,7 +180,8 @@ describe('OrderList', () => {
   it('shows the signed S3 URL of an S3 PRODUCT_IMAGE instead of a relative "/products/..." URL', async () => {
     const key = 'products/866dea6fc30de9342300a6e901f8df6f.png';
     const signed = `https://milex.s3.amazonaws.com/${key}?X-Amz-Signature=abc`;
-    await render(ordersResponse(1), {
+    // CHANGED: a product-only line (PRODUCT_VARIANT_ID null); a variant line shows only its own image.
+    await render(ordersResponse(1, [{ ...orderRow(), PRODUCT_VARIANT_ID: null }]), {
       success: true,
       data: [{ PRODUCT_ID: 1, PRODUCT_NAME: 'Lenovo IdeaPad Slim 5', PRODUCT_IMAGE: key }],
     });
@@ -233,7 +242,7 @@ describe('OrderList', () => {
       );
       http = TestBed.inject(HttpTestingController);
       fixture = TestBed.createComponent(OrderList);
-      http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=0')
+      http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=0')
         .flush(ordersResponse(1, [{ ...orderRow(), PRODUCT_VARIANT_ID: null }]));
       http.expectOne('/api/products/get?PRODUCT_ID=1').flush(productWithS3Image);
       await fixture.whenStable();
@@ -243,6 +252,79 @@ describe('OrderList', () => {
       http.expectNone((request) => request.url.endsWith('/product_variant/get'));
       await flushImage(PRODUCT_KEY);
       expect(root.querySelector('.my-order__items img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
+    });
+  });
+
+  // CHANGED (new): the user's orders (2026-12-17). The backend stores an Admin-added product's PRODUCT_IMAGE as
+  // "products/<id>/images/<file>": s3/images cannot sign it (404) and, as a path, it became the broken URL
+  // "/products/1/images/…" on the app's host, so ORD0004 and ORD0005 showed an empty image box.
+  describe('product images stored by the backend as "products/<id>/images/<file>"', () => {
+    const BUCKET = 'https://shiftfills.s3.ap-south-1.amazonaws.com';
+    const MAIN = 'products/1/images/69794ba9-9068-49e5-80c5-a996c958b927.jpg';
+    const SECOND = 'products/1/images/df6407b6-3403-47c2-909c-aa4cb8000d7c.webp';
+    const samsung = (productImage: string | null, images = [MAIN, SECOND]) => ({
+      status: true,
+      data: [{
+        PRODUCT_ID: 1, PRODUCT_NAME: 'samsung s23', PRODUCT_IMAGE: productImage,
+        IMAGES: images.map((path, index) => ({ PRODUCT_IMAGE_ID: index + 1, IMAGE_PATH: path, IMAGE_URL: `${BUCKET}/${path}` })),
+      }],
+    });
+    const line = (orderId: number, orderNumber: string, quantity: number, variantId: number | null) =>
+      ({ ...orderRow(orderId, orderNumber), QUANTITY: quantity, PRODUCT_VARIANT_ID: variantId });
+    const cards = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('app-order-card'));
+    const imageOf = (card: HTMLElement) => card.querySelector<HTMLImageElement>('.my-order__items img');
+
+    it('shows ORD0004 and ORD0005 their product image (IMAGES URL) and ORD0003 its variant\'s, with no broken URL', async () => {
+      await render(
+        ordersResponse(3, [line(5, 'ORD0005', 1, null), line(4, 'ORD0004', 2, null), line(3, 'ORD0003', 2, 13)]),
+        samsung(MAIN),
+        variantsResponse('variants/white-shirt.png'),
+      );
+
+      // Product 1 is read once for both orders; its nested path never goes to the S3 signing API.
+      http.expectNone((request) => request.url.includes(`/s3/images/${MAIN}`) || request.url.includes('/s3/images/products/1'));
+      const [ord5, ord4, ord3] = cards();
+      expect(ord5.querySelector('.my-order__id')?.textContent).toContain('#ORD0005');
+      expect(imageOf(ord5)?.getAttribute('src')).toBe(`${BUCKET}/${MAIN}`);
+      expect(imageOf(ord4)?.getAttribute('src')).toBe(`${BUCKET}/${MAIN}`);
+      expect(root.querySelector('.my-order__items img[src^="/products/"]')).toBeNull();
+
+      // ORD0003 was ordered with variant 13: its own image (a one-level S3 key, signed), as before.
+      http.expectOne('/api/s3/images/variants/white-shirt.png').flush({
+        success: true, imageKey: 'variants/white-shirt.png', imageUrl: `${BUCKET}/variants/white-shirt.png?X-Amz-Signature=abc`, expiresIn: 3600,
+      });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(imageOf(ord3)?.getAttribute('src')).toBe(`${BUCKET}/variants/white-shirt.png?X-Amz-Signature=abc`);
+    });
+
+    it('shows the empty image box, not a broken image, when the image cannot be displayed', async () => {
+      await render(ordersResponse(2, [line(5, 'ORD0005', 1, null), line(3, 'ORD0003', 2, 13)]), samsung(MAIN), variantsResponse(null));
+
+      const [ord5] = cards();
+      imageOf(ord5)?.dispatchEvent(new Event('error'));
+      fixture.detectChanges();
+      expect(imageOf(ord5)).toBeNull();
+      expect(ord5.querySelector('.my-order__items [role="img"]')?.getAttribute('aria-label')).toBe('No image for samsung s23');
+    });
+
+    it('shows no image at all (no broken one) for a product without PRODUCT_IMAGE or IMAGES', async () => {
+      localStorage.clear();
+      TestBed.inject(AuthService).setSession(
+        { id: String(USER_ID), email: '', firstName: 'customer', lastName: '', userType: 'CUSTOMER' },
+        TOKEN,
+      );
+      http = TestBed.inject(HttpTestingController);
+      fixture = TestBed.createComponent(OrderList);
+      http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=0').flush(ordersResponse(1, [line(3, 'ORD0003', 2, null)]));
+      http.expectOne('/api/products/get?PRODUCT_ID=1').flush(samsung(null, []));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.my-order__items img')).toBeNull();
+      expect(root.querySelector('.my-order__items [role="img"]')).toBeNull();
+      http.expectNone((request) => request.url.includes('/s3/images/'));
     });
   });
 
@@ -267,7 +349,7 @@ describe('OrderList', () => {
 
     root.querySelector<HTMLButtonElement>('button.order-list__retry')?.click();
     fixture.detectChanges();
-    http.expectOne('/api/customer_orders/get?LIMIT=10&OFFSET=0').flush(ordersResponse(0, []));
+    http.expectOne('/api/customer_orders/get?LIMIT=5&OFFSET=0').flush(ordersResponse(0, []));
     await fixture.whenStable();
     fixture.detectChanges();
     expect(root.textContent).toContain("You haven't placed any orders yet.");

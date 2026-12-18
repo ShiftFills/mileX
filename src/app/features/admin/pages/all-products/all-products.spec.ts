@@ -224,7 +224,8 @@ describe('AllProducts', () => {
 
   function loadFirstPage(total = 12): void {
     loadLookups();
-    // CHANGED: the Admin request carries CATEGORY_ID/BRAND_ID (-1 = all) and starts on STATUS=ACTIVE.
+    // CHANGED: the Admin request carries CATEGORY_ID/BRAND_ID (-1 = all) and starts on the Active products
+    // (STATUS=ACTIVE; the Admin's All tab is STATUS=-1).
     const request = http.expectOne((req) =>
       req.url.endsWith('/products/get') &&
       req.method === 'GET' &&
@@ -259,7 +260,7 @@ describe('AllProducts', () => {
     fixture.detectChanges();
   }
 
-  /** The products/get read of one product the search found (Admin: no SELLER_ID). */
+  /** The products/get read of one product the search found (Admin: no SELLER_ID; Active is STATUS=ACTIVE, All -1). */
   function productById(id: number, status: string | null = 'ACTIVE') {
     return http.expectOne((req) =>
       req.url.endsWith('/products/get') &&
@@ -666,8 +667,9 @@ describe('AllProducts', () => {
     ]);
   });
 
-  // CHANGED (new): Admin's first request is exactly the expected Admin API, with STATUS=ACTIVE.
-  it('starts an Admin on the Active tab and sends STATUS=ACTIVE in the first request', () => {
+  // CHANGED (new): Admin's first request is exactly the expected Admin API, with the Active status.
+  // CHANGED: the Admin listing API's All tab is STATUS=-1 (it sent no STATUS); Active stays STATUS=ACTIVE.
+  it('starts an Admin on the Active tab with STATUS=ACTIVE, and sends STATUS=-1 for All', () => {
     loadLookups();
     const request = http.expectOne((req) => req.url.endsWith('/products/get'));
     expect(request.request.urlWithParams).toBe(
@@ -681,12 +683,12 @@ describe('AllProducts', () => {
     expect((fixture.nativeElement.querySelector('#admin-product-status') as HTMLSelectElement).value).toBe('Active');
     expect(tabLabels()).toEqual(['All Products', 'Active (12)', 'Inactive']);
 
-    // "All" is still available and sends no STATUS (every status), as before.
+    // "All" sends STATUS=-1 (every status).
     component.setStatus('All');
     fixture.detectChanges();
     const allRequest = http.expectOne((req) => req.url.endsWith('/products/get'));
     expect(allRequest.request.urlWithParams).toBe(
-      '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&LIMIT=5&OFFSET=0',
+      '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&STATUS=-1&LIMIT=5&OFFSET=0',
     );
     allRequest.flush(response(API_PRODUCTS, 20));
     fixture.detectChanges();
@@ -731,8 +733,14 @@ describe('AllProducts', () => {
     component.setBrand(selectEvent(''));
     component.setStatus('Active');
     fixture.detectChanges();
-    // Back to the first request (all categories and brands, STATUS=ACTIVE), which is still cached.
-    http.expectNone((req) => req.url.endsWith('/products/get'));
+    // CHANGED: back to the first request (all categories and brands, STATUS=ACTIVE), asked of the API again (it used
+    // to come from the page kept earlier, with no call).
+    const again = http.expectOne((req) => req.url.endsWith('/products/get'));
+    expect(again.request.urlWithParams).toBe(
+      '/api/products/get?PRODUCT_ID=-1&CATEGORY_ID=-1&BRAND_ID=-1&STATUS=ACTIVE&LIMIT=5&OFFSET=0',
+    );
+    again.flush(response(API_PRODUCTS, 12));
+    fixture.detectChanges();
     expect(component.totalProducts()).toBe(12);
   });
 
@@ -766,6 +774,222 @@ describe('AllProducts', () => {
     expect(tabLabels()).toEqual(['All Products', 'Active', 'Inactive (total unavailable)']);
     expect(fixture.nativeElement.textContent).not.toContain('of 12 products');
     expect(fixture.nativeElement.querySelector('.pagination__nav button[aria-label="Next page"]')).toBeTruthy();
+  });
+
+  // CHANGED (new): the Admin listing API. Active products are STATUS=ACTIVE, Inactive products STATUS=INACTIVE and All
+  // products STATUS=-1, each LIMIT=5 with the page's OFFSET (a Seller's listing keeps ACTIVE / INACTIVE and sends no
+  // STATUS for All: see "Seller product listing").
+  describe('Admin All, Active and Inactive listings', () => {
+    /** The listing's products/get page for this STATUS and OFFSET (Admin: no SELLER_ID), with any other params. */
+    const listingPage = (status: string, offset: number, params: Record<string, string> = {}) =>
+      http.expectOne((req) =>
+        req.url.endsWith('/products/get') &&
+        req.params.get('PRODUCT_ID') === '-1' &&
+        req.params.get('SELLER_ID') === null &&
+        req.params.get('STATUS') === status &&
+        req.params.get('LIMIT') === '5' &&
+        req.params.get('OFFSET') === String(offset) &&
+        Object.entries(params).every(([key, value]) => req.params.get(key) === value),
+      );
+    const rowsOf = (base: Record<string, unknown>, firstId: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...base, PRODUCT_ID: firstId + index, PRODUCT_NAME: `Product ${firstId + index}`,
+      }));
+    /** Active and inactive products in turn (Active first), as the All listing returns them. */
+    const mixedRows = (firstId: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...API_PRODUCTS[index % 2], PRODUCT_ID: firstId + index, PRODUCT_NAME: `Product ${firstId + index}`,
+      }));
+    const nextPage = (): void => {
+      (fixture.nativeElement.querySelector('.pagination__nav button[aria-label="Next page"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+    const badges = (): (string | undefined)[] =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('.products-table-wrap tbody app-badge'),
+        (badge) => badge.textContent?.trim(),
+      );
+    const clickTryAgain = (): void => {
+      (Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find((button) => button.textContent?.includes('Try again')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+
+    it('pages Active (STATUS=ACTIVE), Inactive (STATUS=INACTIVE) and All (STATUS=-1), 5 a page, each with its own count and status', () => {
+      loadLookups();
+      listingPage('ACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[0], 10, 5), 7));
+      fixture.detectChanges();
+      expect(component.visibleRows()).toHaveLength(5);
+      expect(badges()).toEqual(['Active', 'Active', 'Active', 'Active', 'Active']);
+      expect(tabLabels()).toEqual(['All Products', 'Active (7)', 'Inactive']);
+      expect(text()).toContain('Showing 1–5 of 7 products');
+
+      nextPage();
+      listingPage('ACTIVE', 5).flush(response(rowsOf(API_PRODUCTS[0], 15, 2), 7, 2, 5));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([15, 16]);
+      expect(text()).toContain('Showing 6–7 of 7 products');
+
+      // Switching to Inactive starts again at page 1 with the Inactive API.
+      component.setStatus('Inactive');
+      fixture.detectChanges();
+      expect(component.page()).toBe(1);
+      listingPage('INACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[1], 40, 5), 6));
+      fixture.detectChanges();
+      expect(badges()).toEqual(['Inactive', 'Inactive', 'Inactive', 'Inactive', 'Inactive']);
+      expect(tabLabels()).toEqual(['All Products', 'Active', 'Inactive (6)']);
+      expect(text()).toContain('Showing 1–5 of 6 products');
+      expect(text()).not.toContain('of 7 products');
+
+      nextPage();
+      listingPage('INACTIVE', 5).flush(response(rowsOf(API_PRODUCTS[1], 45, 1), 6, 2, 5));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([45]);
+      expect(text()).toContain('Showing 6–6 of 6 products');
+
+      // All: every status (STATUS=-1), from page 1, each row with its own status.
+      component.setStatus('All');
+      fixture.detectChanges();
+      expect(component.page()).toBe(1);
+      listingPage('-1', 0).flush(response(mixedRows(60, 5), 13));
+      fixture.detectChanges();
+      expect(badges()).toEqual(['Active', 'Inactive', 'Active', 'Inactive', 'Active']);
+      expect(tabLabels()).toEqual(['All Products (13)', 'Active (3 on page)', 'Inactive (2 on page)']);
+      expect(text()).toContain('Showing 1–5 of 13 products');
+      expect(text()).not.toContain('of 6 products');
+
+      nextPage();
+      listingPage('-1', 5).flush(response(mixedRows(65, 5), 13, 2, 5));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([65, 66, 67, 68, 69]);
+      expect(text()).toContain('Showing 6–10 of 13 products');
+
+      // And back to Active, page 1: asked of the API again (STATUS=ACTIVE), so a product activated meanwhile shows.
+      component.setStatus('Active');
+      fixture.detectChanges();
+      expect(component.page()).toBe(1);
+      expect(text()).toContain('Loading products from API');
+      listingPage('ACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[0], 10, 5), 8));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([10, 11, 12, 13, 14]);
+      expect(tabLabels()).toEqual(['All Products', 'Active (8)', 'Inactive']);
+
+      // Every switch calls the API, also back to a page and a tab read before.
+      component.setStatus('Inactive');
+      fixture.detectChanges();
+      listingPage('INACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[1], 40, 5), 6));
+      fixture.detectChanges();
+      expect(tabLabels()).toEqual(['All Products', 'Active', 'Inactive (6)']);
+      nextPage();
+      listingPage('INACTIVE', 5).flush(response(rowsOf(API_PRODUCTS[1], 45, 1), 6, 2, 5));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([45]);
+    });
+
+    it('calls the API on every switch between All, Active and Inactive, as fast as the user clicks', () => {
+      loadLookups();
+      listingPage('ACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[0], 10, 2), 2));
+      fixture.detectChanges();
+      for (let round = 0; round < 3; round++) {
+        component.setStatus('Inactive');
+        fixture.detectChanges();
+        listingPage('INACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[1], 40, 1), 1));
+        fixture.detectChanges();
+        expect(badges()).toEqual(['Inactive']);
+        component.setStatus('All');
+        fixture.detectChanges();
+        listingPage('-1', 0).flush(response(mixedRows(60, 3), 3));
+        fixture.detectChanges();
+        expect(badges()).toEqual(['Active', 'Inactive', 'Active']);
+        component.setStatus('Active');
+        fixture.detectChanges();
+        listingPage('ACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[0], 10, 2), 2));
+        fixture.detectChanges();
+        expect(badges()).toEqual(['Active', 'Active']);
+      }
+
+      // A switch before the previous answer arrived: only the latest tab's answer is shown.
+      component.setStatus('Inactive');
+      fixture.detectChanges();
+      const inactive = listingPage('INACTIVE', 0);
+      component.setStatus('All');
+      fixture.detectChanges();
+      expect(inactive.cancelled).toBe(true);
+      const all = listingPage('-1', 0);
+      component.setStatus('Active');
+      fixture.detectChanges();
+      expect(all.cancelled).toBe(true);
+      listingPage('ACTIVE', 0).flush(response(rowsOf(API_PRODUCTS[0], 10, 2), 2));
+      fixture.detectChanges();
+      expect(component.statusTab()).toBe('Active');
+      expect(badges()).toEqual(['Active', 'Active']);
+    });
+
+    it('sends the category and brand filters with STATUS=ACTIVE, STATUS=INACTIVE and STATUS=-1', () => {
+      loadLookups();
+      listingPage('ACTIVE', 0, { CATEGORY_ID: '-1', BRAND_ID: '-1' }).flush(response(API_PRODUCTS, 2));
+      fixture.detectChanges();
+
+      component.setCategory(selectEvent('1'));
+      component.setBrand(selectEvent('1'));
+      fixture.detectChanges();
+      listingPage('ACTIVE', 0, { CATEGORY_ID: '1', BRAND_ID: '1' }).flush(response([API_PRODUCTS[0]], 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+
+      component.setStatus('Inactive');
+      fixture.detectChanges();
+      listingPage('INACTIVE', 0, { CATEGORY_ID: '1', BRAND_ID: '1' }).flush(response([], 0));
+      fixture.detectChanges();
+      expect(component.visibleRows()).toEqual([]);
+
+      component.setStatus('All');
+      fixture.detectChanges();
+      listingPage('-1', 0, { CATEGORY_ID: '1', BRAND_ID: '1' }).flush(response([API_PRODUCTS[0]], 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([3]);
+
+      component.setBrand(selectEvent('2'));
+      fixture.detectChanges();
+      listingPage('-1', 0, { CATEGORY_ID: '1', BRAND_ID: '2' }).flush(response([API_PRODUCTS[1]], 1));
+      fixture.detectChanges();
+      expect(component.visibleRows().map((row) => row.id)).toEqual([4]);
+    });
+
+    it('shows each status\'s own empty state, and an error whose Try again asks the same API again', () => {
+      loadLookups();
+      listingPage('ACTIVE', 0).flush(response([], 0));
+      fixture.detectChanges();
+      expect(text()).toContain('No active products match these filters.');
+
+      component.setStatus('Inactive');
+      fixture.detectChanges();
+      expect(text()).toContain('Loading products from API');
+      listingPage('INACTIVE', 0).flush({ status: 'ERROR', message: 'Products service unavailable' });
+      fixture.detectChanges();
+      expect(component.loadStatus()).toBe('error');
+      expect(text()).toContain('Products service unavailable');
+
+      clickTryAgain();
+      listingPage('INACTIVE', 0).flush(response([], 0));
+      fixture.detectChanges();
+      expect(component.loadStatus()).toBe('success');
+      expect(text()).toContain('No inactive products match these filters.');
+
+      component.setStatus('All');
+      fixture.detectChanges();
+      expect(text()).toContain('Loading products from API');
+      listingPage('-1', 0).flush({ status: 'ERROR', message: 'Products service unavailable' });
+      fixture.detectChanges();
+      expect(component.loadStatus()).toBe('error');
+
+      clickTryAgain();
+      listingPage('-1', 0).flush(response([], 0));
+      fixture.detectChanges();
+      expect(component.loadStatus()).toBe('success');
+      expect(text()).toContain('No products match these filters.');
+      expect(tabLabels()).toEqual(['All Products (0)', 'Active (0 on page)', 'Inactive (0 on page)']);
+    });
   });
 
   it('shows lookup loading, error, and empty states and allows retrying a failed lookup', () => {

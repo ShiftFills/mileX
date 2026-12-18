@@ -1,6 +1,7 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FREE_SHIPPING_THRESHOLD } from '@core/constants/checkout';
-import { CartItem, Product } from '@shared/models';
+// CHANGED: CartQuantityAction (the quantity buttons, PUT quantity).
+import { CartItem, CartQuantityAction, Product } from '@shared/models';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { AuthService } from './auth.service';
 // CHANGED: isDisplayableImagePath and productMainImage (a cart row's product image from products/get).
@@ -10,7 +11,8 @@ import { StorageService } from './storage.service';
 import { ShoppingCartService } from '@features/cart/services/shopping-cart.service';
 // CHANGED (new)
 import { withCartImage } from '@features/cart/services/cart-image-choice.service';
-import { Observable, ReplaySubject, Subscription, finalize, share, take, tap, throwError } from 'rxjs';
+// CHANGED: defer, EMPTY and map (changeQuantity).
+import { EMPTY, Observable, ReplaySubject, Subscription, defer, finalize, map, share, take, tap, throwError } from 'rxjs';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -164,6 +166,9 @@ export class CartService {
   private sessionCartRead: Subscription | null = null;
   private readonly _items = signal<CartItem[]>([]);
   private readonly _savedItems = signal<CartItem[]>([]);
+  /** CART_IDs whose quantity change (PUT quantity) has not been answered yet. */
+  // CHANGED (new)
+  private readonly quantityChanges = signal<ReadonlySet<string>>(new Set());
   /** The CUSTOMER_ID whose shopping_cart/get rows are in `items`; null until read, and again at each sign-in/out. */
   // CHANGED (new)
   private readonly readCustomerId = signal<number | null>(null);
@@ -362,6 +367,44 @@ export class CartService {
   }
 
   /**
+   * Changes one of the signed-in customer's cart rows by one unit through the cart API: PUT quantity with the row's
+   * CART_ID and ACTION "INCREASE" or "DECREASE". The row then has the QUANTITY the backend answers, and every count and
+   * total follows from it (the header badge, subtotal, shipping, order total). Until the answer the row keeps its
+   * quantity, also when the request fails, and `quantityChanging` is true; another change of the same row meanwhile
+   * sends nothing. Nothing is sent for a DECREASE at quantity 1, for a row without a CART_ID (a guest's row or one saved
+   * only on this device: setItemQuantity), or for another customer's row. An answer that comes after a sign-out or
+   * another customer's sign-in changes nothing.
+   */
+  // CHANGED (new): the quantity buttons changed the row on this device only, so the backend kept the old quantity.
+  changeQuantity(item: CartItem, action: CartQuantityAction): Observable<void> {
+    return defer(() => {
+      if (!item.apiDetails) {
+        return throwError(() => new Error('This item is not in the saved shopping cart, so its quantity cannot be changed through the API.'));
+      }
+      const { cartId, customerId } = item.apiDetails;
+      if (this.quantityChanges().has(cartId)) return EMPTY;
+      // The row as the cart has it now (the caller's copy can be older).
+      const row = this._items().find((entry) => entry.apiDetails?.cartId === cartId) ?? item;
+      if (action === 'DECREASE' && row.quantity <= 1) {
+        return throwError(() => new RangeError('The quantity cannot be less than 1.'));
+      }
+      this.markQuantityChange(cartId, true);
+      return this.shoppingCart.changeQuantity(row, action).pipe(
+        tap((quantity) => this.applyQuantity(cartId, customerId, quantity)),
+        map(() => undefined),
+        finalize(() => this.markQuantityChange(cartId, false)),
+      );
+    });
+  }
+
+  /** True while this row's quantity change (changeQuantity) waits for its answer. */
+  // CHANGED (new)
+  quantityChanging(item: CartItem): boolean {
+    const cartId = item.apiDetails?.cartId;
+    return cartId !== undefined && this.quantityChanges().has(cartId);
+  }
+
+  /**
    * True when the cart has this line: one of the signed-in customer's rows or a guest's row (cartRowIsLine). Reads the
    * `items` signal, so a computed that calls it follows every change of the cart. Never another customer's rows: they
    * are dropped at sign-in (onSessionChange) and a read for another customer is ignored (mergeFetchedItems).
@@ -430,7 +473,8 @@ export class CartService {
    * Called at start (a reload) and at each sign-in, and by the pages that open on the cart. A read already running for
    * the same CUSTOMER_ID is shared, never sent twice; a reply for a customer who is no longer signed in is ignored
    * (mergeFetchedItems). A read after an add, a removal or a quantity change must see that change, so those keep
-   * their own shopping_cart/get.
+   * their own shopping_cart/get. (A quantity button's change needs no read: changeQuantity takes the backend's
+   * QUANTITY from its answer.)
    */
   // CHANGED (new): the cart used to be read only by the pages that show it (Cart, checkout), so after a reload the
   // header badge left out the customer's rows on every other page.
@@ -547,6 +591,29 @@ export class CartService {
       return { ...item, product: withCartImage(item.product, image) };
     });
     return changed ? shown : items;
+  }
+
+  /**
+   * The backend's QUANTITY for the row with this CART_ID, when `customerId` is still signed in and the row is still in
+   * the cart (removed meanwhile: nothing to change).
+   */
+  // CHANGED (new)
+  private applyQuantity(cartId: string, customerId: number, quantity: number): void {
+    if (this.auth.customerId() !== customerId) return;
+    const items = this._items();
+    const isRow = (row: CartItem): boolean => row.apiDetails?.cartId === cartId && row.apiDetails.customerId === customerId;
+    if (!items.some(isRow)) return;
+    this.save(items.map((row) => (isRow(row) ? { ...row, quantity } : row)));
+  }
+
+  // CHANGED (new)
+  private markQuantityChange(cartId: string, changing: boolean): void {
+    this.quantityChanges.update((cartIds) => {
+      const next = new Set(cartIds);
+      if (changing) next.add(cartId);
+      else next.delete(cartId);
+      return next;
+    });
   }
 
   /** Delisted products' rows: `isActive: false` and out of stock, so totals skip them and checkout is blocked. */

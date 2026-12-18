@@ -47,8 +47,14 @@ function ordersResponse(data: Record<string, unknown>[], totalRecords = data.len
   return { success: true, message: 'Customer orders fetched successfully', total_records: totalRecords, data };
 }
 
-function productResponse(id: number, name: string, image: string | null = null): Record<string, unknown> {
-  return { success: true, data: [{ PRODUCT_ID: id, PRODUCT_NAME: name, PRODUCT_IMAGE: image }] };
+/** The public S3 bucket products/get IMAGES URLs point to. */
+// CHANGED (new)
+const BUCKET = 'https://shiftfills.s3.ap-south-1.amazonaws.com';
+
+// CHANGED: `gallery`, the product's IMAGES (each IMAGE_PATH with its IMAGE_URL in the bucket).
+function productResponse(id: number, name: string, image: string | null = null, gallery: string[] = []): Record<string, unknown> {
+  const images = gallery.map((path, index) => ({ PRODUCT_IMAGE_ID: index + 1, IMAGE_PATH: path, IMAGE_URL: `${BUCKET}/${path}` }));
+  return { success: true, data: [{ PRODUCT_ID: id, PRODUCT_NAME: name, PRODUCT_IMAGE: image, ...(images.length ? { IMAGES: images } : {}) }] };
 }
 
 function trackingResponse(data: Record<string, unknown>[]): Record<string, unknown> {
@@ -116,7 +122,7 @@ describe('OrderDetail', () => {
    */
   async function renderOrder(
     rows: Record<string, unknown>[],
-    images: { products?: Record<number, string | null>; variant?: string | null } = {},
+    images: { products?: Record<number, string | null>; variant?: string | null; galleries?: Record<number, string[]> } = {},
     tracking: TrackingReply = 'address',
   ): Promise<void> {
     const productImages = images.products ?? { 1: 'uploads/products/headset.png' };
@@ -125,7 +131,7 @@ describe('OrderDetail', () => {
     http.expectOne(ORDERS_URL).flush(ordersResponse(rows));
     for (const request of http.match((candidate) => candidate.url.endsWith('/products/get'))) {
       const id = Number(request.request.params.get('PRODUCT_ID'));
-      request.flush(productResponse(id, id === 1 ? 'Head Set' : 'Wireless Mouse', productImages[id] ?? null));
+      request.flush(productResponse(id, id === 1 ? 'Head Set' : 'Wireless Mouse', productImages[id] ?? null, images.galleries?.[id]));
     }
     for (const request of http.match((candidate) => candidate.url.endsWith('/product_variant/get'))) {
       request.flush({
@@ -188,6 +194,17 @@ describe('OrderDetail', () => {
       expect(items[1].querySelector('img')?.getAttribute('src')).toBe(signed(PRODUCT_KEY));
     });
 
+    // CHANGED (new): the backend stores an Admin-added product's PRODUCT_IMAGE as "products/<id>/images/<file>":
+    // s3/images cannot sign it (404) and, as a path, it was the broken URL "/products/2/images/…".
+    it('shows a PRODUCT_IMAGE stored as "products/<id>/images/<file>" by its products/get IMAGES URL', async () => {
+      const NESTED = 'products/2/images/69794ba9-9068-49e5-80c5-a996c958b927.jpg';
+      await renderOrder(rows(), { products: { 1: null, 2: NESTED }, galleries: { 2: ['products/2/images/other.webp', NESTED] } });
+
+      http.expectNone((request) => request.url.startsWith('/api/s3/images/'));
+      expect(tableRows()[1].querySelector('img')?.getAttribute('src')).toBe(`${BUCKET}/${NESTED}`);
+      expect(root.querySelector('img[src^="/products/"]')).toBeNull();
+    });
+
     it('shows the bag icon when the signed URL cannot be loaded', async () => {
       await renderOrder(rows(), { products: { 1: null, 2: PRODUCT_KEY } });
       http.expectOne(`/api/s3/images/${PRODUCT_KEY}`).flush({ message: 'Not found' }, { status: 404, statusText: 'Not Found' });
@@ -237,7 +254,9 @@ describe('OrderDetail', () => {
     expect(text(first.querySelector('.od-product__name'))).toBe('Head Set');
     expect(text(first.querySelector('.od-product__variant'))).toBe('Black / M');
     expect(first.querySelector('.od-product__name')?.getAttribute('href')).toBe('/products/1');
-    expect(first.querySelector('img')?.getAttribute('src')).toBe('/uploads/products/headset.png');
+    // CHANGED: the line orders variant 13, which has no VARIANT_IMAGE: a variant shows only its own image, never
+    // the product's (was '/uploads/products/headset.png', failing since that rule).
+    expect(first.querySelector('img')).toBeNull();
     // CHANGED: the product cell also has the product's "Refund status" link (see the refund link test).
     expect(cells(second).slice(1)).toEqual(['₹500.00', '2', '₹1,000.00']);
     expect(text(second.querySelector('.od-product__name'))).toBe('Wireless Mouse');

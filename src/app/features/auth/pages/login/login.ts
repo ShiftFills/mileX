@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { EMPTY, catchError, finalize, map, tap } from 'rxjs';
-import { APP_ROUTES, SELLER_LOGIN_QUERY } from '@core/constants/app-routes';
+import { APP_ROUTES, SELLER_LOGIN_QUERY, landingAfterSignIn } from '@core/constants/app-routes';
 import { AuthService } from '@core/services/auth.service';
 import { Button } from '@shared/components/button/button';
 import { Input } from '@shared/components/input/input';
@@ -30,10 +30,14 @@ export class Login {
   protected readonly password = signal('');
   protected readonly passwordVisible = signal(false);
   protected readonly attemptedSubmit = signal(false);
+  /** "Remember me on this device": keeps the login after the browser is closed (AuthService.login). */
+  // CHANGED (new): the checkbox was not read.
+  protected readonly rememberMe = signal(false);
+  // CHANGED: only right after this tab's session expired (AuthService.takeSessionExpiredNotice), and never to someone
+  // signed in. It was read from `?sessionExpired=true`, so a reload, Back, a saved link or the address bar's suggestion
+  // showed it again long after.
   protected readonly signInMessage = signal(
-    this.route.snapshot.queryParamMap.get('sessionExpired') === 'true'
-      ? 'Your session expired. Please sign in again.'
-      : '',
+    this.auth.takeSessionExpiredNotice() ? 'Your session expired. Please sign in again.' : '',
   );
   protected readonly isSubmitting = signal(false);
 
@@ -57,6 +61,12 @@ export class Login {
     this.passwordVisible.update((visible) => !visible);
   }
 
+  // CHANGED (new)
+  protected updateRememberMe(event: Event): void {
+    const input = event.target;
+    if (input instanceof HTMLInputElement) this.rememberMe.set(input.checked);
+  }
+
   protected signIn(event: SubmitEvent): void {
     event.preventDefault();
     if (this.isSubmitting()) return;
@@ -66,19 +76,12 @@ export class Login {
 
     this.isSubmitting.set(true);
     this.signInMessage.set('');
-    this.auth.login(this.userName(), this.password()).pipe(
+    // CHANGED: with "Remember me".
+    this.auth.login(this.userName(), this.password(), this.rememberMe()).pipe(
       tap(() => {
-        const userType = this.auth.user()?.userType?.trim().toUpperCase();
+        // CHANGED: the same rule, moved to landingAfterSignIn.
         const returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
-        const safeReturnUrl =
-          returnUrl?.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : undefined;
-        const destination =
-          userType === 'ADMIN'
-            ? this.routes.adminDashboard
-            : userType === 'SELLER'
-              ? this.routes.allProducts
-              : safeReturnUrl ?? this.routes.home;
-        void this.router.navigateByUrl(destination);
+        void this.router.navigateByUrl(landingAfterSignIn(this.auth.user()?.userType, returnUrl));
       }),
       catchError((error: unknown) => {
         this.signInMessage.set(this.auth.getLoginErrorMessage(error));

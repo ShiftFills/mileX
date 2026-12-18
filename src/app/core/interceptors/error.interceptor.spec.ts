@@ -140,6 +140,105 @@ describe('errorInterceptor', () => {
     http.expectNone('/api/user/refresh');
   });
 
+  // CHANGED (new): the refresh flow end to end, for the cases the backend answers (user/refresh reads only the
+  // HttpOnly refresh cookie): several requests rejected together with HTTP 401 share ONE refresh, which carries the
+  // cookie (withCredentials), no access token and no body, and is itself never refreshed or retried.
+  describe('token refresh after 401s sent together', () => {
+    const makeToken = (version: number): string =>
+      `header.${btoa(JSON.stringify({ USER_ID: 12, ADMIN_ID: 1, TOKEN_VERSION: version }))}.signature`;
+    const urls = ['/api/date_filter/get', '/api/charts', '/api/material/get', '/api/sizes/get'];
+
+    /** An Admin on Size Management whose four requests all come back 401 "Access token is invalid or expired". */
+    function fourRejectedRequests(): Promise<unknown>[] {
+      vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/sizes');
+      TestBed.inject(AuthService).setSession(
+        { id: '12', email: '', firstName: 'Admin', lastName: '', userName: 'admin', userType: 'ADMIN', userTypeId: 3 },
+        makeToken(1),
+      );
+      const results = urls.map((url) => firstValueFrom(client.get(url)).catch((error: unknown) => error));
+      for (const url of urls) {
+        const request = http.expectOne(url);
+        expect(request.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(1)}`);
+        request.flush(
+          { status: 'FAILED', message: 'Access token is invalid or expired' }, { status: 401, statusText: 'Unauthorized' },
+        );
+      }
+      return results;
+    }
+
+    /** The one refresh the four failures share. */
+    function sharedRefresh() {
+      const refresh = http.expectOne('/api/user/refresh');
+      expect(refresh.request.method).toBe('POST');
+      expect(refresh.request.withCredentials).toBe(true);
+      expect(refresh.request.headers.has('Authorization')).toBe(false);
+      expect(refresh.request.body).toBeNull();
+      return refresh;
+    }
+
+    it('renews once and sends each request again, once, with the new token', async () => {
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const results = fourRejectedRequests();
+
+      sharedRefresh().flush({
+        success: true, message: 'Token refreshed successfully',
+        USER_ID: 12, USER_NAME: 'admin', USER_TYPE: 'ADMIN', USER_TYPE_ID: 3, ADMIN_ID: 1, ACCESSTOKEN: makeToken(2),
+      });
+      for (const url of urls) {
+        const retry = http.expectOne(url);
+        expect(retry.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(2)}`);
+        retry.flush({ status: 'SUCCESS', data: [] });
+      }
+
+      expect(await Promise.all(results)).toEqual(urls.map(() => ({ status: 'SUCCESS', data: [] })));
+      const auth = TestBed.inject(AuthService);
+      expect(auth.token()).toBe(makeToken(2));
+      expect(auth.isAuthenticated()).toBe(true);
+      http.expectNone('/api/user/refresh');
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    // The two refusals the backend sends: no cookie reached it (the cross-site case of localhost:8081, 54 bytes), or
+    // the cookie's token is expired, revoked or unknown.
+    it.each([
+      ['the refresh cookie is missing', 'Refresh token is missing'],
+      ['the refresh token is expired or invalid', 'Invalid or expired refresh token'],
+    ])('signs out once and opens Login once, with the page to return to, when %s', async (_case, message) => {
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const results = fourRejectedRequests();
+
+      sharedRefresh().flush({ success: false, message }, { status: 401, statusText: 'Unauthorized' });
+
+      for (const error of await Promise.all(results)) {
+        expect(error).toBeInstanceOf(HttpErrorResponse);
+        expect((error as HttpErrorResponse).status).toBe(401);
+      }
+      // No second refresh, no retry of any request, and no loop through the refresh's own 401.
+      http.expectNone('/api/user/refresh');
+      for (const url of urls) http.expectNone(url);
+      const auth = TestBed.inject(AuthService);
+      expect(auth.isAuthenticated()).toBe(false);
+      expect(auth.token()).toBeNull();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/admin/sizes' } });
+      expect(auth.takeSessionExpiredNotice()).toBe(true);
+    });
+
+    it('keeps the session when the refresh fails for another reason (network, server error)', async () => {
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const results = fourRejectedRequests();
+
+      sharedRefresh().flush({ message: 'Bad gateway' }, { status: 502, statusText: 'Bad Gateway' });
+
+      for (const error of await Promise.all(results)) expect((error as HttpErrorResponse).status).toBe(401);
+      http.expectNone('/api/user/refresh');
+      const auth = TestBed.inject(AuthService);
+      expect(auth.isAuthenticated()).toBe(true);
+      expect(auth.token()).toBe(makeToken(1));
+      expect(navigate).not.toHaveBeenCalled();
+    });
+  });
+
   // CHANGED (new): a Seller's token refresh keeps the Seller where they are: no navigation (never to Home), the same
   // session and role, only the new access token.
   it('keeps a Seller on their page after a successful token refresh, with no navigation', async () => {
@@ -209,6 +308,50 @@ describe('errorInterceptor', () => {
     expect(auth.isAuthenticated()).toBe(true);
     expect(auth.token()).toBe(makeToken({ USER_ID: 60, SELLER_ID: 95 }));
     expect(auth.renewalBlocked()).toEqual({ otherUserName: 'admin' });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // CHANGED (new): another tab of the account renewed the token while this tab's refresh ran (the session keeper made
+  // this tab take it): the waiting request is sent with that token instead of failing.
+  it("retries with the token another tab of the account renewed while this tab's refresh ran", async () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/all');
+    const auth = TestBed.inject(AuthService);
+    const makeToken = (version: number): string =>
+      `header.${btoa(JSON.stringify({ USER_ID: 12, ADMIN_ID: 1, TOKEN_VERSION: version }))}.signature`;
+    auth.setSession(
+      { id: '12', email: '', firstName: 'Shilpa123', lastName: '', userName: 'Shilpa123', userType: 'ADMIN', userTypeId: 3 },
+      makeToken(1),
+    );
+
+    const result = firstValueFrom(client.get<{ status: string }>('/api/adminbrand/get'));
+    http.expectOne('/api/adminbrand/get').flush(
+      { success: false, message: 'Access token is invalid or expired' }, { status: 401, statusText: 'Unauthorized' },
+    );
+    const refresh = http.expectOne('/api/user/refresh');
+    expect(auth.adoptRenewedToken(auth.identity() ?? '', makeToken(2))).toBe(true);
+    refresh.flush({ success: false, message: 'Invalid or expired refresh token' }, { status: 401, statusText: 'Unauthorized' });
+
+    const retry = http.expectOne('/api/adminbrand/get');
+    expect(retry.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(2)}`);
+    retry.flush({ status: 'SUCCESS' });
+    expect((await result).status).toBe('SUCCESS');
+    expect(auth.isAuthenticated()).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // CHANGED (new): Logout's own call to the backend is never renewed or redirected (the session is being cleared).
+  it('hands a 401 from the logout call back without a refresh or a redirect', async () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/dashboard');
+
+    const result = firstValueFrom(client.post('/api/user/logout', null)).catch((error: unknown) => error);
+    const logout = http.expectOne('/api/user/logout');
+    expect(logout.request.headers.has('Authorization')).toBe(false);
+    logout.flush({ success: false, message: 'Refresh token is missing' }, { status: 401, statusText: 'Unauthorized' });
+
+    expect(((await result) as HttpErrorResponse).status).toBe(401);
+    http.expectNone('/api/user/refresh');
     expect(navigate).not.toHaveBeenCalled();
   });
 

@@ -913,15 +913,18 @@ describe('ProductDetail', () => {
   });
 
   // CHANGED: the heart goes through the wishlist API; a signed-out visitor is sent to Login first.
-  it('sends a signed-out visitor to Login from the gallery heart', () => {
+  // CHANGED: a signed-out visitor's heart saves the item on this device, without Login (WishlistService).
+  it('saves a signed-out visitor\'s gallery heart on this device, without Login', () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     const heart = (): HTMLElement => fixture.nativeElement.querySelector('app-product-gallery .gallery__wish');
 
     component.toggleWishlist();
     fixture.detectChanges();
 
-    expect(navigate).toHaveBeenCalledWith(['/auth/login'], expect.objectContaining({ queryParams: expect.any(Object) }));
-    expect(heart().classList.contains('is-active')).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(heart().classList.contains('is-active')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('milex.wishlist') ?? 'null')).toEqual(['3']);
+    http.expectNone((request) => request.url.includes('/wishlist/'));
   });
 
   // CHANGED: POST wishlist/manage ADD / REMOVE with PRODUCT_ID and PRODUCT_VARIANT_ID (it was PUT
@@ -1001,7 +1004,8 @@ describe('ProductDetail', () => {
 
     // CHANGED: Add to Cart no longer sends a guest to Login. Clothing whose options need a token cannot get its size
     // chosen, so it is not added (and the guest stays here); Buy Now and the heart still go to Login.
-    it('keeps a guest here on Add to Cart for clothing whose options need a token; Buy Now and the heart go to Login', () => {
+    // CHANGED: the heart no longer goes to Login either: it saves the main product on this device.
+    it('keeps a guest here on Add to Cart for clothing whose options need a token and on the heart; Buy Now goes to Login', () => {
       const navigate = openAsGuest();
       const login = [['/auth/login'], { queryParams: { returnUrl: '/products/5' } }];
 
@@ -1012,9 +1016,11 @@ describe('ProductDetail', () => {
       actionButtons()[1].click();
       expect(navigate).toHaveBeenLastCalledWith(...login);
       heart().click();
-      expect(navigate).toHaveBeenLastCalledWith(...login);
+      fixture.detectChanges();
+      expect(heartFilled()).toBe(true);
+      expect(JSON.parse(localStorage.getItem('milex.wishlist') ?? 'null')).toEqual(['5']);
 
-      expect(navigate).toHaveBeenCalledTimes(2);
+      expect(navigate).toHaveBeenCalledTimes(1);
       http.expectNone((request) => request.url.includes('/shopping_cart/') || request.url.includes('/wishlist/'));
     });
 

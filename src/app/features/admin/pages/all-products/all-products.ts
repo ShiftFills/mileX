@@ -25,6 +25,7 @@ import { onMasterDataChange } from '@core/services/master-data-sync.service';
 import {
   ProductCatalogService,
   ProductListingFilters,
+  ProductListingReadOptions,
   ProductListingStatus,
   ProductLookupOption,
 } from '@core/services/product-catalog.service';
@@ -72,11 +73,26 @@ function imageSource(row: AdminProductRow): ProductImageSource {
 
 type ProductStatusTab = 'All' | 'Active' | 'Inactive';
 
-// CHANGED (new): the status tab sent to the API as STATUS ("All" sends no STATUS).
-const LISTING_STATUS: Readonly<Record<Exclude<ProductStatusTab, 'All'>, ProductListingStatus>> = {
+// CHANGED (new): the status tab sent to the API as STATUS (null: no STATUS is sent).
+// CHANGED: one map per login. The Admin listing API takes `STATUS=ACTIVE`, `STATUS=INACTIVE` and, for All,
+// `STATUS=-1`; a Seller's listing is unchanged (ACTIVE / INACTIVE, All sends no STATUS).
+const ADMIN_LISTING_STATUS: Readonly<Record<ProductStatusTab, ProductListingStatus | null>> = {
+  All: -1,
   Active: 'ACTIVE',
   Inactive: 'INACTIVE',
 };
+const SELLER_LISTING_STATUS: Readonly<Record<ProductStatusTab, ProductListingStatus | null>> = {
+  All: null,
+  Active: 'ACTIVE',
+  Inactive: 'INACTIVE',
+};
+/**
+ * A products/get read that goes to the API even when the page was read before (see loadProductPage): after a switch
+ * of tab, filter or page size the listing shows the API's current data (a product activated, deactivated or edited
+ * meanwhile), never a page kept from an earlier visit to that tab.
+ */
+// CHANGED (new): switching back to a tab showed the page read earlier, with no API call.
+const FRESH_READ: ProductListingReadOptions = { fresh: true };
 
 // CHANGED (new): everything one products/get request depends on.
 interface ProductPageRequest {
@@ -226,13 +242,17 @@ export class AllProducts {
   protected readonly query = signal('');
   protected readonly category = signal('');
   protected readonly brand = signal('');
-  // CHANGED: Admins and Sellers both start on the Active tab, so the first request sends STATUS=ACTIVE
-  // (a Seller used to start on "All", with no STATUS). The tabs and the status filter still switch freely.
+  // CHANGED: Admins and Sellers both start on the Active tab, so the first request sends STATUS=ACTIVE (a Seller used
+  // to start on "All", with no STATUS). The tabs and the status filter still switch freely (Admin All: STATUS=-1).
   protected readonly statusTab = signal<ProductStatusTab>('Active');
   protected readonly page = signal(1);
   protected readonly pageSize = signal(DEFAULT_PAGE_SIZE);
   protected readonly paginationNotice = signal<string | null>(null);
   private readonly retryCount = signal(0);
+  /** The listing (page size, filters, status, retry) the pages below belong to, and the pages read for it. */
+  // CHANGED (new): see loadProductPage.
+  private currentListing: string | null = null;
+  private readonly pagesReadSinceSwitch = new Set<number>();
   private readonly pageData = signal<{
     total?: number;
     totalPages?: number;
@@ -348,7 +368,8 @@ export class AllProducts {
         switchMap((results) =>
           filters$.pipe(
             switchMap((scope) =>
-              loadEach(moduleRecordIds(results, 'PRODUCTS'), (id) => this.catalog.loadListingProduct(id, scope)),
+              // CHANGED: always from the API (FRESH_READ), like the listing.
+              loadEach(moduleRecordIds(results, 'PRODUCTS'), (id) => this.catalog.loadListingProduct(id, scope, FRESH_READ)),
             ),
           ),
         ),
@@ -377,6 +398,15 @@ export class AllProducts {
     if (!this.search.active()) return rows;
     const start = (this.searchPage() - 1) * this.pageSize();
     return rows.slice(start, start + this.pageSize());
+  });
+  /** The table's empty state: the search's text, else the selected status (the filters are applied by the API). */
+  // CHANGED (new): was "No API products match these filters on this page." for every status.
+  protected readonly emptyMessage = computed(() => {
+    if (this.search.active()) return `No products found for “${this.search.state().term}”.`;
+    const status = this.statusTab();
+    return status === 'All'
+      ? 'No products match these filters.'
+      : `No ${status.toLowerCase()} products match these filters.`;
   });
   // CHANGED (new): the footer's range while a search is shown.
   protected readonly searchRangeStart = computed(() =>
@@ -555,21 +585,37 @@ export class AllProducts {
    * Seller: the same request plus SELLER_ID, which is resolved from the logged-in seller's record.
    */
   // CHANGED: both roles use loadListingPage with the selected filters; only a Seller adds SELLER_ID.
-  private loadProductPage({ page, pageSize, category, brand, status }: ProductPageRequest): Observable<PaginatedResponse<Product>> {
+  // CHANGED: a page not yet read since the last switch of tab, filter or page size (or Try again / a delete) is asked
+  // of the API (FRESH_READ); going back to a page read since then (Previous, a page number) reuses its answer, as before.
+  private loadProductPage(request: ProductPageRequest): Observable<PaginatedResponse<Product>> {
+    const { page, pageSize, category, brand, status, retry } = request;
+    const listing = JSON.stringify([pageSize, category, brand, status, retry]);
+    if (listing !== this.currentListing) {
+      this.currentListing = listing;
+      this.pagesReadSinceSwitch.clear();
+    }
+    const options = this.pagesReadSinceSwitch.has(page) ? {} : FRESH_READ;
     const filters = this.listingFilters(category, brand, status);
-    if (!this.isSeller()) return this.catalog.loadListingPage(filters, page, pageSize);
-    return this.sellerOnboarding.getCurrentSellerId().pipe(
-      switchMap((sellerId) => this.catalog.loadListingPage({ ...filters, sellerId }, page, pageSize)),
-    );
+    const read = this.isSeller()
+      ? this.sellerOnboarding.getCurrentSellerId().pipe(
+          switchMap((sellerId) => this.catalog.loadListingPage({ ...filters, sellerId }, page, pageSize, options)),
+        )
+      : this.catalog.loadListingPage(filters, page, pageSize, options);
+    return read.pipe(tap(() => this.pagesReadSinceSwitch.add(page)));
   }
 
-  /** The category, brand and status selects as API filters ("All" / none chosen sends nothing). */
+  /**
+   * The category, brand and status selects as API filters ("All" / none chosen sends nothing). The status is the
+   * login's own value (Admin All: -1; see ADMIN_LISTING_STATUS), for the listing and the search alike.
+   */
   // CHANGED (new): moved out of loadProductPage (unchanged), shared with the search.
+  // CHANGED: the status value depends on the login (ADMIN_LISTING_STATUS / SELLER_LISTING_STATUS).
   private listingFilters(category: string, brand: string, status: ProductStatusTab): ProductListingFilters {
+    const apiStatus = (this.isSeller() ? SELLER_LISTING_STATUS : ADMIN_LISTING_STATUS)[status];
     return {
       ...(category ? { categoryId: Number(category) } : {}),
       ...(brand ? { brandId: Number(brand) } : {}),
-      ...(status !== 'All' ? { status: LISTING_STATUS[status] } : {}),
+      ...(apiStatus !== null ? { status: apiStatus } : {}),
     };
   }
 
