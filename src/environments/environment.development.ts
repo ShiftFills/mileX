@@ -3,7 +3,7 @@ export const environment = {
   // The backend allows localhost:4200 CORS. Bypass the Angular dev proxy for normal API calls because the proxy
   // returns 502 for authenticated multipart PUT requests; auth uses the same-origin proxy so its HttpOnly cookie
   // can be stored and sent reliably.
-  apiUrl: 'http://13.204.86.56:81/api',
+  apiUrl: 'https://api.mymilex.com/api',
   authApiUrl: '/api',
   // CHANGED (new): ng serve's proxy (proxy.conf.mjs) keeps the backend's one refresh cookie apart per account, so each
   // tab keeps its own login (an Admin tab and a Seller tab renew independently). Needs authApiUrl to stay "/api".
