@@ -6,11 +6,11 @@ import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { ApiService } from './api.service';
 
 /**
- * An S3 image key is "<folder>/<file name>" (e.g. "products/3f9c.png", "images/3f9c.png"): the API
- * accepts one folder level only ("uploads/products" is rejected as an invalid folder name).
+ * S3 keys returned by the image API may be a simple "<folder>/<file>" key or a nested product/variant image key.
+ * Legacy "uploads/products/..." paths are not S3 keys and must continue to use the uploads route.
  */
-// CHANGED: any folder (was "images/" only); uploads can now choose their folder with `folderName`.
-const S3_IMAGE_KEY = /^[A-Za-z0-9_-]+\/[^/]+$/;
+const S3_IMAGE_KEY = /^[A-Za-z0-9_-]+\/[^/]+(?:\/[^/]+)*$/;
+const NESTED_IMAGE_FOLDERS = new Set(['products', 'variants', 'product_variants']);
 /** Multipart fields of `s3/upload`: the file, the name to store it under, and the folder. */
 // CHANGED: fileName and folderName are sent as their own fields (the API stores the file as <folderName>/<fileName>).
 const UPLOAD_FIELD = 'image';
@@ -67,7 +67,16 @@ function isSuccess(value: unknown): boolean {
  * or a legacy "uploads/products/<file name>" path (those files were never uploaded anywhere).
  */
 export function isS3ImageKey(value: string | null | undefined): boolean {
-  return S3_IMAGE_KEY.test(value?.trim() ?? '');
+  const key = value?.trim() ?? '';
+  if (!S3_IMAGE_KEY.test(key)) return false;
+  const segments = key.split('/');
+  if (
+    segments[0] === 'uploads' ||
+    segments.some((segment) => !segment || segment === '.' || segment === '..' || /[\u0000-\u001f]/.test(segment))
+  ) {
+    return false;
+  }
+  return segments.length === 2 || NESTED_IMAGE_FOLDERS.has(segments[0]);
 }
 
 /**
@@ -152,7 +161,15 @@ export class S3ImageService {
       return throwError(() => new Error('Please select an image.'));
     }
     const imageKey = s3ImageKey(folderName, fileName);
-    if (!isS3ImageKey(imageKey) || fileName !== fileName.trim()) {
+    if (
+      !/^[A-Za-z0-9_-]+$/.test(folderName) ||
+      !fileName ||
+      fileName.includes('/') ||
+      fileName === '.' ||
+      fileName === '..' ||
+      !isS3ImageKey(imageKey) ||
+      fileName !== fileName.trim()
+    ) {
       return throwError(() => new Error('The image file name or folder is not valid.'));
     }
     const body = new FormData();

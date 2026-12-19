@@ -607,8 +607,11 @@ function mapVariantImage(entry: unknown): VariantImage | null {
   const id = positiveId(firstValue(entry, ['VARIANT_IMAGE_ID', 'IMAGE_ID', 'ID'])) ?? null;
   const path = optionalTextValue(entry, ['IMAGE_PATH', 'VARIANT_IMAGE_PATH', 'VARIANT_IMAGE']);
   const url = optionalTextValue(entry, ['IMAGE_URL', 'VARIANT_IMAGE_URL', 'URL']);
-  const source: ProductImageSource = isS3ImageKey(path)
-    ? { imageKey: path }
+  const nestedImagePath = path.split('/').length > 2;
+  const source: ProductImageSource = nestedImagePath && /^https?:\/\//i.test(url || '')
+    ? { imageUrl: url, imagePath: path }
+    : isS3ImageKey(path)
+      ? { imageKey: path }
     : /^https?:\/\//i.test(url || path)
       ? { imageUrl: url || path, ...(path && path !== url ? { imagePath: path } : {}) }
       : /^\/?uploads\//i.test(path) || path.startsWith('/') ? { imagePath: path } : {};

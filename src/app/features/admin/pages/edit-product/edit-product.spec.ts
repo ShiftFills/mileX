@@ -420,6 +420,62 @@ describe('EditProduct', () => {
       expect(fixture.nativeElement.textContent).toContain('Product not found');
     });
 
+    it('does not submit when both order quantities are empty', () => {
+      component.updateValue('minimumOrderQuantity', inputEvent(''));
+      component.updateValue('maximumOrderQuantity', inputEvent(''));
+      component.updateValue('productName', inputEvent('Updated earbuds'));
+
+      component.saveProduct();
+
+      expect(catalog.updateProduct).not.toHaveBeenCalled();
+      expect(component.fieldError('minimumOrderQuantity')).toBe('This field is required.');
+      expect(component.fieldError('maximumOrderQuantity')).toBe('This field is required.');
+    });
+
+    it('does not submit when minimum order quantity is empty', () => {
+      component.updateValue('minimumOrderQuantity', inputEvent(''));
+      component.updateValue('maximumOrderQuantity', inputEvent('8'));
+
+      component.saveProduct();
+
+      expect(catalog.updateProduct).not.toHaveBeenCalled();
+      expect(component.fieldError('minimumOrderQuantity')).toBe('This field is required.');
+    });
+
+    it('does not submit when maximum order quantity is empty', () => {
+      component.updateValue('minimumOrderQuantity', inputEvent('2'));
+      component.updateValue('maximumOrderQuantity', inputEvent(''));
+
+      component.saveProduct();
+
+      expect(catalog.updateProduct).not.toHaveBeenCalled();
+      expect(component.fieldError('maximumOrderQuantity')).toBe('This field is required.');
+    });
+
+    it('updates successfully when both order quantities are valid', () => {
+      component.updateValue('minimumOrderQuantity', inputEvent('2'));
+      component.updateValue('maximumOrderQuantity', inputEvent('8'));
+      component.updateValue('productName', inputEvent('Updated earbuds'));
+
+      component.saveProduct();
+
+      expect(catalog.updateProduct).toHaveBeenCalledTimes(1);
+      expect(catalog.updateProduct.mock.calls[0][0]).toMatchObject({
+        MINIMUM_ORDER_QUANTITY: 2,
+        MAXIMUM_ORDER_QUANTITY: 8,
+      });
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully');
+    });
+
+    it('displays both order quantity labels as required', () => {
+      const labels = [...fixture.nativeElement.querySelectorAll('label.product-label')]
+        .filter((label: HTMLLabelElement) => /^(Minimum|Maximum) Order Qty/.test(label.textContent?.trim() ?? ''));
+      expect(labels).toHaveLength(2);
+      expect(labels.every((label: HTMLLabelElement) => !!label.querySelector('b'))).toBe(true);
+      expect(fixture.nativeElement.querySelector('app-input[name="minimumOrderQuantity"] input')?.hasAttribute('required')).toBe(true);
+      expect(fixture.nativeElement.querySelector('app-input[name="maximumOrderQuantity"] input')?.hasAttribute('required')).toBe(true);
+    });
+
     // Scenario 1 and 7: only the details, with the stored image and video kept.
     it('sends the selected product ID and retained media with updated form fields', () => {
       component.updateValue('productName', inputEvent('Updated earbuds'));
@@ -561,15 +617,32 @@ describe('EditProduct', () => {
       expect(catalog.updateProduct).toHaveBeenCalledWith(expect.objectContaining({ PRODUCT_ID: 21 }));
     });
 
-    it('rejects an invalid selling price and missing dimensions', () => {
+    it('rejects an invalid selling price but allows missing weight and length', () => {
       component.updateValue('sellingPrice', inputEvent('9999'));
       component.updateValue('weight', inputEvent(''));
+      component.updateValue('length', inputEvent(''));
       component.saveProduct();
       expect(component.attemptedSave()).toBe(true);
       expect(component.fieldError('sellingPrice')).toBe('Selling price cannot exceed MRP.');
-      expect(component.fieldError('weight')).toBe('This field is required.');
+      expect(component.fieldError('weight')).toBeNull();
+      expect(component.fieldError('length')).toBeNull();
       expect(component.saved()).toBe(false);
       expect(catalog.updateProduct).not.toHaveBeenCalled();
+    });
+
+    it('updates successfully when weight and length are empty', () => {
+      component.updateValue('weight', inputEvent(''));
+      component.updateValue('length', inputEvent(''));
+      component.updateValue('productName', inputEvent('Updated earbuds'));
+
+      component.saveProduct();
+
+      expect(catalog.updateProduct).toHaveBeenCalledTimes(1);
+      expect(catalog.updateProduct.mock.calls[0][0]).toMatchObject({
+        WEIGHT: null,
+        LENGTH: null,
+      });
+      expect(toast.showSuccess).toHaveBeenCalledWith('Product updated successfully');
     });
 
     // CHANGED (new): a Seller's product with image and video records (scenarios 2–6 and 9).

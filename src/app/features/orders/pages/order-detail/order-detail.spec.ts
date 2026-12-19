@@ -62,7 +62,7 @@ function trackingResponse(data: Record<string, unknown>[]): Record<string, unkno
 }
 
 const trackingRow = (): Record<string, unknown> => ({
-  ORDER_ID: 15, ORDER_NUMBER: 'ORD0005', ORDER_DATE: '2026-11-16T01:59:01.000Z', PRODUCT_ID: 1, QUANTITY: 1,
+  RETURN_ID: 5, ORDER_ID: 15, ORDER_NUMBER: 'ORD0005', ORDER_DATE: '2026-11-16T01:59:01.000Z', PRODUCT_ID: 1, QUANTITY: 1,
   ORDER_SHIPPING_STATUS_ID: 3, ORDER_SHIPPING_STATUS_NAME: 'IN TRANSIT', DELIVERY_ADDRESS_ID: 1,
   DELIVERY_ADDRESS, TRACKING_NUMBER: 'TRK001', SHIPPING_PROVIDER_NAME: 'BlueDart',
 });
@@ -260,7 +260,7 @@ describe('OrderDetail', () => {
     // CHANGED: the product cell also has the product's "Refund status" link (see the refund link test).
     expect(cells(second).slice(1)).toEqual(['₹500.00', '2', '₹1,000.00']);
     expect(text(second.querySelector('.od-product__name'))).toBe('Wireless Mouse');
-    expect(text(second.querySelector('.od-product__refund'))).toBe('Refund status');
+    expect(second.querySelector('.od-product__refund')).toBeNull();
     expect(second.querySelector('img')).toBeNull();
     // Every item has the same status, so it is shown once (Order Information), not per item.
     expect(root.querySelector('.od-product__status')).toBeNull();
@@ -305,8 +305,8 @@ describe('OrderDetail', () => {
 
     const links = (selector: string): (string | null)[] =>
       Array.from(root.querySelectorAll(`${selector} .od-product__refund`), (link) => link.getAttribute('href'));
-    expect(links('.od-products-table')).toEqual(['/refund/ORD0005/15', '/refund/ORD0005/14']);
-    expect(links('.od-product-list')).toEqual(['/refund/ORD0005/15', '/refund/ORD0005/14']);
+    expect(links('.od-products-table')).toEqual(['/refund/ORD0005/15']);
+    expect(links('.od-product-list')).toEqual(['/refund/ORD0005/15']);
     expect(root.querySelector('.od-products-table .od-product__refund')?.getAttribute('aria-label')).toBe(
       'Refund status of Head Set',
     );

@@ -8,12 +8,14 @@ import {
   TemplateRef,
   afterNextRender,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, Observable, catchError, debounceTime, defer, distinctUntilChanged, filter, finalize, map, switchMap, tap } from 'rxjs';
+import { EMPTY, Observable, catchError, debounceTime, defer, distinctUntilChanged, filter, finalize, map, of, switchMap, tap } from 'rxjs';
 import { Badge, BadgeTone } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
@@ -29,10 +31,13 @@ import { Select } from '@shared/components/select/select';
 import { StatCard, StatCardIcon, StatCardTone } from '@shared/components/stat-card/stat-card';
 import { Table, TableCellContext, TableColumn, TableHeaderContext } from '@shared/components/table/table';
 import { AuthService } from '@core/services/auth.service';
+import { ProductImageDisplayService, ProductImageSource } from '@core/services/product-image-display.service';
+import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { SearchService, moduleRecords } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
 import { StatusOption } from '@shared/models/api.model';
 import { DateFilterOption, SellerVerificationService } from '@features/admin/services/seller-verification.service';
+import { ProductVariantService } from '@features/admin/services/product-variant.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
 import { eventValue } from '@shared/utils/form-events';
 import { saveFile } from '@shared/utils/file-download';
@@ -48,14 +53,22 @@ interface OrderRow {
   customer: string;
   mobile: string;
   products: string;
+  image: ProductImageSource;
   quantity: number | string;
   amount: string;
   paymentStatus: string;
   orderStatus: string;
   shippingStatus: string;
+  productId: number | null;
+  productVariantId: number | null;
   // CHANGED (new): raw values the Admin table sorts by (the columns above are display text).
   orderTime: number | null;
   amountValue: number | null;
+}
+
+/** These products/get media paths are not signable keys; their existing IMAGE_URL is the display URL. */
+function isNestedOrderMediaPath(path: string): boolean {
+  return /^products\/[^/]+\/(?:images\/[^/]+|variants\/[^/]+\/images\/[^/]+)$/i.test(path);
 }
 
 // CHANGED: no trend: the order count APIs send no previous-period figures, so the hardcoded "%+8.2"-style trends
@@ -200,6 +213,9 @@ function toOrderRow(order: OrderManagementOrder, statuses: StatusMaps): OrderRow
     mobile: order.mobile,
     // Shows PRODUCT_NAME when the API sends it (Seller response); otherwise the product ID.
     products: order.productName ?? (order.productId === null ? '—' : String(order.productId)),
+    image: order.productImage ?? {},
+    productId: order.productId,
+    productVariantId: order.productVariantId ?? null,
     quantity: order.quantity ?? '—',
     amount: displayAmount(order.amount),
     paymentStatus: optionLabel(statuses.payment, order.paymentStatusId),
@@ -264,9 +280,11 @@ const EMPTY_FORM: StatusForm = { orderStatus: '', paymentStatus: '', shippingSta
   templateUrl: './order-management.html',
   styleUrl: './order-management.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [ProductImageDisplayService],
 })
 export class OrderManagement {
   private readonly orderService = inject(OrderService);
+  protected readonly productImages = inject(ProductImageDisplayService);
   private readonly sellerVerificationService = inject(SellerVerificationService);
   private readonly sellerOnboarding = inject(SellerOnboardingService);
   private readonly toast = inject(ToastService);
@@ -274,6 +292,8 @@ export class OrderManagement {
   private readonly searchService = inject(SearchService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  private readonly resolvedNestedImageUrls = signal<ReadonlyMap<string, string | null>>(new Map());
+  private readonly nestedImageLoads = new Set<string>();
   // CHANGED (new): saving the exported file.
   private readonly document = inject(DOCUMENT);
   // Sellers see only their own orders, searched and paged by the API (SELLER_ID, SEARCH, LIMIT, OFFSET) with the
@@ -493,8 +513,17 @@ export class OrderManagement {
   private readonly orderStatusCell = viewChild<TemplateRef<TableCellContext<OrderRow>>>('orderStatusCell');
   private readonly shippingCell = viewChild<TemplateRef<TableCellContext<OrderRow>>>('shippingCell');
   private readonly actionsCell = viewChild<TemplateRef<TableCellContext<OrderRow>>>('actionsCell');
+  private readonly productImageCell = viewChild<TemplateRef<TableCellContext<OrderRow>>>('productImageCell');
 
   constructor() {
+    effect(() => {
+      const orders = this.orders();
+      const sources = orders
+        .filter((order) => !isNestedOrderMediaPath(order.productImage?.imageKey ?? ''))
+        .map((order) => order.productImage ?? {});
+      untracked(() => this.productImages.show(sources));
+      for (const order of orders) this.resolveNestedOrderImage(order);
+    });
     // CHANGED (new): a `?q=` search (the Admin header search) fills the search field.
     applySearchFromUrl((text) => this.applyQuery(text));
     toObservable(this.dateFilterRetry)
@@ -723,6 +752,57 @@ export class OrderManagement {
     }
   }
 
+  /** Resolves products/get media paths the S3 signer cannot sign, matching the API path exactly. */
+  private resolveNestedOrderImage(order: OrderManagementOrder): void {
+    const path = order.productImage?.imageKey ?? '';
+    if (!isNestedOrderMediaPath(path) || !order.productId) return;
+    const resolved = this.resolvedNestedImageUrls();
+    if (resolved.has(path) || this.nestedImageLoads.has(path)) return;
+    this.nestedImageLoads.add(path);
+
+    const imageRequest = order.productVariantId
+      ? this.loadVariantImageUrl(order.productId, order.productVariantId, path)
+      : this.loadProductImageUrl(order.productId, path);
+    imageRequest.pipe(
+      catchError(() => of(null)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe((url) => {
+      this.resolvedNestedImageUrls.update((urls) => new Map(urls).set(path, url));
+    });
+  }
+
+  private loadProductImageUrl(productId: number, path: string): Observable<string | null> {
+    const catalog = this.injector.get(ProductCatalogService);
+    return catalog.loadProductById(productId).pipe(
+      map((product) => product?.IMAGES?.find((image) => image.path === path)?.url ?? null),
+    );
+  }
+
+  private loadVariantImageUrl(productId: number, variantId: number, path: string): Observable<string | null> {
+    const variants = this.injector.get(ProductVariantService);
+    return variants.loadVariantImages(productId, variantId).pipe(
+      map((images) => {
+        const match = images.find((image) => image.imagePath === path || image.imageKey === path);
+        return match?.imageUrl ?? null;
+      }),
+    );
+  }
+
+  protected productImage(order: OrderRow): string | null {
+    const path = order.image.imageKey;
+    if (path && this.resolvedNestedImageUrls().has(path)) {
+      return this.resolvedNestedImageUrls().get(path) ?? null;
+    }
+    return this.productImages.src(order.image);
+  }
+
+  protected productImageLoading(order: OrderRow): boolean {
+    const path = order.image.imageKey;
+    return path && isNestedOrderMediaPath(path)
+      ? !this.resolvedNestedImageUrls().has(path)
+      : this.productImages.loading(order.image);
+  }
+
   /**
    * Admin: order_dashboard/get with DAYS and the three status filters (-1: every status).
    * Seller: the same endpoint with SELLER_ID, SEARCH, LIMIT and OFFSET; SELLER_ID is resolved from the logged-in
@@ -766,6 +846,7 @@ export class OrderManagement {
       { key: 'customer', label: 'Customer Name', width: '10%', emphasized: true, headerTemplate: sortHeader },
       { key: 'mobile', label: 'Mobile No', width: '9%' },
       { key: 'products', label: 'Products', width: '8%' },
+      { key: 'image', label: 'Product Image', width: '5%', align: 'center', cellTemplate: this.productImageCell() },
       { key: 'quantity', label: 'Qty', width: '5%', align: 'center' },
       { key: 'amount', label: 'Order Amount', width: '9%', bold: true, headerTemplate: sortHeader },
       { key: 'paymentStatus', label: 'Payment Status', width: '9%', cellTemplate: this.paymentCell() },

@@ -103,6 +103,18 @@
     <ng-template #paymentCell let-order><app-badge [tone]="paymentTone(order.paymentStatus)" size="compact">{{ order.paymentStatus }}</app-badge></ng-template>
     <ng-template #orderStatusCell let-order><app-badge [tone]="orderTone(order.orderStatus)" size="compact">{{ order.orderStatus }}</app-badge></ng-template>
     <ng-template #shippingCell let-order><app-badge [tone]="shippingTone(order.shippingStatus)" size="compact">{{ order.shippingStatus }}</app-badge></ng-template>
+    <ng-template #productImageCell let-order>
+      @if (productImage(order); as src) {
+        <img class="order-product-image" [src]="src" [alt]="'Product image of ' + order.products"
+          (error)="productImages.failed(order.image, src)" />
+      } @else {
+        <span class="order-product-image order-product-image--empty"
+          [class.is-loading]="productImageLoading(order)" role="img"
+          [attr.aria-label]="productImageLoading(order) ? 'Loading product image' : 'Product image unavailable'">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 8l2-5h14l2 5M9 13h6" /></svg>
+        </span>
+      }
+    </ng-template>
     <!-- CHANGED: Manage (details and status update) for Admins and Sellers (Sellers had View, details only). -->
     <ng-template #actionsCell let-order>
       <button type="button" class="order-action" [attr.aria-label]="'Manage order ' + order.orderNo"
@@ -192,6 +204,21 @@
 
       <h3 class="order-dialog__section">Order details</h3>
       <dl class="order-info row g-0 row-cols-1 row-cols-sm-2 row-cols-lg-3">
+        @if (activeRow(); as row) {
+          <div class="col order-info__image">
+            <dt>Product Image</dt>
+            <dd>
+              @if (productImage(row); as src) {
+                <img class="order-dialog__product-image" [src]="src" [alt]="'Product image of ' + row.products"
+                  (error)="productImages.failed(row.image, src)" />
+              } @else {
+                <span class="order-dialog__image-empty" role="img" aria-label="Product image unavailable">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 8l2-5h14l2 5M9 13h6" /></svg>
+                </span>
+              }
+            </dd>
+          </div>
+        }
         @for (field of orderDetails(); track field.label) {
           <div class="col">
             <dt>{{ field.label }}</dt>

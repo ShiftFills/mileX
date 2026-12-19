@@ -2,9 +2,13 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { AuthService } from '@core/services/auth.service';
 import { SearchResults, SearchService } from '@core/services/search.service';
 import { ToastService } from '@core/services/toast.service';
+import type { ProductImageSource } from '@core/services/product-image-display.service';
+import { ProductImageDisplayService } from '@core/services/product-image-display.service';
+import { ProductCatalogService } from '@core/services/product-catalog.service';
 import { StatusOption } from '@shared/models/api.model';
 import { SellerVerificationService } from '@features/admin/services/seller-verification.service';
 import { SellerOnboardingService } from '@features/seller/services/seller-onboarding.service';
+import { ProductVariantService } from '@features/admin/services/product-variant.service';
 import {
   OrderExportFile,
   OrderManagementCounts,
@@ -81,6 +85,14 @@ describe('OrderManagement', () => {
   };
   let dateFilterService: { getDateFilters: ReturnType<typeof vi.fn> };
   let toast: { showError: ReturnType<typeof vi.fn>; showSuccess: ReturnType<typeof vi.fn> };
+  let productImages: {
+    show: ReturnType<typeof vi.fn>;
+    src: ReturnType<typeof vi.fn>;
+    loading: ReturnType<typeof vi.fn>;
+    failed: ReturnType<typeof vi.fn>;
+  };
+  let productCatalog: { loadProductById: ReturnType<typeof vi.fn> };
+  let variantImages: { loadVariantImages: ReturnType<typeof vi.fn> };
   // CHANGED (new): the screen picks the Admin or Seller request from the logged-in role (Admin by default).
   let userType: string;
   let sellerOnboarding: { getCurrentSellerId: ReturnType<typeof vi.fn> };
@@ -140,8 +152,28 @@ describe('OrderManagement', () => {
       ),
     };
     toast = { showError: vi.fn(), showSuccess: vi.fn() };
+    productImages = {
+      show: vi.fn(),
+      src: vi.fn((source: ProductImageSource) => source.imageKey
+        ? `https://signed.example.test/${source.imageKey}`
+        : source.imageUrl ?? null),
+      loading: vi.fn((source: ProductImageSource) => !!source.imageKey),
+      failed: vi.fn(),
+    };
+    productCatalog = {
+      loadProductById: vi.fn((id: number) => of({
+        IMAGES: [{ path: `products/${id}/images/product.jpg`, url: `https://cdn.example.test/products/${id}.jpg` }],
+      })),
+    };
+    variantImages = {
+      loadVariantImages: vi.fn((productId: number, variantId: number) => of([{
+        id: 1,
+        imagePath: `products/${productId}/variants/${variantId}/images/variant.jpg`,
+        imageUrl: `https://cdn.example.test/variants/${variantId}.jpg`,
+      }])),
+    };
     search = vi.fn(() => of(ordersFound([{ id: 1, title: 'ORD-1' }])));
-    await TestBed.configureTestingModule({
+    TestBed.configureTestingModule({
       imports: [OrderManagement],
       providers: [
         { provide: OrderService, useValue: orderService },
@@ -150,8 +182,15 @@ describe('OrderManagement', () => {
         { provide: AuthService, useValue: { user: () => ({ userType }) } },
         { provide: SellerOnboardingService, useValue: sellerOnboarding },
         { provide: SearchService, useValue: { search } },
+        { provide: ProductCatalogService, useValue: productCatalog },
+        { provide: ProductVariantService, useValue: variantImages },
       ],
-    }).compileComponents();
+    });
+    TestBed.overrideComponent(OrderManagement, {
+      remove: { providers: [ProductImageDisplayService] },
+      add: { providers: [{ provide: ProductImageDisplayService, useValue: productImages }] },
+    });
+    await TestBed.compileComponents();
     await render();
   });
 
@@ -162,6 +201,10 @@ describe('OrderManagement', () => {
     expect((root.querySelector('#admin-order-status') as HTMLSelectElement).value).toBe('-1');
     expect(root.querySelector('#admin-order-status option')?.textContent?.trim()).toBe('All Order Status');
     expect(root.querySelector('.pagination__summary')?.textContent).toContain('7 orders');
+  });
+
+  it('renders the Product Image column for Admins', () => {
+    expect(Array.from(root.querySelectorAll('th'), (cell) => cell.textContent?.trim())).toContain('Product Image');
   });
 
   it('renders API orders, lookup options and the required default filters', () => {
@@ -336,6 +379,28 @@ describe('OrderManagement', () => {
       await render();
     }
 
+    it("shows each order row's PRODUCT_IMAGE source and uses the fallback when it is empty", async () => {
+      const signedKey = 'products/product.jpg';
+      const productKey = 'products/1/images/product.jpg';
+      const variantKey = 'products/2/variants/9/images/variant.jpg';
+      await renderOrders([
+        { ...makeOrder(4), productImage: { imageKey: signedKey } },
+        { ...makeOrder(1), productImage: { imageKey: productKey } },
+        { ...makeOrder(2), productVariantId: 9, productImage: { imageKey: variantKey } },
+        { ...makeOrder(3) },
+      ]);
+
+      expect(Array.from(root.querySelectorAll('th'), (cell) => cell.textContent?.trim())).toContain('Product Image');
+      const images = root.querySelectorAll<HTMLImageElement>('.order-product-image:not(.order-product-image--empty)');
+      expect(images[0]?.src).toBe(`https://signed.example.test/${signedKey}`);
+      expect(images[1]?.src).toBe('https://cdn.example.test/products/1.jpg');
+      expect(images[2]?.src).toBe('https://cdn.example.test/variants/9.jpg');
+      expect(root.querySelector('.order-product-image--empty')).not.toBeNull();
+      expect(productImages.show).toHaveBeenCalledWith(expect.arrayContaining([{ imageKey: signedKey }]));
+      expect(productCatalog.loadProductById).toHaveBeenCalledWith(1);
+      expect(variantImages.loadVariantImages).toHaveBeenCalledWith(2, 9);
+    });
+
     const orderNumbers = (): string[] =>
       Array.from(root.querySelectorAll('tbody .order-no-link')).map((cell) => cell.textContent?.trim() ?? '');
 
@@ -428,6 +493,20 @@ describe('OrderManagement', () => {
       // Nothing changed yet: nothing to save.
       expect(updateButton().disabled).toBe(true);
       expect(dialog()?.textContent).toContain('Change a status to update this order.');
+    });
+
+    it('shows the selected order image in the details dialog', async () => {
+      fixture.destroy();
+      orderService.getManagementOrders.mockReturnValue(of([{
+        ...makeOrder(1),
+        productImage: { imageKey: 'products/1/images/product.jpg' },
+      }]));
+      await render();
+      await openOrder('ORD-1');
+
+      expect(dialog()?.textContent).toContain('Product Image');
+      expect(dialog()?.querySelector<HTMLImageElement>('.order-dialog__product-image')?.src)
+        .toBe('https://cdn.example.test/products/1.jpg');
     });
 
     it('sends ORDER_ID with the three selected status IDs, then shows a toast and the new statuses', async () => {
@@ -709,6 +788,22 @@ describe('OrderManagement', () => {
       LIMIT: 10,
       OFFSET: 0,
     };
+
+    it('renders the Product Image column and API image for Sellers', async () => {
+      fixture.destroy();
+      orderService.getSellerManagementOrders.mockReturnValue(
+        of({
+          orders: [{ ...makeOrder(1), productImage: { imageKey: 'products/1/images/product.jpg' } }],
+          totalRecords: 1,
+          counts: sellerCounts,
+        }),
+      );
+      await render();
+
+      expect(Array.from(root.querySelectorAll('th'), (cell) => cell.textContent?.trim())).toContain('Product Image');
+      expect(root.querySelector<HTMLImageElement>('.order-product-image:not(.order-product-image--empty)')?.src)
+        .toBe('https://cdn.example.test/products/1.jpg');
+    });
 
     beforeEach(async () => {
       fixture.destroy();

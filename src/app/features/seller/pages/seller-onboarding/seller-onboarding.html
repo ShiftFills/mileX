@@ -375,7 +375,10 @@
 <ng-template #sellerFieldTemplate let-field="field">
   <div class="seller-field" [class.seller-field--invalid]="errorFor(field.name)">
     <label class="seller-field__label" [for]="fieldId(field.name)">
-      {{ field.label }}<span aria-hidden="true">*</span>
+      {{ field.label }}
+      @if (field.required !== false) {
+        <span aria-hidden="true">*</span>
+      }
     </label>
     <div class="seller-field__control" [class.seller-field__control--textarea]="field.type === 'textarea'">
       <svg class="seller-field__icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">

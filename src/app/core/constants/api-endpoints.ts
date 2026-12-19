@@ -296,6 +296,7 @@ export const API_ENDPOINTS = {
     get: 'customer_address/get',
     insert: 'customer_address/insert',
     update: 'customer_address/update',
+    delete: 'customer_address/delete',
   },
   customerOrders: {
     get: 'customer_orders/get',

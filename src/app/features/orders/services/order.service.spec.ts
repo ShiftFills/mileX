@@ -6,6 +6,7 @@ import { firstValueFrom } from 'rxjs';
 import { API_BASE_URL } from '@core/config/api.config';
 import { ReturnRequestsPage, ShipmentTracking } from '@shared/models';
 import {
+  OrderManagementOrder,
   OrderService,
   SHIPMENT_STEPS,
   ShipmentClosure,
@@ -47,6 +48,18 @@ const SHIPPING_STATUSES = [
 const dateTime = (value: string): string => formatDate(value, 'd MMM, hh:mm a', 'en-US');
 
 describe('shipment tracking mapping', () => {
+  it('maps RETURN_ID per tracking item and treats missing or empty values as absent', () => {
+    const valid = mapShipmentTracking([trackingRow({ RETURN_ID: 5 })], 'ORD0016');
+    const nullId = mapShipmentTracking([trackingRow({ RETURN_ID: null })], 'ORD0016');
+    const emptyId = mapShipmentTracking([trackingRow({ RETURN_ID: '' })], 'ORD0016');
+    const undefinedId = mapShipmentTracking([trackingRow({ RETURN_ID: undefined })], 'ORD0016');
+
+    expect(valid?.items[0].returnId).toBe(5);
+    expect(nullId?.items[0].returnId).toBeUndefined();
+    expect(emptyId?.items[0].returnId).toBeUndefined();
+    expect(undefinedId?.items[0].returnId).toBeUndefined();
+  });
+
   it('maps one row: order, carrier, schedule, item, address and the API totals', () => {
     const shipment = mapShipmentTracking([trackingRow()], 'ORD0016') as ShipmentTracking;
 
@@ -1495,6 +1508,38 @@ describe('OrderService', () => {
         orderStatusId: null,
         shippingStatusId: null,
       },
+    ]);
+  });
+
+  it('maps the order row PRODUCT_IMAGE directly for both product and variant orders', () => {
+    let result: OrderManagementOrder[] | undefined;
+    service.getManagementOrders().subscribe((orders) => (result = orders));
+
+    http.expectOne((candidate) => candidate.url.endsWith('/order_dashboard/get')).flush({
+      status: 'SUCCESS',
+      data: [
+        {
+          ORDER_ID: 31,
+          PRODUCT_ID: 1,
+          PRODUCT_VARIANT_ID: null,
+          PRODUCT_IMAGE: 'products/1/images/product.jpg',
+        },
+        {
+          ORDER_ID: 32,
+          PRODUCT_ID: 2,
+          PRODUCT_VARIANT_ID: 9,
+          PRODUCT_IMAGE: 'products/2/images/variant.jpg',
+        },
+        { ORDER_ID: 33, PRODUCT_ID: 3, PRODUCT_VARIANT_ID: null, PRODUCT_IMAGE: '' },
+        { ORDER_ID: 34, PRODUCT_ID: 4, PRODUCT_IMAGE: 'products/../invalid.jpg' },
+      ],
+    });
+
+    expect(result?.map((order) => order.productImage)).toEqual([
+      { imageKey: 'products/1/images/product.jpg' },
+      { imageKey: 'products/2/images/variant.jpg' },
+      undefined,
+      undefined,
     ]);
   });
 

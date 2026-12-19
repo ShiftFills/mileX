@@ -51,3 +51,9 @@ export interface CustomerAddressInsertPayload {
 export interface CustomerAddressUpdatePayload extends CustomerAddressInsertPayload {
   ADDRESS_ID: number;
 }
+
+/** Request body for DELETE customer_address/delete. */
+export interface CustomerAddressDeletePayload {
+  ADDRESS_ID: number;
+  CUSTOMER_ID: number;
+}

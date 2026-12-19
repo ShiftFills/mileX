@@ -1,7 +1,8 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import {
   AddressType,
+  CustomerAddressDeletePayload,
   CustomerAddressInsertPayload,
   CustomerAddressUpdatePayload,
   DeliveryAddress,
@@ -203,6 +204,8 @@ export class AddressService {
   private readonly selectedId = signal<string | null>(null);
   /** The customer whose addresses are held, so another login never sees the previous list. */
   private loadedFor: number | undefined;
+  /** Ignores a late address response after the session changes or a newer load starts. */
+  private loadSequence = 0;
 
   readonly addresses = this._addresses.asReadonly();
   readonly status = this._status.asReadonly();
@@ -212,33 +215,49 @@ export class AddressService {
     return this._addresses().find((address) => address.id === id) ?? null;
   });
 
+  constructor() {
+    effect(() => {
+      const customerId = this.auth.customerId();
+      const status = this._status();
+      if (customerId === this.loadedFor && status !== 'idle') return;
+      this.load();
+    });
+  }
+
   /**
    * Loads the logged-in customer's addresses (GET customer_address/get?CUSTOMER_ID=).
    * Selects the default address, or the first one when there is no default. An address the
    * customer already picked earlier in this session stays selected.
    */
   load(): void {
-    if (this._status() === 'loading') return;
     const customerId = this.auth.customerId();
     if (customerId === undefined) {
+      this.loadSequence += 1;
+      this._addresses.set([]);
+      this.selectedId.set(null);
+      this.loadedFor = undefined;
       this._status.set('error');
       this._error.set(NOT_A_CUSTOMER);
       return;
     }
+    if (this._status() === 'loading' && this.loadedFor === customerId) return;
     if (this.loadedFor !== customerId) {
       this._addresses.set([]);
       this.selectedId.set(null);
       this.loadedFor = customerId;
     }
 
+    const requestSequence = ++this.loadSequence;
     this._status.set('loading');
     this._error.set('');
     this.fetch(customerId).subscribe({
       next: (list) => {
+        if (requestSequence !== this.loadSequence || this.auth.customerId() !== customerId) return;
         this.applyList(list, null);
         this._status.set('success');
       },
       error: (error: unknown) => {
+        if (requestSequence !== this.loadSequence || this.auth.customerId() !== customerId) return;
         this._error.set(this.errorMessage(error, 'Your saved addresses could not be loaded.'));
         this._status.set('error');
       },
@@ -270,6 +289,30 @@ export class AddressService {
   /** PUT customer_address/update for a saved address, then reloads the list and selects it. */
   update(id: string, input: AddressInput): Observable<void> {
     return this.sendUpdate(id, input, id);
+  }
+
+  /** DELETE customer_address/delete for a saved address owned by the signed-in customer. */
+  delete(id: string): Observable<void> {
+    const customerId = this.auth.customerId();
+    if (customerId === undefined) return throwError(() => new Error(NOT_A_CUSTOMER));
+    const addressId = Number(id);
+    if (!Number.isSafeInteger(addressId) || addressId <= 0) {
+      return throwError(() => new RangeError('Address ID must be a positive whole number.'));
+    }
+    if (!this._addresses().some((address) => address.id === id)) {
+      return throwError(() => new Error('This address was not found in your saved addresses.'));
+    }
+
+    const payload: CustomerAddressDeletePayload = { ADDRESS_ID: addressId, CUSTOMER_ID: customerId };
+    return this.api.deleteText(API_ENDPOINTS.customerAddress.delete, payload).pipe(
+      map((response) => assertActionSucceeded(response, 'The address could not be deleted.')),
+      tap(() => {
+        if (this.auth.customerId() === customerId) {
+          this.applyList(this._addresses().filter((address) => address.id !== id), null);
+        }
+      }),
+      switchMap(() => this.reloadAfterSave(customerId, () => null)),
+    );
   }
 
   /**
@@ -365,12 +408,14 @@ export class AddressService {
   ): Observable<void> {
     return this.fetch(customerId).pipe(
       tap((list) => {
+        if (this.auth.customerId() !== customerId) return;
         this.applyList(list, preferredId(list));
         this._status.set('success');
         this._error.set('');
       }),
       map(() => undefined),
       catchError(() => {
+        if (this.auth.customerId() !== customerId) return of(undefined);
         this._error.set('Your changes were saved, but the address list could not be refreshed.');
         this._status.set('error');
         return of(undefined);

@@ -33,7 +33,7 @@ import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinn
 import { orderStatusKey, orderStatusTone } from '@shared/components/order-card/order-card';
 import { PageHeading } from '@shared/components/page-heading/page-heading';
 import { Table, TableCellContext, TableColumn } from '@shared/components/table/table';
-import { CustomerOrderDetail, CustomerOrderLine } from '@shared/models';
+import { CustomerOrderDetail, CustomerOrderLine, ShipmentItem } from '@shared/models';
 import { OrderService } from '../../services/order.service';
 
 type OrderDetailStatus = 'loading' | 'success' | 'not-found' | 'error';
@@ -67,6 +67,8 @@ interface DeliveryState {
   status: 'idle' | 'loading' | 'success' | 'error';
   /** Null when the API has no address for the order. */
   address: { name: string; phone: string; lines: string[] } | null;
+  /** Tracking rows used to determine whether each order line has a return request. */
+  items: readonly ShipmentItem[];
 }
 
 const SIGN_IN_MESSAGE = 'Sign in with a customer account to view this order.';
@@ -245,8 +247,15 @@ export class OrderDetail {
 
   // ---- CHANGED (new): delivery address and customer details ----
 
-  protected readonly delivery = signal<DeliveryState>({ status: 'idle', address: null });
+  protected readonly delivery = signal<DeliveryState>({ status: 'idle', address: null, items: [] });
   private deliveryRequest?: Subscription;
+  /** A refund link is shown only for the order line whose tracking row has a valid RETURN_ID. */
+  protected hasReturnId(item: OrderDetailItem): boolean {
+    const trackingItem =
+      this.delivery().items.find((tracking) => tracking.orderId === item.lineId) ??
+      this.delivery().items.find((tracking) => tracking.orderId === undefined && tracking.productId === item.productId);
+    return trackingItem?.returnId !== undefined;
+  }
   /**
    * The customer: the recipient's name and phone from the delivery address, else the signed-in account's name; the
    * account's email when it has one (the login API sends none today).
@@ -298,7 +307,7 @@ export class OrderDetail {
     this.loaded.set(null);
     this.error.set('');
     this.deliveryRequest?.unsubscribe();
-    this.delivery.set({ status: 'idle', address: null });
+    this.delivery.set({ status: 'idle', address: null, items: [] });
 
     const customerId = this.auth.customerId();
     if (customerId === undefined) {
@@ -385,7 +394,7 @@ export class OrderDetail {
    */
   private loadDelivery(orderNumber: string): void {
     this.deliveryRequest?.unsubscribe();
-    this.delivery.set({ status: 'loading', address: null });
+    this.delivery.set({ status: 'loading', address: null, items: [] });
     this.deliveryRequest = defer(() => this.orders.getShipmentTracking(orderNumber))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -394,9 +403,10 @@ export class OrderDetail {
           this.delivery.set({
             status: 'success',
             address: address && (address.lines.length || address.name) ? address : null,
+            items: shipment?.items ?? [],
           });
         },
-        error: () => this.delivery.set({ status: 'error', address: null }),
+        error: () => this.delivery.set({ status: 'error', address: null, items: [] }),
       });
   }
 

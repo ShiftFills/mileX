@@ -3,11 +3,13 @@ import { provideHttpClientTesting, HttpTestingController } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
+import { API_BASE_URL } from '@core/config/api.config';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
 import { guestCartCheckoutGuard } from '@core/guards/guest-cart-checkout.guard';
 import { AddressService } from '@core/services/address.service';
 import { AuthService } from '@core/services/auth.service';
 import { CartService } from '@core/services/cart.service';
+import { ToastService } from '@core/services/toast.service';
 import { PaymentPage } from '../payment/payment';
 import { DeliveryAddressPage } from './delivery-address';
 
@@ -72,6 +74,7 @@ describe('DeliveryAddressPage', () => {
     await TestBed.configureTestingModule({
       providers: [
         provideHttpClient(), provideHttpClientTesting(),
+        { provide: API_BASE_URL, useValue: '/api' },
         // As app.routes: both steps behind the guest-cart guard.
         provideRouter([
           { path: 'checkout/address', canActivate: [guestCartCheckoutGuard], component: DeliveryAddressPage },
@@ -132,6 +135,120 @@ describe('DeliveryAddressPage', () => {
     const button = root().querySelector<HTMLButtonElement>('.order-summary__confirm button')!;
     expect(button.disabled).toBe(false);
     expect(button.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('shows saved addresses and keeps Add New Address available when the cart is empty', async () => {
+    cartInMemory([]);
+    await openAddress('/checkout/address', [HOME]);
+
+    expect(root().querySelectorAll('.address-card').length).toBe(1);
+    expect(text()).toContain('Your cart is empty');
+    (root().querySelector('.address-add button') as HTMLButtonElement).click();
+    await settle();
+    expect(root().querySelector('#form-title')?.textContent).toContain('Add New Address');
+  });
+
+  it('shows the saved-address empty state when the cart and address list are both empty', async () => {
+    cartInMemory([]);
+    await openAddress('/checkout/address', []);
+
+    expect(root().querySelector('.address-section__empty')?.textContent).toContain('You have no saved addresses yet.');
+    expect(root().querySelector('.address-empty')?.textContent).toContain('Your cart is empty');
+  });
+
+  it('clears the previous customer addresses and reloads for the newly authenticated customer', async () => {
+    cartInMemory();
+    await openAddress();
+    const auth = TestBed.inject(AuthService);
+    auth.clearSession();
+    await settle();
+    expect(root().textContent).not.toContain('Sujan Saha');
+
+    auth.setSession(
+      { id: '9', email: '', firstName: 'new customer', lastName: '', userType: 'CUSTOMER' },
+      `header.${btoa(JSON.stringify({ USER_ID: 9, CUSTOMER_ID: 10 })).replace(/=/g, '')}.signature`,
+    );
+    await settle();
+    for (const request of http.match('/api/shopping_cart/get?CUSTOMER_ID=10')) {
+      request.flush({ success: true, data: [] });
+    }
+    http.expectOne('/api/customer_address/get?CUSTOMER_ID=10').flush({
+      status: 'SUCCESS',
+      data: [{ ...HOME, ADDRESS_ID: 20, CUSTOMER_ID: 10, FULL_NAME: 'New Customer' }],
+    });
+    await settle();
+
+    expect(root().querySelectorAll('.address-card').length).toBe(1);
+    expect(root().textContent).toContain('New Customer');
+    expect(root().textContent).not.toContain('Sujan Saha');
+  });
+
+  it('cancels address deletion without calling the API', async () => {
+    cartInMemory();
+    await openAddress();
+    (root().querySelector('.address-card__footer app-button:last-child button') as HTMLButtonElement).click();
+    await settle();
+    expect(root().querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(root().querySelector('#address-delete-title')?.textContent).toBe('Delete Address?');
+    expect(root().querySelector('.address-delete-dialog__address')?.textContent).toContain('Sujan Saha');
+
+    (root().querySelector('.address-delete-dialog__actions app-button:first-child button') as HTMLButtonElement).click();
+    await settle();
+    http.expectNone('/api/customer_address/delete');
+    expect(root().querySelector('[role="alertdialog"]')).toBeNull();
+    expect(root().querySelectorAll('.address-card').length).toBe(2);
+  });
+
+  it('closes the delete confirmation with Escape without calling the API', async () => {
+    cartInMemory();
+    await openAddress();
+    (root().querySelector('.address-card__footer app-button:last-child button') as HTMLButtonElement).click();
+    await settle();
+
+    root().querySelector('[role="alertdialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+
+    http.expectNone('/api/customer_address/delete');
+    expect(root().querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('deletes only the selected customer address, refreshes the list and shows success', async () => {
+    cartInMemory();
+    await openAddress();
+    (root().querySelectorAll('.address-card__footer app-button:last-child button')[1] as HTMLButtonElement).click();
+    await settle();
+
+    const deleteButton = root().querySelector<HTMLButtonElement>('.address-delete-dialog__actions app-button:last-child button')!;
+    deleteButton.click();
+    await settle();
+    const deletion = http.expectOne('/api/customer_address/delete');
+    expect(deletion.request.method).toBe('DELETE');
+    expect(deletion.request.body).toEqual({ ADDRESS_ID: 8, CUSTOMER_ID: 4 });
+    expect(deletion.request.body).not.toHaveProperty('USER_ID');
+    expect(deleteButton.getAttribute('aria-busy')).toBe('true');
+    deletion.flush('Address deleted successfully');
+    http.expectOne('/api/customer_address/get?CUSTOMER_ID=4').flush({ status: 'SUCCESS', data: [HOME] });
+    await settle();
+
+    expect(root().querySelectorAll('.address-card').length).toBe(1);
+    expect(text()).not.toContain('Asha K');
+    expect(TestBed.inject(ToastService).current()).toEqual({ type: 'success', message: 'Address deleted successfully.' });
+    expect(root().querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('keeps the address and reports an API error when deletion fails', async () => {
+    cartInMemory();
+    await openAddress();
+    (root().querySelector('.address-card__footer app-button:last-child button') as HTMLButtonElement).click();
+    await settle();
+    (root().querySelector('.address-delete-dialog__actions app-button:last-child button') as HTMLButtonElement).click();
+
+    http.expectOne('/api/customer_address/delete').flush({ message: 'Address cannot be deleted' }, { status: 500, statusText: 'Server Error' });
+    await settle();
+
+    expect(root().querySelectorAll('.address-card').length).toBe(2);
+    expect(root().querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(root().querySelector('.address-delete-dialog__error')?.textContent).toContain('Address cannot be deleted');
   });
 
   it('continues to payment with the selected saved address, the whole cart and its quantities', async () => {
@@ -298,6 +415,7 @@ describe('DeliveryAddressPage checkout rows', () => {
     await TestBed.configureTestingModule({
       providers: [
         provideHttpClient(), provideHttpClientTesting(),
+        { provide: API_BASE_URL, useValue: '/api' },
         provideRouter([{ path: 'checkout/address', component: DeliveryAddressPage }]),
       ],
     }).compileComponents();

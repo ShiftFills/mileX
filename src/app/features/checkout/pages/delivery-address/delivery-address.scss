@@ -194,12 +194,23 @@ p {
   }
 
   &__footer {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
     margin-top: var(--space-2);
     padding-top: var(--space-2);
     border-top: 1px solid var(--color-border-subtle);
     font-size: 0.75rem;
 
+    app-button ::ng-deep .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      line-height: 1;
+    }
+
     svg {
+      flex: 0 0 auto;
       width: 0.8rem;
       height: 0.8rem;
     }
@@ -453,6 +464,165 @@ p {
   text-align: center;
 }
 
+app-dialog.address-delete-overlay {
+  background: rgb(17 24 39 / 54%);
+
+  ::ng-deep .dialog-backdrop {
+    background: transparent;
+  }
+}
+
+.address-delete-dialog {
+  position: relative;
+  display: flex;
+  width: min(100%, 31rem);
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 2rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 1rem;
+  background: var(--color-surface, #fff);
+  box-shadow: 0 1.25rem 3.5rem rgb(15 23 42 / 22%);
+  color: var(--color-text);
+  text-align: center;
+
+  h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: var(--weight-bold);
+  }
+
+  &__close {
+    position: absolute;
+    top: 0.8rem;
+    right: 0.85rem;
+    display: grid;
+    width: 2rem;
+    height: 2rem;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--color-bg);
+      color: var(--color-text);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+    }
+  }
+
+  &__icon {
+    display: grid;
+    width: 3.5rem;
+    height: 3.5rem;
+    place-items: center;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--color-danger) 10%, #fff);
+    color: var(--color-danger);
+
+    svg {
+      width: 1.55rem;
+      height: 1.55rem;
+      stroke-width: 1.8;
+    }
+  }
+
+  &__message {
+    max-width: 28rem;
+    color: var(--color-text-muted);
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+
+  &__address {
+    display: grid;
+    width: 100%;
+    gap: 0.25rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 0.75rem;
+    background: var(--color-bg);
+    text-align: left;
+    overflow-wrap: anywhere;
+
+    strong {
+      color: var(--color-text);
+      font-size: 0.95rem;
+    }
+
+    span {
+      color: var(--color-text-muted);
+      font-size: 0.82rem;
+      line-height: 1.4;
+    }
+  }
+
+  &__error {
+    width: 100%;
+    margin: 0;
+    color: var(--color-danger);
+    font-size: 0.82rem;
+    text-align: left;
+  }
+
+  &__actions {
+    display: flex;
+    width: 100%;
+    gap: 0.75rem;
+    margin-top: 0.15rem;
+
+    app-button {
+      display: flex;
+      min-width: 0;
+      flex: 1 1 0;
+
+      ::ng-deep .btn {
+        width: 100%;
+        min-height: 2.75rem;
+        justify-content: center;
+        border-radius: 0.65rem;
+        font-size: 0.88rem;
+        font-weight: var(--weight-bold);
+      }
+    }
+  }
+}
+
+.address-delete-enter {
+  animation: address-delete-backdrop-in 180ms ease-out both;
+
+  .address-delete-dialog {
+    animation: address-delete-dialog-in 220ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  }
+}
+
+.address-delete-leave {
+  animation: address-delete-backdrop-out 150ms ease-in both;
+}
+
+@keyframes address-delete-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes address-delete-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes address-delete-dialog-in {
+  from { opacity: 0; transform: translateY(0.65rem) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (max-width: 575.98px) {
   .address-section,
   .order-summary {
@@ -462,5 +632,14 @@ p {
   .address-section__actions app-button,
   .address-section__actions ::ng-deep .btn {
     width: 100%;
+  }
+
+  .address-delete-dialog {
+    gap: 0.8rem;
+    padding: 1.5rem 1rem 1rem;
+
+    &__actions {
+      gap: 0.55rem;
+    }
   }
 }

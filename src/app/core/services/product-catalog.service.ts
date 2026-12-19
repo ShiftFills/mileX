@@ -87,9 +87,11 @@ export interface ProductInsertPayload {
 }
 
 // CHANGED: PRODUCT_IMAGE may be null (an Admin's update sends the stored PRODUCT_IMAGE as is, and a product can have none).
-export interface ProductUpdatePayload extends Omit<ProductInsertPayload, 'PRODUCT_IMAGE'> {
+export interface ProductUpdatePayload extends Omit<ProductInsertPayload, 'PRODUCT_IMAGE' | 'MINIMUM_ORDER_QUANTITY' | 'MAXIMUM_ORDER_QUANTITY'> {
   PRODUCT_ID: number;
   PRODUCT_IMAGE: string | null;
+  MINIMUM_ORDER_QUANTITY: number | null;
+  MAXIMUM_ORDER_QUANTITY: number | null;
 }
 
 /**
@@ -113,6 +115,11 @@ const PRODUCT_FORM_FIELDS: readonly (keyof ProductFormFields)[] = [
  */
 // CHANGED (new)
 const PRODUCT_IMAGES_FIELD = 'images';
+
+/** products/get uses this nested storage path for a media record; the matching IMAGE_URL is its display URL. */
+function isProductImageStoragePath(path: string): boolean {
+  return /^products\/[^/]+\/images\/[^/]+$/i.test(path);
+}
 const PRODUCT_VIDEOS_FIELD = 'videos';
 
 /** A stored product image or video: its path (IMAGE_PATH / VIDEO_PATH) and the URL it is shown with. */
@@ -381,7 +388,8 @@ export function mapProduct(value: unknown): Product | null {
       : undefined;
   // CHANGED: without an IMAGE_URL, the URLs of the product's IMAGES (a product added with several images); its
   // PRODUCT_IMAGE, when it is an S3 key, is still shown first (imageKey below).
-  const galleryUrls = productMediaFiles(value['IMAGES'] ?? value['images'], 'IMAGE_PATH', 'IMAGE_URL')
+  const galleryFiles = productMediaFiles(value['IMAGES'] ?? value['images'], 'IMAGE_PATH', 'IMAGE_URL');
+  const galleryUrls = galleryFiles
     .map((image) => image.url);
   const images = typeof value['IMAGE_URL'] === 'string' && value['IMAGE_URL'].trim()
     ? [value['IMAGE_URL'].trim()]
@@ -401,7 +409,10 @@ export function mapProduct(value: unknown): Product | null {
   const brandName = displayName('BRAND_NAME');
   // CHANGED (new): an S3 image key from PRODUCT_IMAGE; legacy "uploads/..." paths are not included.
   const productImage = productFieldText(value['PRODUCT_IMAGE']).trim();
-  const imageKey = isS3ImageKey(productImage) ? productImage : '';
+  const imageKey = isS3ImageKey(productImage) && !isProductImageStoragePath(productImage) ? productImage : '';
+  const matchingProductImageUrl = isProductImageStoragePath(productImage)
+    ? galleryFiles.find((image) => image.path === productImage)?.url
+    : undefined;
   // CHANGED (new): the numeric IDs (Admin All Products deletes a product by them).
   const categoryIdNumber = positiveIdValue(categoryId);
   const subCategoryIdNumber = positiveIdValue(value['SUB_CATEGORY_ID']);
@@ -415,7 +426,7 @@ export function mapProduct(value: unknown): Product | null {
         : 'Product description is not available.',
     price: pricing.price,
     currency: 'INR',
-    imageUrl: images?.[0] ?? PRODUCT_FALLBACK_IMAGE,
+    imageUrl: matchingProductImageUrl ?? images?.[0] ?? PRODUCT_FALLBACK_IMAGE,
     ...(typeof value['PRODUCT_CODE_SKU'] === 'string'
       ? { sku: value['PRODUCT_CODE_SKU'].trim() }
       : {}),
@@ -497,8 +508,10 @@ function productGalleryImages(value: unknown): ProductGalleryImage[] {
   return value.flatMap((entry): ProductGalleryImage[] => {
     const path = isRecord(entry) ? productFieldText(entry['IMAGE_PATH']).trim() : '';
     const url = (isRecord(entry) ? productFieldText(entry['IMAGE_URL']) : productFieldText(entry)).trim();
-    const image: ProductGalleryImage | null = isS3ImageKey(path)
-      ? { imageKey: path }
+    const image: ProductGalleryImage | null = isProductImageStoragePath(path)
+      ? /^https?:\/\//i.test(url) ? { imageUrl: url, imagePath: path } : null
+      : isS3ImageKey(path)
+        ? { imageKey: path }
       : /^https?:\/\//i.test(url)
         ? { imageUrl: url, ...(path ? { imagePath: path } : {}) }
         : /^\/?uploads\//i.test(path) ? { imagePath: path } : null;
@@ -518,7 +531,8 @@ function productGalleryImages(value: unknown): ProductGalleryImage[] {
 // CHANGED (new): the cart rows' PRODUCT_IMAGE (shopping_cart/get) is read by this rule.
 export function isDisplayableImagePath(path: string | null | undefined): boolean {
   const value = path?.trim() ?? '';
-  return !!value && (isS3ImageKey(value) || /^(?:https?:|blob:|data:)/i.test(value) || /^\/?uploads\//i.test(value));
+  return !!value && !isProductImageStoragePath(value) &&
+    (isS3ImageKey(value) || /^(?:https?:|blob:|data:)/i.test(value) || /^\/?uploads\//i.test(value));
 }
 
 /**
@@ -552,6 +566,11 @@ export function productMainImage(product: Product, path: string): { imageKey?: s
 export function productDetailsImage(product: ProductDetails | null | undefined): { imageKey?: string; imageUrl?: string } {
   if (!product) return {};
   const path = product.PRODUCT_IMAGE?.trim() ?? '';
+  if (isProductImageStoragePath(path)) {
+    const images = product.IMAGES ?? [];
+    const url = (images.find((image) => image.path === path)?.url) ?? images[0]?.url;
+    return url ? { imageUrl: url } : {};
+  }
   if (isS3ImageKey(path)) return { imageKey: path };
   if (isDisplayableImagePath(path)) {
     const url = productImageUrl(path);
@@ -575,6 +594,9 @@ function firstFieldText(record: Record<string, unknown>, fields: readonly string
 /** How a stored image path / URL is shown: an S3 key signed, else its http(s) URL, else a legacy "uploads/" path. */
 // CHANGED (new): the rule productGalleryImages applies to each IMAGES entry.
 function productImageSource(path: string, url: string): ProductGalleryImage {
+  if (isProductImageStoragePath(path)) {
+    return /^https?:\/\//i.test(url) ? { imageUrl: url, imagePath: path } : {};
+  }
   if (isS3ImageKey(path)) return { imageKey: path };
   if (/^https?:\/\//i.test(url)) return { imageUrl: url, ...(path ? { imagePath: path } : {}) };
   return /^\/?uploads\//i.test(path) ? { imagePath: path } : {};

@@ -17,6 +17,8 @@ export interface ShipmentStep {
 }
 
 export interface ShipmentItem {
+  /** The return request for this tracking row; absent when no return exists. */
+  returnId?: number;
   /**
    * The IDs of this product's tracking row, which a Cancel / Return Item request sends: ORDER_ID, PRODUCT_ID,
    * PRODUCT_VARIANT_ID, SELLER_ID, SHIPPING_ID and DELIVERY_ADDRESS_ID (the pickup address). Each is set only when

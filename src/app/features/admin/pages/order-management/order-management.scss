@@ -6,7 +6,36 @@
 // 12 columns: let the shared table scroll horizontally instead of squashing on small screens.
 // CHANGED: a little wider for the Actions column.
 .orders-table {
-  --table-responsive-min-width: 68rem;
+  --table-responsive-min-width: 72rem;
+}
+
+.order-product-image {
+  display: inline-block;
+  width: 2.5rem;
+  height: 2.5rem;
+  max-width: 100%;
+  object-fit: contain;
+  vertical-align: middle;
+
+  &--empty {
+    display: inline-grid;
+    place-items: center;
+    color: var(--color-placeholder);
+
+    svg {
+      width: 1.2rem;
+      height: 1.2rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    &.is-loading svg {
+      opacity: 0.55;
+    }
+  }
 }
 
 // CHANGED (new): "Clear filters" next to the status filters.
@@ -303,6 +332,39 @@
     font-size: 0.72rem;
     font-weight: var(--weight-medium);
     overflow-wrap: anywhere;
+  }
+
+  &__image dd {
+    display: flex;
+    min-height: 4.25rem;
+    align-items: center;
+  }
+}
+
+.order-dialog__product-image {
+  display: block;
+  width: 4rem;
+  height: 4rem;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: center;
+}
+
+.order-dialog__image-empty {
+  display: inline-grid;
+  width: 4rem;
+  height: 4rem;
+  place-items: center;
+  color: var(--color-placeholder);
+
+  svg {
+    width: 1.4rem;
+    height: 1.4rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 }
 

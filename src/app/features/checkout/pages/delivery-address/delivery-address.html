@@ -3,24 +3,23 @@
     <app-stepper ariaLabel="Checkout progress" [steps]="steps" [current]="1" />
   </app-page-heading>
 
-  <!-- CHANGED: also while a Buy Now row is read from the cart (cartSync), as on Payment. -->
   @if (catalog.status() === 'loading' || catalog.status() === 'idle' || cartSync() === 'loading') {
     <div class="address-loading-state" role="status"><app-loading-spinner /> Loading your cart…</div>
-  } @else if (catalog.status() === 'error') {
+  }
+  @if (catalog.status() === 'error') {
     <app-alert tone="danger" role="alert">
       {{ catalog.error() }}
       <button type="button" (click)="retryLoad()">Try again</button>
     </app-alert>
-  } @else if (cartSync() === 'error') {
+  }
+  @if (cartSync() === 'error') {
     <app-alert tone="danger" role="alert">{{ cartSyncError() }}</app-alert>
-  } @else if (lines().length) {
-    <!-- CHANGED: lines() / hasUnavailableItems(): this checkout's rows (the whole cart, or the Buy Now row). -->
-    @if (hasUnavailableItems()) {
-      <!-- CHANGED: also covers products that are no longer available (delisted). -->
-      <app-alert tone="warning" role="alert">Remove out-of-stock or unavailable items from your cart before continuing.</app-alert>
-    }
-    <div class="row g-2">
-      <div class="col-12 col-lg-8">
+  }
+  @if (hasUnavailableItems()) {
+    <app-alert tone="warning" role="alert">Remove out-of-stock or unavailable items from your cart before continuing.</app-alert>
+  }
+  <div class="row g-2">
+      <div class="col-12" [class.col-lg-8]="lines().length > 0">
         <section appCard class="address-section" aria-labelledby="saved-title">
           <h2 id="saved-title" class="address-section__title">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6.5c0 3.8-5 8-5 8s-5-4.2-5-8a5 5 0 1 1 10 0Z" /><circle cx="8" cy="6.5" r="1.6" /></svg>
@@ -61,15 +60,16 @@
                         </span>
                       </label>
                       <div class="address-card__footer">
-                        <app-button variant="plain" size="small" [disabled]="saving() || defaultingId() !== null" (clicked)="$event.stopPropagation(); editAddress(address)">
+                        <app-button variant="plain" size="small" [disabled]="saving() || defaultingId() !== null || deletingId() !== null" (clicked)="$event.stopPropagation(); editAddress(address)">
                           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10.5 3.5 2 2M3 13l.5-2.5 7-7 2 2-7 7L3 13Z" /></svg>
                           Edit
                         </app-button>
-                        @if (!address.isDefault) {
-                          <app-button variant="plain" size="small" [loading]="isDefaulting(address.id)" [disabled]="saving() || defaultingId() !== null" (clicked)="$event.stopPropagation(); setAsDefault(address)">
-                            Set as default
-                          </app-button>
-                        }
+                        <app-button variant="plain" size="small" [loading]="deletingId() === address.id" [disabled]="saving() || defaultingId() !== null || deletingId() !== null" [ariaLabel]="'Delete address for ' + address.fullName" (clicked)="$event.stopPropagation(); deleteAddress(address)">
+                          @if (deletingId() !== address.id) {
+                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4m2 0-.7 9H4.7L4 4m2.5 2.5v4m3-4v4" /></svg>
+                          }
+                          Delete
+                        </app-button>
                       </div>
                     </article>
                   </div>
@@ -176,6 +176,7 @@
         </section>
       </div>
 
+      @if (catalog.status() === 'success' && cartSync() !== 'error' && lines().length) {
       <aside class="col-12 col-lg-4" aria-label="Order summary">
         <section appCard class="order-summary" aria-labelledby="summary-title">
           <h2 id="summary-title" class="order-summary__title">Order Summary</h2>
@@ -238,12 +239,49 @@
           </p>
         </section>
       </aside>
-    </div>
-  } @else {
+      }
+  </div>
+  @if (catalog.status() === 'success' && cartSync() !== 'loading' && cartSync() !== 'error' && !lines().length) {
     <section appCard class="address-empty" aria-label="Empty cart">
       <h2>Your cart is empty</h2>
       <p>Add something to your cart before choosing a delivery address.</p>
       <a class="btn btn--accent btn-sm" [routerLink]="routes.products">Browse products</a>
     </section>
+  }
+
+  @if (addressToDelete(); as address) {
+    <app-dialog class="address-delete-overlay" animate.enter="address-delete-enter" animate.leave="address-delete-leave" (closed)="closeDeleteDialog()">
+      <section
+        class="address-delete-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="address-delete-title"
+        aria-describedby="address-delete-message address-delete-details"
+        tabindex="-1"
+        (click)="$event.stopPropagation()"
+        (keydown)="handleDeleteDialogKeydown($event)"
+      >
+        <button class="address-delete-dialog__close" type="button" aria-label="Close" [disabled]="deletingId() !== null" (click)="closeDeleteDialog()">×</button>
+        <div class="address-delete-dialog__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M3.5 6h17M9 6V3.5h6V6m3 0-1 14H7L6 6m3.5 4v6m5-6v6" /></svg>
+        </div>
+        <h2 id="address-delete-title" tabindex="-1">Delete Address?</h2>
+        <p id="address-delete-message" class="address-delete-dialog__message">
+          Are you sure you want to delete this saved address? This action cannot be undone.
+        </p>
+        <div id="address-delete-details" class="address-delete-dialog__address">
+          <strong>{{ address.fullName }}</strong>
+          <span>{{ address.house }}, {{ address.street }}{{ address.landmark ? ', ' + address.landmark : '' }}</span>
+          <span>{{ address.city }}, {{ address.state }} - {{ address.pincode }}</span>
+        </div>
+        @if (deleteError(); as error) {
+          <p class="address-delete-dialog__error" role="alert">{{ error }}</p>
+        }
+        <footer class="address-delete-dialog__actions">
+          <app-button variant="outline" size="small" [disabled]="deletingId() !== null" (clicked)="closeDeleteDialog()">Cancel</app-button>
+          <app-button variant="danger" size="small" [loading]="deletingId() === address.id" [disabled]="deletingId() !== null" (clicked)="confirmDeleteAddress()">Delete Address</app-button>
+        </footer>
+      </section>
+    </app-dialog>
   }
 </div>

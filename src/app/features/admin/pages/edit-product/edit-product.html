@@ -304,13 +304,13 @@
               </div>
               <div class="col-12 col-sm-6">
                 <label class="product-label" [for]="fieldId('product-min-order')">Minimum Order Qty <b>*</b></label>
-                <app-input class="product-control" [inputId]="fieldId('product-min-order')" name="minimumOrderQuantity" type="number" min="1" placeholder="Enter min order qty" size="compact" [required]="true" [value]="valueFor('minimumOrderQuantity')" [ariaInvalid]="!!fieldError('minimumOrderQuantity')" (valueInput)="updateValue('minimumOrderQuantity', $event)" />
-                @if (fieldError('minimumOrderQuantity'); as error) { <span class="product-error">{{ error }}</span> }
+                <app-input class="product-control" [inputId]="fieldId('product-min-order')" name="minimumOrderQuantity" type="number" min="1" placeholder="Enter min order qty" size="compact" [required]="true" [value]="valueFor('minimumOrderQuantity')" [ariaInvalid]="!!fieldError('minimumOrderQuantity')" [ariaDescribedBy]="fieldError('minimumOrderQuantity') ? fieldId('product-min-order-error') : null" (valueInput)="updateValue('minimumOrderQuantity', $event)" />
+                @if (fieldError('minimumOrderQuantity'); as error) { <span class="product-error" [id]="fieldId('product-min-order-error')">{{ error }}</span> }
               </div>
               <div class="col-12 col-sm-6">
                 <label class="product-label" [for]="fieldId('product-max-order')">Maximum Order Qty <b>*</b></label>
-                <app-input class="product-control" [inputId]="fieldId('product-max-order')" name="maximumOrderQuantity" type="number" min="1" placeholder="Enter max order qty" size="compact" [required]="true" [value]="valueFor('maximumOrderQuantity')" [ariaInvalid]="!!fieldError('maximumOrderQuantity')" (valueInput)="updateValue('maximumOrderQuantity', $event)" />
-                @if (fieldError('maximumOrderQuantity'); as error) { <span class="product-error">{{ error }}</span> }
+                <app-input class="product-control" [inputId]="fieldId('product-max-order')" name="maximumOrderQuantity" type="number" min="1" placeholder="Enter max order qty" size="compact" [required]="true" [value]="valueFor('maximumOrderQuantity')" [ariaInvalid]="!!fieldError('maximumOrderQuantity')" [ariaDescribedBy]="fieldError('maximumOrderQuantity') ? fieldId('product-max-order-error') : null" (valueInput)="updateValue('maximumOrderQuantity', $event)" />
+                @if (fieldError('maximumOrderQuantity'); as error) { <span class="product-error" [id]="fieldId('product-max-order-error')">{{ error }}</span> }
               </div>
             </div>
           </section>
@@ -322,7 +322,6 @@
                 <div class="col-6 col-sm-3">
                   <label class="product-label" [for]="fieldId('product-' + field)">
                     {{ field === 'weight' ? 'Weight (kg)' : (field === 'length' ? 'Length (cm)' : (field === 'width' ? 'Width (cm)' : 'Height (cm)')) }}
-                    @if (field === 'weight' || field === 'length') { <b>*</b> }
                   </label>
                   <app-input class="product-control" [inputId]="fieldId('product-' + field)" [name]="field" type="number" min="0" size="compact" [value]="valueFor(field)" [ariaInvalid]="!!fieldError(field)" (valueInput)="updateValue(field, $event)" />
                   @if (fieldError(field); as error) { <span class="product-error">{{ error }}</span> }

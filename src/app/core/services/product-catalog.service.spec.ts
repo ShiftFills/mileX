@@ -1652,6 +1652,7 @@ describe('ProductCatalogService', () => {
       ]);
       // The product's own image and its listing image are as before; the variant's image is not a gallery image.
       expect(product?.imagePath).toBe('products/11/images/front.jpeg');
+      expect(product?.imageKey).toBeUndefined();
       expect(product?.imageUrl).toBe(`${STORED}/front.jpeg`);
     });
 

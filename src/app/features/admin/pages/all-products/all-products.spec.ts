@@ -1757,6 +1757,20 @@ describe('AllProducts', () => {
       expect(cells()).not.toContain('./images/latest-gadgets.svg');
     });
 
+    it('uses the matching products/get IMAGE_URL for a nested product image path', () => {
+      const path = 'products/14/images/front.jpeg';
+      const imageUrl = 'https://bucket.s3.ap-south-1.amazonaws.com/products/14/images/front.jpeg';
+      loadS3Page([{
+        ...API_PRODUCTS[0],
+        IMAGE_URL: undefined,
+        PRODUCT_IMAGE: path,
+        IMAGES: [{ PRODUCT_IMAGE_ID: 1, IMAGE_PATH: path, IMAGE_URL: imageUrl }],
+      }]);
+
+      expect(cells()).toEqual([imageUrl]);
+      http.expectNone(`/api/s3/images/${path}`);
+    });
+
     // CHANGED (new): legacy paths use the existing /uploads route and never reach the S3 API.
     it('shows a legacy path through /uploads, never sends it to the S3 API, and shows the placeholder if it is missing', () => {
       loadS3Page();

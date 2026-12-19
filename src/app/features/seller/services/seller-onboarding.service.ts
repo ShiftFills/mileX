@@ -23,9 +23,9 @@ export interface SellerOnboardingPayload {
   PINCODE: string;
   GST_NUMBER: string;
   PAN_NUMBER: string;
-  BUSINESS_REGISTRATION_NUMBER: string;
+  BUSINESS_REGISTRATION_NUMBER: string | null;
   CONTACT_PERSON_NAME: string;
-  CONTACT_PERSON_MOBILE: number;
+  CONTACT_PERSON_MOBILE: number | null;
   CONTACT_PERSON_EMAIL: string;
   USER_NAME: string;
   USER_PASSWORD: string;
@@ -46,9 +46,9 @@ export interface SellerOnboardingUpdatePayload {
   PINCODE: string;
   GST_NUMBER: string;
   PAN_NUMBER: string;
-  BUSINESS_REGISTRATION_NUMBER: string;
+  BUSINESS_REGISTRATION_NUMBER: string | null;
   CONTACT_PERSON_NAME: string;
-  CONTACT_PERSON_MOBILE: number;
+  CONTACT_PERSON_MOBILE: number | null;
   CONTACT_PERSON_EMAIL: string;
   USER_ID: number;
   USER_NAME: string;

@@ -18,6 +18,7 @@ import { Badge, BadgeTone } from '@shared/components/badge/badge';
 import { Button } from '@shared/components/button/button';
 import { Card } from '@shared/components/card/card';
 import { Checkbox } from '@shared/components/checkbox/checkbox';
+import { Dialog } from '@shared/components/dialog/dialog';
 import { Input } from '@shared/components/input/input';
 import { LoadingSpinner } from '@shared/components/loading-spinner/loading-spinner';
 import { PageHeading } from '@shared/components/page-heading/page-heading';
@@ -103,7 +104,7 @@ const PAYMENT_NOT_OPENED_MESSAGE = 'The payment step could not be opened. Please
 /** Checkout step 2: pick a saved delivery address or add a new one (customer_address API). */
 @Component({
   selector: 'app-delivery-address',
-  imports: [Alert, Badge, Button, Card, Checkbox, CurrencyPipe, Input, LoadingSpinner, PageHeading, Radio, RouterLink, Select, Stepper],
+  imports: [Alert, Badge, Button, Card, Checkbox, CurrencyPipe, Dialog, Input, LoadingSpinner, PageHeading, Radio, RouterLink, Select, Stepper],
   templateUrl: './delivery-address.html',
   styleUrl: './delivery-address.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -160,6 +161,11 @@ export class DeliveryAddressPage {
   protected readonly unsavedError = signal(false);
   /** True while an insert or update request is in flight: shows the button loader and blocks repeat clicks. */
   protected readonly saving = signal(false);
+  /** ADDRESS_ID of the card whose delete request is in flight. */
+  protected readonly deletingId = signal<string | null>(null);
+  protected readonly addressToDelete = signal<DeliveryAddress | null>(null);
+  protected readonly deleteError = signal<string | null>(null);
+  private deleteTrigger: HTMLElement | null = null;
   /** ADDRESS_ID of the card whose "Set as default" request is in flight. */
   protected readonly defaultingId = signal<string | null>(null);
   /**
@@ -324,6 +330,73 @@ export class DeliveryAddressPage {
         error: (error: unknown) =>
           this.toast.showError(this.addressBook.errorMessage(error, 'The default address could not be updated.')),
       });
+  }
+
+  /** Opens the confirmation dialog for a saved address. */
+  protected deleteAddress(address: DeliveryAddress): void {
+    if (this.saving() || this.defaultingId() !== null || this.deletingId() !== null || this.addressToDelete()) return;
+    this.deleteTrigger = this.document.activeElement instanceof HTMLElement ? this.document.activeElement : null;
+    this.addressToDelete.set(address);
+    this.deleteError.set(null);
+    afterNextRender(() => this.document.getElementById('address-delete-title')?.focus(), { injector: this.injector });
+  }
+
+  protected closeDeleteDialog(): void {
+    if (this.deletingId() !== null) return;
+    this.addressToDelete.set(null);
+    this.deleteError.set(null);
+    this.restoreDeleteFocus();
+  }
+
+  protected handleDeleteDialogKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeDeleteDialog();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const dialog = event.currentTarget as HTMLElement;
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && this.document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && this.document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  protected confirmDeleteAddress(): void {
+    const address = this.addressToDelete();
+    if (!address || this.saving() || this.defaultingId() !== null || this.deletingId() !== null) return;
+
+    this.deletingId.set(address.id);
+    this.deleteError.set(null);
+    this.addressBook
+      .delete(address.id)
+      .pipe(
+        finalize(() => this.deletingId.set(null)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: () => {
+          this.addressToDelete.set(null);
+          this.deleteError.set(null);
+          this.restoreDeleteFocus();
+          this.toast.showSuccess('Address deleted successfully.');
+        },
+        error: (error: unknown) =>
+          this.deleteError.set(this.addressBook.errorMessage(error, 'The address could not be deleted. Please try again.')),
+      });
+  }
+
+  private restoreDeleteFocus(): void {
+    const trigger = this.deleteTrigger;
+    this.deleteTrigger = null;
+    if (trigger?.isConnected) afterNextRender(() => trigger.focus(), { injector: this.injector });
   }
 
   // ---- Form handlers ----

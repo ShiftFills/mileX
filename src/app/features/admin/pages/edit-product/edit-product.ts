@@ -763,9 +763,7 @@ export class EditProduct extends AddProduct {
     if (!(DIMENSION_FIELDS as readonly string[]).includes(name)) return super.fieldError(name);
     if (!this.attemptedSave()) return null;
     const value = this.valueFor(name).trim();
-    if (!value) {
-      return name === 'weight' || name === 'length' ? 'This field is required.' : null;
-    }
+    if (!value) return null;
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? null : 'Enter a value greater than 0.';
   }
@@ -929,7 +927,11 @@ export class EditProduct extends AddProduct {
     const sendDetails = this.detailsEdited() || !!mainImage || !files.length;
     if (sendDetails) {
       this.attemptedSave.set(true);
-      const fields = [...REQUIRED_FIELDS, 'discount', ...DIMENSION_FIELDS];
+      const fields = [
+        ...REQUIRED_FIELDS,
+        'discount',
+        ...DIMENSION_FIELDS,
+      ];
       if (fields.some((field) => this.fieldError(field) !== null)) {
         return of(outcome('invalid', 'Some fields need to be corrected.', false));
       }
@@ -975,6 +977,12 @@ export class EditProduct extends AddProduct {
     const payload: Omit<ProductUpdatePayload, 'CREATED_BY' | 'SELLER_ID'> = {
       PRODUCT_ID: product.PRODUCT_ID,
       ...this.createProductPayload({ videoPath: stored.video }),
+      MINIMUM_ORDER_QUANTITY: this.valueFor('minimumOrderQuantity').trim()
+        ? Number(this.valueFor('minimumOrderQuantity'))
+        : null,
+      MAXIMUM_ORDER_QUANTITY: this.valueFor('maximumOrderQuantity').trim()
+        ? Number(this.valueFor('maximumOrderQuantity'))
+        : null,
       PRODUCT_IMAGE: stored.image,
     };
     return this.sellerOnboarding.getSellerIdIfSeller().pipe(

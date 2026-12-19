@@ -738,7 +738,6 @@ describe('SellerOnboarding validation', () => {
     ['city', 'City is required.'],
     ['country', 'Please select a country.'],
     ['gstNumber', 'GST number is required.'],
-    ['registrationNumber', 'Business registration number is required.'],
     ['contactEmail', 'Contact person email is required.'],
     ['sellerName', 'Seller name is required.'],
     ['email', 'Email is required.'],
@@ -747,7 +746,6 @@ describe('SellerOnboarding validation', () => {
     ['pincode', 'Pincode is required.'],
     ['panNumber', 'PAN number is required.'],
     ['contactPersonName', 'Contact person name is required.'],
-    ['contactPersonMobile', 'Contact person mobile is required.'],
     ['userName', 'Account username is required.'],
     ['userPassword', 'Account password is required.'],
   ])('uses the specific required message for %s', (name, message) => {
@@ -1159,12 +1157,11 @@ describe('SellerOnboarding validation', () => {
     expect(component.isLookupDisabled('state')).toBe(true);
   });
 
-  it('requires a non-whitespace registration number for every supported business type', () => {
+  it('allows blank registration numbers and contact person mobile numbers', () => {
     for (const businessType of ['private-limited', 'partnership', 'sole-proprietorship', 'other']) {
-      component.values.set({ businessType, registrationNumber: '   ' });
-      expect(component.errorFor('registrationNumber')).toBe(
-        'Business registration number is required.',
-      );
+      component.values.set({ businessType, registrationNumber: '   ', contactPersonMobile: '' });
+      expect(component.errorFor('registrationNumber')).toBeNull();
+      expect(component.errorFor('contactPersonMobile')).toBeNull();
     }
   });
 
@@ -1381,9 +1378,9 @@ describe('SellerOnboarding validation', () => {
       pincode: '600002',
       gstNumber: '33AAHFG9837H2Z4',
       panNumber: 'AAHFG9837H',
-      registrationNumber: 'REG1001',
+      registrationNumber: '',
       contactPersonName: 'Arun Kumar',
-      contactPersonMobile: '9876543210',
+      contactPersonMobile: '',
       contactEmail: 'arun@example.com',
       userName: 'arun_seller',
       userPassword: 'Seller@123',
@@ -1426,9 +1423,9 @@ describe('SellerOnboarding validation', () => {
         PINCODE: '600002',
         GST_NUMBER: '33AAHFG9837H2Z4',
         PAN_NUMBER: 'AAHFG9837H',
-        BUSINESS_REGISTRATION_NUMBER: 'REG1001',
+        BUSINESS_REGISTRATION_NUMBER: null,
         CONTACT_PERSON_NAME: 'Arun Kumar',
-        CONTACT_PERSON_MOBILE: 9876543210,
+        CONTACT_PERSON_MOBILE: null,
         CONTACT_PERSON_EMAIL: 'arun@example.com',
         USER_NAME: 'arun_seller',
         USER_PASSWORD: 'Seller@123',

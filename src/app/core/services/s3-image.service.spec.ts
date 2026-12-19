@@ -76,7 +76,7 @@ describe('S3ImageService', () => {
     products.flush({ status: true, data: [] });
   });
 
-  // CHANGED: keys in any folder (the API stores one folder level, e.g. "products/electronics.jpg").
+  // S3 accepts one-level keys in any folder and nested product/variant image keys, but not legacy uploads paths.
   it('recognises S3 image keys only', () => {
     expect(isS3ImageKey('images/a1.png')).toBe(true);
     expect(isS3ImageKey(' images/a1.png ')).toBe(true);
@@ -87,7 +87,10 @@ describe('S3ImageService', () => {
     expect(isS3ImageKey('/products/a1.png')).toBe(false);
     // The app's own images (public/images) are written "./images/<file>" so they are never taken for a key.
     expect(isS3ImageKey('./images/latest-gadgets.svg')).toBe(false);
-    expect(isS3ImageKey('images/nested/a1.png')).toBe(false);
+    expect(isS3ImageKey('products/14/images/front.jpeg')).toBe(true);
+    expect(isS3ImageKey('product_variants/14/9/images/front.jpeg')).toBe(true);
+    expect(isS3ImageKey('uploads/products/14/images/front.jpeg')).toBe(false);
+    expect(isS3ImageKey('products/../private.jpg')).toBe(false);
     expect(isS3ImageKey('https://example.test/a1.png')).toBe(false);
     expect(isS3ImageKey(null)).toBe(false);
   });
@@ -96,6 +99,15 @@ describe('S3ImageService', () => {
     let url: string | undefined;
     service.imageUrl('products/electronics.jpg').subscribe((value) => (url = value));
     http.expectOne('http://s3.test/api/s3/images/products/electronics.jpg').flush(imageResponse('products/electronics.jpg'));
+
+    expect(url).toBe(SIGNED_URL);
+  });
+
+  it('loads nested product image keys through the existing signed URL endpoint', () => {
+    const key = 'products/14/images/front.jpeg';
+    let url: string | undefined;
+    service.imageUrl(key).subscribe((value) => (url = value));
+    http.expectOne('http://s3.test/api/s3/images/products/14/images/front.jpeg').flush(imageResponse(key));
 
     expect(url).toBe(SIGNED_URL);
   });
@@ -176,8 +188,8 @@ describe('S3ImageService', () => {
     service.uploadImage(file, 'a.png', 'products').subscribe({ error: (e: Error) => errors.push(e.message) });
     http.expectOne(UPLOAD_URL).flush({ success: true, message: 'Image uploaded successfully' });
     service.uploadImage(file, 'a.png', 'products').subscribe({ error: (e: Error) => errors.push(e.message) });
-    // CHANGED: a nested path (the API allows one folder level), since any single folder is now valid.
-    http.expectOne(UPLOAD_URL).flush({ success: true, imageKey: 'uploads/products/a.png' });
+    // Nested paths returned by upload are invalid; nested product paths are display keys only.
+    http.expectOne(UPLOAD_URL).flush({ success: true, imageKey: 'images/nested/a.png' });
     // CHANGED (new): the folder path given twice.
     service.uploadImage(file, 'a.png', 'products').subscribe({ error: (e: Error) => errors.push(e.message) });
     http.expectOne(UPLOAD_URL).flush({ success: true, imageKey: 'products/products/a.png' });
@@ -186,7 +198,7 @@ describe('S3ImageService', () => {
       'Bucket unavailable',
       'The image upload API did not return a valid image key.',
       'The image upload API did not return a valid image key.',
-      'The image upload API did not return a valid image key.',
+      'The image was stored as "products/products/a.png" instead of "products/a.png".',
     ]);
   });
 

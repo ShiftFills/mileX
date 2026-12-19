@@ -6,6 +6,8 @@ import {
 } from 'rxjs';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { ApiService } from '@core/services/api.service';
+import type { ProductImageSource } from '@core/services/product-image-display.service';
+import { isS3ImageKey } from '@core/services/s3-image.service';
 // CHANGED: the export's file handling is shared with the other Admin exports (it was in this file).
 import { ExportFileOptions, downloadExport } from '@shared/utils/file-export';
 import {
@@ -76,6 +78,9 @@ export interface OrderManagementOrder {
   customer: string;
   mobile: string;
   productId: number | null;
+  productVariantId?: number | null;
+  /** PRODUCT_IMAGE from this order row; it already identifies the ordered product or variant image. */
+  productImage?: ProductImageSource;
   // CHANGED (new): PRODUCT_NAME when the API sends it (the Seller response does); null otherwise.
   productName: string | null;
   quantity: number | null;
@@ -697,6 +702,15 @@ function mapOrder(value: unknown): OrderManagementOrder | null {
   if (!isRecord(value)) return null;
   const id = readNumber(value['ORDER_ID']);
   if (id === null || !Number.isSafeInteger(id) || id <= 0) return null;
+  const productImagePath = readText(value, 'PRODUCT_IMAGE');
+  const productImage: ProductImageSource | undefined = /^(?:https?:|blob:|data:)/i.test(productImagePath)
+    ? { imageUrl: productImagePath }
+    : isS3ImageKey(productImagePath)
+      ? { imageKey: productImagePath }
+      : /^\/?uploads\//i.test(productImagePath)
+        ? { imagePath: productImagePath }
+        : undefined;
+  const productVariantId = readNumber(value['PRODUCT_VARIANT_ID'] ?? value['VARIANT_ID']);
 
   return {
     id,
@@ -705,6 +719,8 @@ function mapOrder(value: unknown): OrderManagementOrder | null {
     customer: readText(value, 'CUSTOMER_NAME') || '—',
     mobile: readText(value, 'CUSTOMER_MOBILE') || '—',
     productId: readNumber(value['PRODUCT_ID']),
+    ...(productVariantId !== null ? { productVariantId } : {}),
+    ...(productImage ? { productImage } : {}),
     productName: readText(value, 'PRODUCT_NAME') || null,
     quantity: readNumber(value['QUANTITY']),
     amount: readNumber(value['ORDER_AMOUNT']),
@@ -1322,7 +1338,9 @@ function shipmentItem(row: Record<string, unknown>, index: number): ShipmentItem
   // CHANGED (new): this row's own shipping status (each product of an order can be at a different one).
   const shippingStatusId = positiveId(row['ORDER_SHIPPING_STATUS_ID']);
   const shippingStatus = readText(row, 'ORDER_SHIPPING_STATUS_NAME');
+  const returnId = positiveId(row['RETURN_ID']);
   return {
+    ...(returnId !== null ? { returnId } : {}),
     ...(orderId !== null ? { orderId } : {}),
     ...(productIdValue !== null ? { productId: productIdValue } : {}),
     ...(row['PRODUCT_VARIANT_ID'] === null
