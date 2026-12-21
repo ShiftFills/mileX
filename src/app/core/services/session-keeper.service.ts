@@ -3,15 +3,11 @@ import { DestroyRef, Injectable, inject, provideAppInitializer } from '@angular/
 import { NavigationEnd, Router } from '@angular/router';
 import { Observable, Subject, catchError, filter, firstValueFrom, map, of, switchMap, take, timeout } from 'rxjs';
 import { User } from '@shared/models';
-import { APP_ROUTES, SELLER_LOGIN_QUERY, isLoginUrl, isProtectedUrl } from '../constants/app-routes';
-import { AuthService, AuthSessionEvent, isRefreshSessionRejected } from './auth.service';
+import { APP_ROUTES, SELLER_LOGIN_QUERY, isLoginUrl } from '../constants/app-routes';
+import { AuthService, isRefreshSessionRejected } from './auth.service';
 
-// CHANGED (new): keeps the signed-in session alive across long inactivity, browser restarts ("Remember me") and tabs.
-
-/**
- * The BroadcastChannel the app's tabs (same browser, same origin) talk on: renewed tokens and Logouts of one account,
- * and whether another tab is open (see SessionKeeperService).
- */
+/** Keeps the signed-in session alive across long inactivity and browser restarts ("Remember me"). */
+/** BroadcastChannel used only for startup presence checks, never auth state. */
 export const AUTH_CHANNEL = 'milex.auth';
 /** An access token this close to its `exp` is renewed before the pages use it (start-up, return to the tab). */
 export const ACCESS_TOKEN_RENEW_MARGIN_MS = 30_000;
@@ -21,24 +17,10 @@ export const SESSION_STARTUP_WAIT_MS = 8_000;
  * How long a starting tab without a session waits for another MileX tab to say it is open, before it resumes this
  * browser's login as the first tab. Only when there is a login to resume; an open tab answers within milliseconds.
  */
-// CHANGED (new)
 export const OTHER_TABS_WAIT_MS = 500;
-const MESSAGE_TYPE = 'auth-session';
-// CHANGED (new)
 const PRESENCE_TYPE = 'auth-presence';
 
-// CHANGED: only renewed tokens and Logouts are posted; a login stays in its own tab.
-type SharedSessionEvent = Exclude<AuthSessionEvent, { type: 'login' }>;
-
-interface AuthSyncMessage {
-  type: typeof MESSAGE_TYPE;
-  /** The posting tab, so a tab never handles its own message. */
-  source: string;
-  event: SharedSessionEvent;
-}
-
 /** A starting tab asks whether another tab is open ('ask'); every open tab answers 'here'. No personal details. */
-// CHANGED (new)
 interface TabPresenceMessage {
   type: typeof PRESENCE_TYPE;
   source: string;
@@ -49,28 +31,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Another tab's renewed token or Logout, or null for this tab's own message and anything else on the channel.
- * CHANGED: another tab's login is ignored (each tab signs in on its own).
- */
-function receivedEvent(data: unknown, ownSource: string): SharedSessionEvent | null {
-  if (!isRecord(data) || data['type'] !== MESSAGE_TYPE || data['source'] === ownSource) return null;
-  const event = data['event'];
-  if (!isRecord(event)) return null;
-  switch (event['type']) {
-    case 'token':
-      return typeof event['identity'] === 'string' && typeof event['token'] === 'string'
-        ? { type: 'token', identity: event['identity'], token: event['token'] }
-        : null;
-    case 'logout':
-      return typeof event['identity'] === 'string' ? { type: 'logout', identity: event['identity'] } : null;
-    default:
-      return null;
-  }
-}
-
 /** Another tab's presence message, or null. */
-// CHANGED (new)
 function receivedPresence(data: unknown, ownSource: string): TabPresenceMessage['kind'] | null {
   if (!isRecord(data) || data['type'] !== PRESENCE_TYPE) return null;
   if (typeof data['source'] !== 'string' || data['source'] === ownSource) return null;
@@ -89,18 +50,12 @@ function isSeller(user: User | null): boolean {
 /**
  * The session's life outside single requests (the error interceptor renews a token when an API answers 401):
  *
- * - **Start-up** (start, an app initializer, so guards and pages see the result): a tab whose access token has expired
- *   (left open for long, reloaded, restored by the browser) renews it first. A tab without a session resumes this
- *   browser's latest login (AuthService.restoreSession; after a browser restart only with "Remember me") only when it is
- *   the only MileX tab: it asks the other tabs on AUTH_CHANNEL and waits OTHER_TABS_WAIT_MS for one to answer. A tab
- *   opened while another is open starts signed out, so each tab can sign in to its own account. When the backend
- *   rejects the refresh session, the session ends and Login says it expired.
+ * - **Start-up**: a tab with its own session renews an expired token. A tab without a session may restore a remembered
+ *   login only when no other MileX tab is open, avoiding reuse of another tab's shared resume cookie.
  * - **Return to the tab** (shown again, back online, restored from the back/forward cache): an expired access token is
  *   renewed before the user acts.
- * - **Other tabs** (BroadcastChannel AUTH_CHANNEL): every tab keeps its own login (sessionStorage), and another tab's
- *   sign-in never changes it. A renewed token reaches the tabs of the same account (they share its refresh cookie: one
- *   refresh instead of one per tab), and a Logout signs out the tabs of the same account (its refresh session is gone).
- *   Tabs of other accounts or roles are left as they are.
+ * - **Other tabs**: login, token and logout state is never synchronized. The channel carries only a startup presence
+ *   check, preventing a newly opened tab from resuming another tab's remembered login.
  * - **Expired session** (endExpiredSession, also from the error interceptor): one way to Login, with the Seller Login
  *   for a Seller and a way back to the page.
  */
@@ -111,11 +66,9 @@ export class SessionKeeperService {
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
   private readonly source = newTabId();
-  // CHANGED (new): the open channel (watchOtherTabs), and the start-up question to the other tabs (otherTabOpen).
+  // Used for startup presence checks only, never for auth state.
   private channel: BroadcastChannel | null = null;
   private readonly otherTabHere = new Subject<void>();
-  /** While this tab waits to learn whether another tab is open, it does not answer that question itself. */
-  private askingOtherTabs = false;
   private started = false;
   private firstNavigationDone = false;
   /** Set when start-up found the session expired: Login opens after the first navigation (see start). */
@@ -242,34 +195,26 @@ export class SessionKeeperService {
     const channel = new BroadcastChannel(AUTH_CHANNEL);
     this.channel = channel;
     const onMessage = (message: MessageEvent<unknown>): void => {
-      // CHANGED (new): a starting tab asks whether another is open; this one is, unless it is asking the same itself.
+      // A starting tab asks whether another is open; this tab answers unless it is asking itself.
       const presence = receivedPresence(message.data, this.source);
       if (presence === 'ask') {
-        if (!this.askingOtherTabs) this.post({ type: PRESENCE_TYPE, source: this.source, kind: 'here' });
+        this.post({ type: PRESENCE_TYPE, source: this.source, kind: 'here' });
         return;
       }
       if (presence === 'here') {
         this.otherTabHere.next();
         return;
       }
-      const event = receivedEvent(message.data, this.source);
-      if (event) this.receive(event);
     };
     channel.addEventListener('message', onMessage);
-    // CHANGED: a login is not posted (it stays in this tab).
-    const published = this.auth.sessionEvents
-      .pipe(filter((event): event is SharedSessionEvent => event.type !== 'login'))
-      .subscribe((event) => this.post({ type: MESSAGE_TYPE, source: this.source, event }));
     this.destroyRef.onDestroy(() => {
-      published.unsubscribe();
       channel.removeEventListener('message', onMessage);
       this.channel = null;
       channel.close();
     });
   }
 
-  // CHANGED (new): was inline in watchOtherTabs.
-  private post(message: AuthSyncMessage | TabPresenceMessage): void {
+  private post(message: TabPresenceMessage): void {
     try {
       this.channel?.postMessage(message);
     } catch {
@@ -293,34 +238,14 @@ export class SessionKeeperService {
         subscriber.next(otherTab);
         subscriber.complete();
       };
-      this.askingOtherTabs = true;
       const answer = this.otherTabHere.pipe(take(1)).subscribe(() => decide(true));
       const wait = setTimeout(() => decide(false), OTHER_TABS_WAIT_MS);
       this.post({ type: PRESENCE_TYPE, source: this.source, kind: 'ask' });
       return () => {
-        this.askingOtherTabs = false;
         answer.unsubscribe();
         clearTimeout(wait);
       };
     });
-  }
-
-  // CHANGED: no 'login' (another tab's sign-in is never taken over).
-  private receive(event: SharedSessionEvent): void {
-    switch (event.type) {
-      case 'token':
-        this.auth.adoptRenewedToken(event.identity, event.token);
-        return;
-      case 'logout': {
-        if (this.auth.identity() !== event.identity) return;
-        const seller = isSeller(this.auth.user());
-        const currentUrl = this.router.url;
-        this.auth.clearSession();
-        // A signed-in page cannot stay open (Login, without the session-expired note); a storefront page stays, for a guest.
-        if (isProtectedUrl(currentUrl)) this.openLogin(seller, currentUrl);
-        return;
-      }
-    }
   }
 
   /** Opens Login (the Seller Login for a Seller), with the page to come back to unless that is Login itself. */

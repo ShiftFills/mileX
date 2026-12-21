@@ -27,8 +27,11 @@ import { ShipmentMap } from '../../components/shipment-map/shipment-map';
 import {
   OrderService,
   RETURN_DESCRIPTION_MAX_LENGTH,
+  RETURN_IMAGE_MAX_COUNT,
+  RETURN_IMAGE_MAX_BYTES,
   ShipmentClosure,
   isDeliveredStatus,
+  returnRequestImageProblem,
   shipmentClosure,
   shipmentStage,
   shippingStatusLabel,
@@ -75,6 +78,11 @@ interface SubmittedReturn {
   reasonLabel: string;
   /** CHANGED (new): the chosen refund method ("Wallet"), '' for a replacement. */
   refundMethodLabel: string;
+}
+
+interface ReturnImageAttachment {
+  file: File;
+  previewUrl: string;
 }
 
 /** A product's order line ("<ORDER_ID>|<PRODUCT_ID>|<PRODUCT_VARIANT_ID>"): the Product dropdown's value. */
@@ -228,6 +236,10 @@ export class ShipmentTrackingPage {
   protected readonly returnDetails = signal('');
   // CHANGED: the limit is the service's (the request is checked against it too).
   protected readonly returnDetailsMaxLength = RETURN_DESCRIPTION_MAX_LENGTH;
+  protected readonly returnImages = signal<ReturnImageAttachment[]>([]);
+  protected readonly returnImagesError = signal('');
+  protected readonly returnImageMaxCount = RETURN_IMAGE_MAX_COUNT;
+  protected readonly returnImageMaxBytes = RETURN_IMAGE_MAX_BYTES;
   protected readonly returnReasonError = signal(false);
   protected readonly returnReasons = signal<ReturnReasonOption[]>([]);
   protected readonly returnReasonsStatus = signal<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -313,6 +325,9 @@ export class ShipmentTrackingPage {
     return product ? trackingItemFor(product, this.shipment()?.items ?? []) : null;
   });
   protected readonly productIcon = PRODUCT_ICON;
+  protected returnReferenceLabel(typeLabel: string): string {
+    return /REPLACE/i.test(typeLabel) ? 'Replacement order' : 'Return reference';
+  }
   /** Every product of this order was requested on this page: Cancel / Return is then done. */
   // CHANGED: from the return_dropdown products (read when the dialog first opened).
   protected readonly allReturnsRequested = computed(
@@ -379,7 +394,10 @@ export class ShipmentTrackingPage {
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.timers.forEach(clearTimeout));
+    this.destroyRef.onDestroy(() => {
+      this.timers.forEach(clearTimeout);
+      this.clearReturnImages();
+    });
     // CHANGED (new): loads the order's tracking (again for another order number, and on "Try again").
     toObservable(computed(() => ({ orderNumber: this.orderNumber(), retry: this.retryCount() })))
       .pipe(
@@ -464,6 +482,7 @@ export class ShipmentTrackingPage {
     this.refundMethodError.set(false);
     this.returnReason.set(null);
     this.returnDetails.set('');
+    this.clearReturnImages();
     this.returnReasonError.set(false);
     this.returnSubmitError.set('');
     this.returnRequestOpen.set(true);
@@ -480,6 +499,52 @@ export class ShipmentTrackingPage {
     this.returnTypeError.set(false);
     this.refundMethodError.set(false);
     this.returnReasonError.set(false);
+    this.clearReturnImages();
+  }
+
+  protected selectReturnImages(event: Event): void {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+
+    const selected = Array.from(input.files ?? []);
+    const errors: string[] = [];
+    let remaining = Math.max(0, RETURN_IMAGE_MAX_COUNT - this.returnImages().length);
+    let exceededLimit = false;
+    for (const file of selected) {
+      const problem = returnRequestImageProblem(file);
+      if (problem) {
+        errors.push(problem);
+        continue;
+      }
+      if (remaining === 0) {
+        exceededLimit = true;
+        continue;
+      }
+      this.returnImages.update((images) => [
+        ...images,
+        { file, previewUrl: URL.createObjectURL(file) },
+      ]);
+      remaining--;
+    }
+
+    if (exceededLimit) errors.push(`You can attach a maximum of ${RETURN_IMAGE_MAX_COUNT} product images.`);
+    this.returnImagesError.set(errors.join(' '));
+    input.value = '';
+  }
+
+  protected removeReturnImage(index: number): void {
+    const images = this.returnImages();
+    const removed = images[index];
+    if (!removed) return;
+    URL.revokeObjectURL(removed.previewUrl);
+    this.returnImages.set(images.filter((_, imageIndex) => imageIndex !== index));
+    this.returnImagesError.set('');
+  }
+
+  private clearReturnImages(): void {
+    for (const image of this.returnImages()) URL.revokeObjectURL(image.previewUrl);
+    this.returnImages.set([]);
+    this.returnImagesError.set('');
   }
 
   /** Which product of the order is returned (its IDs are the ones sent). */
@@ -649,14 +714,16 @@ export class ShipmentTrackingPage {
     const product = this.selectedReturn();
     const typeId = this.returnType();
     const reasonId = this.returnReason();
+    const images = this.returnImages().map(({ file }) => file);
     const refund = this.isRefund();
     const refundMethodId = refund ? this.refundMethod() : null;
     this.returnProductError.set(product === null);
     this.returnTypeError.set(typeId === null);
     this.refundMethodError.set(refund && refundMethodId === null);
     this.returnReasonError.set(reasonId === null);
+    this.returnImagesError.set(images.length ? '' : 'Attach at least one product image to continue.');
     const orderNumber = this.orderNumber();
-    if (!product || typeId === null || (refund && refundMethodId === null) || reasonId === null || !orderNumber) return;
+    if (!product || typeId === null || (refund && refundMethodId === null) || reasonId === null || !images.length || !orderNumber) return;
     const item = this.returnItem();
     if (!item || item.sellerId === undefined) {
       this.returnSubmitError.set('This product could not be identified, so it cannot be returned here. Please refresh the page and try again.');
@@ -686,7 +753,7 @@ export class ShipmentTrackingPage {
         SELLER_ID: item.sellerId,
         PICKUP_ADDRESS_ID: pickupAddressId,
         REFUND_METHOD: refundMethodId,
-      })
+      }, images)
       .pipe(
         finalize(() => this.submittingReturn.set(false)),
         takeUntilDestroyed(this.destroyRef),

@@ -11,8 +11,8 @@
  *    no file for to itself: a login POST went round about 900 times, each pass putting "/milex/index.html?" in front of
  *    the URL, until Node refused the 16 KB request line with HTTP 431 ("Login failed (HTTP 431)").
  *
- * Only the backend's own cookie (refreshToken) goes to the backend: the browser sends this server every cookie of
- * localhost, which other apps on this computer share. A Cookie header over 4 KB is reported (cookie-header-check.mjs).
+ * user/** refresh cookies are isolated per tab; only the backend's own cookie goes upstream. Other cookies of localhost
+ * (shared by other apps on this computer) are never sent. A Cookie header over 4 KB is reported.
  *
  * usage: node scripts/serve-milex.mjs [directory=test-server] [port=8081]
  */
@@ -21,6 +21,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCookieHeaderCheck } from './cookie-header-check.mjs';
+import { AUTH_TAB_HEADER, authTabId, tabRequestCookies, tabResponseCookies } from './tab-refresh-cookies.mjs';
 
 const root = path.resolve(process.argv[2] ?? 'test-server');
 const port = Number(process.argv[3] ?? process.env.PORT ?? 8081);
@@ -70,17 +71,26 @@ function sendText(res, status, text, headers = {}) {
   res.end(text);
 }
 
-/** Passes the request on to the backend as it is (method, path, body), with only the backend's cookies. */
+/** Passes the request on with only backend cookies, restoring the calling tab's refresh cookie for user/**. */
 function forward(req, res) {
   const headers = { ...req.headers, host: target.host, [HOP_HEADER]: '1' };
-  const cookie = backendCookieHeader(req.headers.cookie);
+  const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+  const authTabRequest = pathname.startsWith('/api/user/');
+  const tabId = authTabRequest ? authTabId(req) : undefined;
+  if (authTabRequest) delete headers[AUTH_TAB_HEADER];
+  const cookies = tabId ? tabRequestCookies(req.headers.cookie ?? '', tabId) : req.headers.cookie;
+  const cookie = backendCookieHeader(cookies);
   if (cookie) headers.cookie = cookie;
   else delete headers.cookie;
   const client = target.protocol === 'https:' ? https : http;
   const upstream = client.request(
     { hostname: target.hostname, port: targetPort, method: req.method, path: req.url, headers },
     (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers);
+      const responseHeaders = { ...answer.headers };
+      if (tabId && responseHeaders['set-cookie']) {
+        responseHeaders['set-cookie'] = tabResponseCookies(responseHeaders['set-cookie'], tabId);
+      }
+      res.writeHead(answer.statusCode ?? 502, answer.statusMessage, responseHeaders);
       answer.pipe(res);
     },
   );

@@ -6,6 +6,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { of } from 'rxjs';
 import { API_BASE_URL } from '@core/config/api.config';
 import { ToastService } from '@core/services/toast.service';
+import { RETURN_IMAGE_MAX_COUNT } from '../../services/order.service';
 import { ShipmentTrackingPage } from './shipment-tracking';
 
 const RETURN_REASONS_RESPONSE = {
@@ -33,6 +34,9 @@ const RETURN_STATUSES_RESPONSE = {
     { RETURN_STATUS_ID: 2, RETURN_STATUS_NAME: 'RETURN/REFUND', CREATED_AT: '2026-11-26T12:03:32.000Z' },
   ],
 };
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+let previewUrlCount = 0;
 
 /** A return_dropdown row: by default the tracking sample's product (ORDER_ID 33, PRODUCT_ID 17), variant 3. */
 function productRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -102,6 +106,21 @@ describe('ShipmentTrackingPage', () => {
     await fixture.whenStable();
     fixture.detectChanges();
   };
+  const image = (name = 'product.jpg', type = 'image/jpeg', contents = 'image-data'): File =>
+    new File([contents], name, { type });
+  function chooseImages(...files: File[]): void {
+    const input = root().querySelector<HTMLInputElement>('#return-images')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: files });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+  }
+  function expectFormData(body: unknown, fields: Record<string, string>, imageCount = 1): void {
+    expect(body).toBeInstanceOf(FormData);
+    const formData = body as FormData;
+    for (const [key, value] of Object.entries(fields)) expect(formData.get(key)).toBe(value);
+    expect(formData.getAll('RETURN_IMAGES')).toHaveLength(imageCount);
+    expect(formData.getAll('RETURN_IMAGES').every((file) => file instanceof File)).toBe(true);
+  }
   // CHANGED (new): the return dialog's dropdowns are SearchableSelects; their trigger button carries the id.
   const trigger = (id: string): HTMLButtonElement => root().querySelector<HTMLButtonElement>(`#${id}`)!;
   /** Opens a dialog dropdown, reads its option labels and closes it again. */
@@ -137,6 +156,11 @@ describe('ShipmentTrackingPage', () => {
       ],
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => `blob:return-preview-${++previewUrlCount}`),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
     fixture = TestBed.createComponent(ShipmentTrackingPage);
     await settle();
   }
@@ -152,6 +176,8 @@ describe('ShipmentTrackingPage', () => {
   afterEach(() => {
     http.verify();
     TestBed.inject(ToastService).dismiss();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: originalCreateObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: originalRevokeObjectURL });
   });
 
   it('shows a loading state, then the order, carrier, shipment, steps, package and totals from the API', async () => {
@@ -524,7 +550,8 @@ describe('ShipmentTrackingPage', () => {
   describe('submitting a return request', () => {
     const RETURN_REQUEST_URL = '/api/return_request';
     const form = (): HTMLFormElement => root().querySelector<HTMLFormElement>('.return-form')!;
-    const submit = async (): Promise<void> => {
+    const submit = async (attachImage = true): Promise<void> => {
+      if (attachImage && !root().querySelector('.return-images__preview')) chooseImages(image());
       form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await settle();
     };
@@ -569,6 +596,36 @@ describe('ShipmentTrackingPage', () => {
       expect(root().querySelector('[role="dialog"]')).not.toBeNull();
     });
 
+    it('requires an image and supports adding, previewing, validating and removing multiple images', async () => {
+      await openDialog();
+      await submit(false);
+      expect(text(root().querySelector('#return-images-error'))).toBe('Attach at least one product image to continue.');
+
+      chooseImages(image('front.png', 'image/png'), image('unsupported.gif', 'image/gif'));
+      expect(root().querySelectorAll('.return-images__preview')).toHaveLength(1);
+      expect(text(root().querySelector('#return-images-error'))).toBe(
+        '“unsupported.gif” can\'t be attached. Choose a JPG or PNG image.',
+      );
+      chooseImages(image('side.jpg'));
+      expect(root().querySelectorAll('.return-images__preview')).toHaveLength(2);
+      expect(root().querySelector('#return-images-error')).toBeNull();
+
+      root().querySelector<HTMLButtonElement>('.return-images__preview button')!.click();
+      await settle();
+      expect(root().querySelectorAll('.return-images__preview')).toHaveLength(1);
+      expect(text(root().querySelector('.return-images__preview span'))).toBe('side.jpg');
+
+      await pick('return-type', 'Return/Replace');
+      await pick('return-reason', 'Other');
+      await submit(false);
+      const request = http.expectOne(RETURN_REQUEST_URL);
+      expectFormData(request.request.body, { RETURN_OPTION: '1', REASON_ID: '20' });
+      request.flush({ STATUS: 'SUCCESS' });
+      await settle();
+      http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow({ PRODUCT_VARIANT_ID: 3, SELLER_ID: 24 })]));
+      await settle();
+    });
+
     it('sends ORDER_NUMBER, REASON_ID and RETURN_DESCRIPTION once, then shows the request status and reads the tracking again', async () => {
       await openDialog();
       await pickRefund();
@@ -585,11 +642,11 @@ describe('ShipmentTrackingPage', () => {
       expect(request.request.method).toBe('POST');
       // CHANGED: ORDER_ID, PRODUCT_ID and VARIANT_ID of the chosen product (return_dropdown), its tracking row's
       // SELLER_ID and delivery address (the pickup), and the chosen refund method.
-      expect(request.request.body).toEqual({
-        ORDER_NUMBER: 'ORD0016', ORDER_ID: 33, REASON_ID: 19, RETURN_DESCRIPTION: 'Box was damaged',
-        // CHANGED: RETURN_OPTION is the RETURN_STATUS_ID of RETURN/REFUND (it was its SHIPPING_STATUS_ID, 28).
-        RETURN_OPTION: 2, PRODUCT_ID: 17, VARIANT_ID: 3, SELLER_ID: 24, PICKUP_ADDRESS_ID: 1, REFUND_METHOD: 3,
+      expectFormData(request.request.body, {
+        ORDER_NUMBER: 'ORD0016', ORDER_ID: '33', REASON_ID: '19', RETURN_DESCRIPTION: 'Box was damaged',
+        RETURN_OPTION: '2', PRODUCT_ID: '17', VARIANT_ID: '3', SELLER_ID: '24', PICKUP_ADDRESS_ID: '1', REFUND_METHOD: '3',
       });
+      expect(request.request.headers.has('Content-Type')).toBe(false);
       const submitButton = root().querySelector('.return-dialog__actions app-button:last-child button');
       expect(submitButton?.getAttribute('aria-busy')).toBe('true');
       expect(text(submitButton)).toBe('Submitting…');
@@ -597,8 +654,19 @@ describe('ShipmentTrackingPage', () => {
       expect(root().querySelector<HTMLButtonElement>('.return-dialog__close')?.disabled).toBe(true);
 
       request.flush({
-        STATUS: 'SUCCESS', ORDER_NUMBER: 'ORD0016', RETURN_REASON_ID: 19, RETURN_REASON: 'Product is unsuitable for my needs',
-        RETURN_REQUEST_COUNT: 1, RETURN_STATUS_ID: 6, RETURN_STATUS_NAME: 'PENDING',
+        STATUS: 'SUCCESS',
+        MESSAGE: 'Your return request has been submitted.',
+        DATA: {
+          STATUS: 'SUCCESS',
+          ORIGINAL_ORDER_NUMBER: 'ORD0016',
+          RETURN_REASON_ID: 19,
+          RETURN_REASON: 'Product is unsuitable for my needs',
+          RETURN_REQUEST_COUNT: 1,
+          RETURN_STATUS_ID: 6,
+          RETURN_STATUS_NAME: 'PENDING',
+          NEW_ORDER_ID_OR_RETURN_ID: 6,
+          NEW_ORDER_NUMBER_OR_RETURN_NUMBER: 'RTN0006',
+        },
       });
       await settle();
 
@@ -608,17 +676,35 @@ describe('ShipmentTrackingPage', () => {
       expect(text(status?.querySelector('strong') ?? null)).toBe('Your return request has been submitted.');
       expect(Array.from(status?.querySelectorAll('.tracking__return-meta > span') ?? [], (part) => text(part))).toEqual([
         'Wireless Mosue', 'Return/Refund', 'Refund to: Wallet', 'Reason: Product is unsuitable for my needs', 'Status: Pending',
+        'Return reference: RTN0006 (ID 6)',
       ]);
-      // Done for this order: no second request from the page.
       const button = root().querySelector<HTMLButtonElement>('.tracking-return-button button')!;
       expect(text(button)).toBe('Return Requested');
       expect(button.disabled).toBe(true);
 
-      // The order's details are read again (only the tracking: the shipping statuses are already loaded).
       http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
       http.expectNone(SHIPPING_STATUSES_URL);
       await settle();
       expect(root().querySelector('.tracking__return-status')).not.toBeNull();
+    });
+
+    it('caps selected return images at five total and permits adding again after one is removed', async () => {
+      await openDialog();
+      chooseImages(...Array.from({ length: RETURN_IMAGE_MAX_COUNT + 1 }, (_, index) => image(`image-${index}.jpg`)));
+
+      expect(root().querySelectorAll('.return-images__preview')).toHaveLength(RETURN_IMAGE_MAX_COUNT);
+      expect(root().querySelector<HTMLInputElement>('#return-images')?.disabled).toBe(true);
+      expect(text(root().querySelector('#return-images-error'))).toBe(
+        `You can attach a maximum of ${RETURN_IMAGE_MAX_COUNT} product images.`,
+      );
+
+      root().querySelector<HTMLButtonElement>('.return-images__preview button')!.click();
+      await settle();
+      expect(root().querySelector<HTMLInputElement>('#return-images')?.disabled).toBe(false);
+      chooseImages(image('replacement.jpg'));
+
+      expect(root().querySelectorAll('.return-images__preview')).toHaveLength(RETURN_IMAGE_MAX_COUNT);
+      expect(root().querySelector('#return-images-error')).toBeNull();
     });
 
     it('keeps the dialog open with the API message when the request fails, and lets the customer try again', async () => {
@@ -714,8 +800,8 @@ describe('ShipmentTrackingPage', () => {
       await submit();
 
       const request = http.expectOne(RETURN_REQUEST_URL);
-      expect(request.request.body).toMatchObject({
-        ORDER_ID: 33, PRODUCT_ID: 17, VARIANT_ID: null, SELLER_ID: 24, RETURN_OPTION: 1, REFUND_METHOD: null,
+      expectFormData(request.request.body, {
+        ORDER_ID: '33', PRODUCT_ID: '17', VARIANT_ID: '', SELLER_ID: '24', RETURN_OPTION: '1', REFUND_METHOD: '',
       });
       http.expectNone(REFUND_METHODS_URL);
       request.flush({ STATUS: 'SUCCESS' });
@@ -759,9 +845,9 @@ describe('ShipmentTrackingPage', () => {
 
       await submit();
       const request = http.expectOne(RETURN_REQUEST_URL);
-      expect(request.request.body).toEqual({
-        ORDER_NUMBER: 'ORD0016', ORDER_ID: 30, REASON_ID: 20, RETURN_DESCRIPTION: '', RETURN_OPTION: 1,
-        PRODUCT_ID: 16, VARIANT_ID: 25, SELLER_ID: 49, PICKUP_ADDRESS_ID: 10, REFUND_METHOD: null,
+      expectFormData(request.request.body, {
+        ORDER_NUMBER: 'ORD0016', ORDER_ID: '30', REASON_ID: '20', RETURN_DESCRIPTION: '', RETURN_OPTION: '1',
+        PRODUCT_ID: '16', VARIANT_ID: '25', SELLER_ID: '49', PICKUP_ADDRESS_ID: '10', REFUND_METHOD: '',
       });
       request.flush({ STATUS: 'SUCCESS', RETURN_STATUS_NAME: 'PENDING' });
       await settle();
@@ -785,8 +871,8 @@ describe('ShipmentTrackingPage', () => {
       await pick('return-reason', 'Other');
       await submit();
       const second = http.expectOne(RETURN_REQUEST_URL);
-      expect(second.request.body).toMatchObject({
-        ORDER_ID: 33, PRODUCT_ID: 17, VARIANT_ID: 3, SELLER_ID: 24, PICKUP_ADDRESS_ID: 1, RETURN_OPTION: 2, REFUND_METHOD: 2,
+      expectFormData(second.request.body, {
+        ORDER_ID: '33', PRODUCT_ID: '17', VARIANT_ID: '3', SELLER_ID: '24', PICKUP_ADDRESS_ID: '1', RETURN_OPTION: '2', REFUND_METHOD: '2',
       });
       second.flush({ STATUS: 'SUCCESS' });
       await settle();
@@ -827,7 +913,7 @@ describe('ShipmentTrackingPage', () => {
       await pick('refund-method', 'Wallet');
       await submit();
       const request = http.expectOne(RETURN_REQUEST_URL);
-      expect(request.request.body).toMatchObject({ RETURN_OPTION: 2, REFUND_METHOD: 3 });
+      expectFormData(request.request.body, { RETURN_OPTION: '2', REFUND_METHOD: '3' });
       request.flush({ STATUS: 'SUCCESS' });
       await settle();
       http.expectOne(TRACKING_URL).flush(trackingResponse([deliveredRow()]));
@@ -982,10 +1068,13 @@ describe('ShipmentTrackingPage', () => {
       expect(text(trigger('return-product'))).toBe('Wireless Mosue');
       await pick('return-type', 'Return/Replace');
       await pick('return-reason', 'Other');
-      root().querySelector<HTMLFormElement>('.return-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      chooseImages(image());
+      root().querySelector<HTMLFormElement>('.return-form')!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
       await settle();
       const request = http.expectOne('/api/return_request');
-      expect(request.request.body).toMatchObject({ ORDER_ID: 33, PRODUCT_ID: 17, VARIANT_ID: 3, SELLER_ID: 24 });
+      expectFormData(request.request.body, { ORDER_ID: '33', PRODUCT_ID: '17', VARIANT_ID: '3', SELLER_ID: '24' });
       request.flush({ STATUS: 'SUCCESS' });
       await settle();
       http.expectOne(TRACKING_URL).flush(trackingResponse([mouse, laptopRow('OUT FOR DELIVERY')]));

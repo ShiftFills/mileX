@@ -83,7 +83,7 @@ export class CartImageChoiceService {
     const newest = Object.entries(choices)
       .sort(([, a], [, b]) => b.savedAt - a.savedAt)
       .slice(0, MAX_CHOICES);
-    this.storage.set(STORAGE_KEYS.cartImages, Object.fromEntries(newest));
+    this.storage.setSession(STORAGE_KEYS.cartImages, Object.fromEntries(newest));
   }
 
   /** Drops the choice for this customer's line (it left the cart). */
@@ -92,7 +92,7 @@ export class CartImageChoiceService {
     const key = lineKey(customerId, line);
     if (!(key in choices)) return;
     delete choices[key];
-    this.storage.set(STORAGE_KEYS.cartImages, choices);
+    this.storage.setSession(STORAGE_KEYS.cartImages, choices);
   }
 
   /** The customer's rows, each line with a kept choice showing that image. */
@@ -108,7 +108,7 @@ export class CartImageChoiceService {
   }
 
   private read(): Record<string, StoredChoice> {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.cartImages);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.cartImages);
     if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return {};
     const choices: Record<string, StoredChoice> = {};
     for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {

@@ -237,30 +237,26 @@ export class ReturnRequest {
   private readonly sellerCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('sellerCell');
   private readonly returnTypeCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('returnTypeCell');
   private readonly reasonCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('reasonCell');
+  private readonly imagesCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('imagesCell');
   private readonly addressCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('addressCell');
   private readonly statusCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('statusCell');
   private readonly dateCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('dateCell');
   private readonly actionCell = viewChild<TemplateRef<TableCellContext<ReturnRequestRow>>>('actionCell');
 
-  // CHANGED: Return ID, Seller, Return Type and Requested On columns (the product's variant under its name), sortable
-  // Return ID / Order No / Status / Requested On, and View / Review instead of the row menu (the return images moved to
-  // the details dialog).
-  // CHANGED: no row selection column. The widths add up to 100% and fit each header on one line at the table's
-  // minimum width (return-request.scss); the text columns (Product, Reason, Pickup Address) get the most room.
-  // CHANGED: no Return ID column (the details and actions dialogs still name the return); its width went to the text
-  // columns and Return Status.
+  // The widths add up to 100% and fit each header at the table's minimum width (return-request.scss).
   protected readonly tableColumns = computed<readonly TableColumn<ReturnRequestRow>[]>(() => {
     const sortHeader = this.sortHeader();
     return [
-      { key: 'orderNumber', label: 'Order No', width: '9%', headerTemplate: sortHeader, cellTemplate: this.orderNoCell() },
-      { key: 'productName', label: 'Product', width: '14%', emphasized: true, cellTemplate: this.productCell() },
-      { key: 'seller', label: 'Seller', width: '8%', cellTemplate: this.sellerCell() },
-      { key: 'quantity', label: 'Quantity', width: '6%', align: 'center' },
-      { key: 'returnType', label: 'Return Type', width: '10%', cellTemplate: this.returnTypeCell() },
-      { key: 'reason', label: 'Return Reason', width: '13%', emphasized: true, cellTemplate: this.reasonCell() },
-      { key: 'address', label: 'Pickup Address', width: '14%', cellTemplate: this.addressCell() },
-      { key: 'status', label: 'Return Status', width: '10%', align: 'center', headerTemplate: sortHeader, cellTemplate: this.statusCell() },
-      { key: 'createdAt', label: 'Requested On', width: '10%', headerTemplate: sortHeader, cellTemplate: this.dateCell() },
+      { key: 'orderNumber', label: 'Order No', width: '8%', headerTemplate: sortHeader, cellTemplate: this.orderNoCell() },
+      { key: 'productName', label: 'Product', width: '13%', emphasized: true, cellTemplate: this.productCell() },
+      { key: 'seller', label: 'Seller', width: '7%', cellTemplate: this.sellerCell() },
+      { key: 'quantity', label: 'Quantity', width: '5%', align: 'center' },
+      { key: 'returnType', label: 'Return Type', width: '9%', cellTemplate: this.returnTypeCell() },
+      { key: 'reason', label: 'Return Reason', width: '12%', emphasized: true, cellTemplate: this.reasonCell() },
+      { key: 'images', label: 'Return Images', width: '10%', cellTemplate: this.imagesCell() },
+      { key: 'address', label: 'Pickup Address', width: '12%', cellTemplate: this.addressCell() },
+      { key: 'status', label: 'Return Status', width: '9%', align: 'center', headerTemplate: sortHeader, cellTemplate: this.statusCell() },
+      { key: 'createdAt', label: 'Requested On', width: '9%', headerTemplate: sortHeader, cellTemplate: this.dateCell() },
       { key: 'actions', label: 'Actions', width: '6%', align: 'center', overflowVisible: true, cellTemplate: this.actionCell() },
     ];
   });
@@ -400,6 +396,9 @@ export class ReturnRequest {
 
   private dialogOpener: HTMLElement | null = null;
   private readonly detailsDialog = viewChild<ElementRef<HTMLElement>>('detailsDialog');
+  protected readonly imagePreview = signal<string | null>(null);
+  private imagePreviewOpener: HTMLElement | null = null;
+  private readonly imagePreviewDialog = viewChild<ElementRef<HTMLElement>>('imagePreviewDialog');
 
   // ---- CHANGED (new): the actions dialog (the row's three-dot action; it replaces View / Review and the details
   // dialog's review) ----
@@ -440,6 +439,8 @@ export class ReturnRequest {
   });
   protected readonly isApproved = computed(() => this.actionRequestStatus() === 'APPROVED');
   protected readonly isRejected = computed(() => this.actionRequestStatus() === 'REJECTED');
+  protected readonly isPending = computed(() => this.actionRequestStatus() === 'PENDING');
+  protected readonly saveStatusDisabled = computed(() => this.isPending() || this.pendingAction() !== null);
   private actionsOpener: HTMLElement | null = null;
   private readonly actionsDialog = viewChild<ElementRef<HTMLElement>>('actionsDialog');
 
@@ -773,6 +774,19 @@ export class ReturnRequest {
     this.loadTracking(this.activeRequest()?.orderNumber ?? null);
   }
 
+  protected openImagePreview(image: string, opener?: EventTarget | null): void {
+    this.imagePreviewOpener = opener instanceof HTMLElement ? opener : null;
+    this.imagePreview.set(image);
+    afterNextRender(() => this.imagePreviewDialog()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  protected closeImagePreview(): void {
+    this.imagePreview.set(null);
+    const opener = this.imagePreviewOpener;
+    this.imagePreviewOpener = null;
+    if (opener?.isConnected) opener.focus();
+  }
+
   // ---- Actions dialog (CHANGED (new)) ----
 
   /** The row's three-dot action: the actions dialog, with no Return Status picked yet. */
@@ -818,7 +832,7 @@ export class ReturnRequest {
   protected submitAction(action: ReturnDecision | null): void {
     const request = this.actionRequest();
     if (!request || this.pendingAction()) return;
-    if ((action === 'APPROVED' && this.isApproved()) || (action === 'REJECTED' && this.isRejected())) return;
+    if (action === null ? this.saveStatusDisabled() : !this.isPending()) return;
     const statusId = this.actionStatusValue() ? this.actionStatusChoice() : null;
     if (statusId === null) {
       this.actionStatusError.set(true);

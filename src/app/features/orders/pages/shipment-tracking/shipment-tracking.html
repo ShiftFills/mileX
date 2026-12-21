@@ -35,6 +35,14 @@
           @if (request.refundMethodLabel) { <span>Refund to: {{ request.refundMethodLabel }}</span> }
           @if (request.result.reason || request.reasonLabel) { <span>Reason: {{ request.result.reason || request.reasonLabel }}</span> }
           @if (request.result.statusName) { <span>Status: <b>{{ returnTypeLabel(request.result.statusName) }}</b></span> }
+          @if (request.result.newOrderOrReturnNumber) {
+            <span>
+              {{ returnReferenceLabel(request.typeLabel) }}: {{ request.result.newOrderOrReturnNumber }}
+              @if (request.result.newOrderOrReturnId !== null) { (ID {{ request.result.newOrderOrReturnId }}) }
+            </span>
+          } @else if (request.result.newOrderOrReturnId !== null) {
+            <span>{{ returnReferenceLabel(request.typeLabel) }} ID: {{ request.result.newOrderOrReturnId }}</span>
+          }
         </span>
       </app-alert>
     }
@@ -485,6 +493,54 @@
             />
             <span>{{ returnDetails().length }}/{{ returnDetailsMaxLength }}</span>
           </div>
+        </div>
+
+        <div class="return-form__field">
+          <label for="return-images">Attach Product Images</label>
+          <p class="return-images__hint" id="return-images-hint">
+            Attach 1–{{ returnImageMaxCount }} JPG or PNG images (up to {{ returnImageMaxBytes / 1024 / 1024 }} MB each). You can select multiple images or add more later.
+          </p>
+          <input
+            class="return-images__input"
+            id="return-images"
+            name="returnImages"
+            type="file"
+            accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+            multiple
+            [disabled]="submittingReturn() || returnImages().length >= returnImageMaxCount"
+            [attr.aria-invalid]="returnImagesError() ? 'true' : null"
+            [attr.aria-describedby]="returnImagesError() ? 'return-images-hint return-images-error' : 'return-images-hint'"
+            (change)="selectReturnImages($event)"
+          />
+          <label
+            class="return-images__add"
+            for="return-images"
+            [class.is-disabled]="submittingReturn() || returnImages().length >= returnImageMaxCount"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            {{ returnImages().length >= returnImageMaxCount ? 'Maximum reached' : 'Add images' }}
+          </label>
+          @if (returnImages().length) {
+            <ul class="return-images__previews" aria-label="Selected product images">
+              @for (image of returnImages(); track image.previewUrl; let index = $index) {
+                <li class="return-images__preview">
+                  <img [src]="image.previewUrl" [alt]="image.file.name" />
+                  <span [title]="image.file.name">{{ image.file.name }}</span>
+                  <button
+                    type="button"
+                    [disabled]="submittingReturn()"
+                    [attr.aria-label]="'Remove ' + image.file.name"
+                    (click)="removeReturnImage(index)"
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" /></svg>
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+          @if (returnImagesError()) {
+            <p class="return-form__error" id="return-images-error" role="alert">{{ returnImagesError() }}</p>
+          }
         </div>
 
         <div class="return-dialog__notice" role="note">

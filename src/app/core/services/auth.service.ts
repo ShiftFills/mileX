@@ -78,19 +78,8 @@ interface ResumeMarker {
   tabId?: string;
 }
 
-/**
- * What this tab's AuthService did. A login is for this tab's own services (WishlistService); every tab keeps its own
- * login, so no other tab takes it over. A renewed access token and a Logout also reach the app's other tabs
- * (SessionKeeperService posts them on a BroadcastChannel), where only tabs of the same account act on them: those share
- * that account's refresh cookie, so they use the new token instead of renewing again, and sign out with it.
- * `identity` is AuthService.identity.
- */
-// CHANGED (new)
-// CHANGED: no refresh token in the events (none is kept in JavaScript any more); a login no longer reaches other tabs.
-export type AuthSessionEvent =
-  | { type: 'login'; user: User; token: string }
-  | { type: 'token'; identity: string; token: string }
-  | { type: 'logout'; identity: string };
+/** Login events are consumed by this tab's services only (for example, merging its guest wishlist). */
+export type AuthSessionEvent = { type: 'login'; user: User; token: string };
 
 /**
  * True only when the backend definitely rejected the refresh session: HTTP 401 / 403 (the backend answers
@@ -132,29 +121,18 @@ interface LoginResult {
 // CHANGED (new)
 // CHANGED: no refreshToken (see LoginResult).
 export interface SessionCredentials {
-  /** The key of this tab's login for its refresh cookie (AUTH_TAB_HEADER; see authLoginKey). */
+  /** This tab's unique refresh-cookie namespace (AUTH_TAB_HEADER). */
   tabId?: string;
 }
 
 /**
- * The key that names a login's refresh cookie (AUTH_TAB_HEADER): 16 hex characters from the user name (trimmed, any
- * case). It is the same in every tab of one account, so those tabs share one cookie, as they did before: a login or
- * a renewal in one of them never leaves another holding an older refresh token that the backend no longer accepts.
- * Another account gets another key, so a Customer tab, a Seller tab and an Admin tab each keep their own.
+ * A refresh-cookie namespace unique to this tab's login. It is an identifier, not a credential; the refresh token
+ * remains in the server's HttpOnly cookie.
  */
-// CHANGED (new): was a random ID per login, which let two tabs of one account invalidate each other's refresh token.
-function authLoginKey(userName: string | undefined): string | undefined {
-  const name = userName?.trim().toLowerCase();
-  if (!name) return undefined;
-  // Two 32-bit FNV-1a hashes: a short, stable name for a cookie (not a secret).
-  let first = 0x811c9dc5;
-  let second = 0x050c5d1f;
-  for (let i = 0; i < name.length; i++) {
-    const code = name.charCodeAt(i);
-    first = Math.imul(first ^ code, 0x01000193);
-    second = Math.imul(second ^ code, 0x01000193) ^ (second >>> 15);
-  }
-  return [first, second].map((hash) => (hash >>> 0).toString(16).padStart(8, '0')).join('');
+function newAuthTabId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return uuid.replace(/-/g, '');
+  return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 }
 
 export interface CustomerRegistrationPayload {
@@ -273,8 +251,8 @@ function hasRole(userType: string | undefined, role: string): boolean {
 }
 
 /**
- * One account and role, as tabs compare them (AuthSessionEvent): USER_ID and the role IDs from the token, the role from
- * the user. Undefined without a user or a USER_ID claim.
+ * One account and role: USER_ID and the role IDs from the token, the role from the user. Undefined without a user or a
+ * USER_ID claim.
  */
 // CHANGED (new)
 function identityOf(user: User | null, claims: Record<string, unknown> | undefined): string | undefined {
@@ -299,10 +277,8 @@ function expiresAt(claims: Record<string, unknown> | undefined): number | undefi
 }
 
 /**
- * A token refresh answered for another account than this tab's session. The backend keeps ONE HttpOnly refresh cookie
- * per browser and every Login replaces it, while each tab keeps its own session (sessionStorage): after someone signs
- * in to another account on another tab or window of this browser, this tab's refresh returns that account. The tab's
- * session is kept (never switched to the other account) and cannot be renewed until the user signs in again.
+ * A refresh response does not match the current tab's session. This can happen when the auth backend still uses one
+ * HttpOnly refresh cookie for every tab; the tab's user is never replaced with the response's user.
  */
 // CHANGED (new)
 export class SessionAccountMismatchError extends Error {
@@ -435,11 +411,7 @@ export class AuthService {
   // CHANGED (new): the resume cookie (SESSION_RESUME_COOKIE).
   private readonly document = inject(DOCUMENT);
   private readonly authApiBaseUrl = inject(AUTH_API_BASE_URL);
-  /**
-   * The auth API keeps one refresh cookie per account, chosen by AUTH_TAB_HEADER (see AUTH_TAB_COOKIES): ng serve's
-   * proxy today, the backend once it does the same.
-   */
-  // CHANGED (new): no longer limited to a same-origin auth URL, so production can turn it on with the backend.
+  /** Enabled only where the auth server scopes HttpOnly refresh cookies by the tab ID header. */
   private readonly tabCookies = inject(AUTH_TAB_COOKIES);
 
   private readonly _user = signal<User | null>(this.storage.getSession<User>(STORAGE_KEYS.user));
@@ -470,7 +442,7 @@ export class AuthService {
   readonly isAuthenticated = computed(() => !!this._token() && !!this._user());
   /** The refresh in progress; every request that failed with 401 meanwhile waits for this one. */
   private refreshRequest: Observable<string> | null = null;
-  /** Changes only on login / sign-out, so an old refresh cannot affect a newer session. */
+  /** Changes only on login / sign-out, so an old refresh cannot affect a newer session in this tab. */
   private sessionGeneration = 0;
   /**
    * Set while this tab's session cannot be renewed because the browser's refresh cookie belongs to another account
@@ -480,10 +452,10 @@ export class AuthService {
   // CHANGED (new)
   private readonly _renewalBlocked = signal<SessionRenewalBlock | null>(null);
   readonly renewalBlocked = this._renewalBlocked.asReadonly();
-  /** This session's account and role, as the app's tabs compare them (see AuthSessionEvent); null for a guest. */
+  /** This session's account and role; null for a guest. */
   // CHANGED (new)
   readonly identity = computed(() => identityOf(this._user(), this.claims()) ?? null);
-  // CHANGED (new): what this tab did, for the other tabs (SessionKeeperService).
+  // This event stream is local to this tab.
   private readonly events = new Subject<AuthSessionEvent>();
   readonly sessionEvents: Observable<AuthSessionEvent> = this.events.asObservable();
   /** The resume in progress (restoreSession), shared by its callers. */
@@ -519,15 +491,15 @@ export class AuthService {
       throw new RangeError('Username and password are required.');
     }
 
-    // CHANGED (new): the login names its account (dev proxy), so another account's login never replaces its refresh cookie.
-    const tabId = this.tabCookies ? authLoginKey(payload.USER_NAME) : undefined;
+    const storedTabId = this.storage.getSession<string>(STORAGE_KEYS.authTab);
+    const tabId = storedTabId && LOGIN_KEY.test(storedTabId) ? storedTabId : newAuthTabId();
     return this.api
       // CHANGED: withCredentials so the browser keeps the HttpOnly refresh-token cookie the login sets
       // (needed when the API is on another origin; same-origin requests store it either way).
       .post<unknown>(API_ENDPOINTS.user.login, payload, {
         baseUrl: this.authApiBaseUrl,
         withCredentials: true,
-        ...(tabId ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
+        ...(this.tabCookies ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
       })
       .pipe(
         map(mapLoginResponse),
@@ -547,9 +519,8 @@ export class AuthService {
    * the HttpOnly `refreshToken` cookie set at login (the app never sees or stores it). The response has
    * the login fields; only its ACCESSTOKEN is used, so the signed-in user and role stay as they are.
    *
-   * CHANGED: each tab renews its own login. Where the auth API keeps a refresh cookie per account (AUTH_TAB_COOKIES:
-   * ng serve's proxy today), the request names this tab's account (AUTH_TAB_HEADER), so only that account's cookie is
-   * used. The body stays empty: the refresh token is never in JavaScript.
+   * Each tab renews its own login. Where supported, AUTH_TAB_HEADER selects this tab's HttpOnly cookie. The body stays
+   * empty: the refresh token is never in JavaScript.
    *
    * Callers share one request while it runs. Errors (and nothing is stored) when there is no session,
    * the refresh session is invalid or expired, the response has no valid token, or the token belongs to
@@ -570,12 +541,8 @@ export class AuthService {
     const sellerId = idFromClaims(currentClaims, SELLER_ID_CLAIMS);
     const adminId = idFromClaims(currentClaims, ADMIN_ID_CLAIMS);
 
-    // CHANGED (new): this tab's login key (AUTH_TAB_HEADER).
-    // A tab signed in before the per-tab proxy has no stored key: its user name gives the same one a login would.
-    const tabId = this.tabCookies ? this.refreshCookieKey() : undefined;
+    const tabId = this.refreshCookieKey();
 
-    // CHANGED: one tab renews at a time (withRefreshLock); a tab that waited uses the token another tab of this account
-    // got meanwhile (adoptRenewedToken) instead of sending its own refresh.
     this.refreshRequest = this.withRefreshLock(() => {
       const current = this.token();
       if (current && current !== sessionToken && this.sessionVersion() === sessionVersion) return of(current);
@@ -583,7 +550,7 @@ export class AuthService {
         .post<unknown>(API_ENDPOINTS.user.refresh, null, {
           baseUrl: this.authApiBaseUrl,
           withCredentials: true,
-          ...(tabId ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
+          ...(this.tabCookies ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
         })
         .pipe(
           // The refresh response has the same fields as the login response, so it is checked the same way.
@@ -600,8 +567,7 @@ export class AuthService {
             ) {
               throw new Error('The refreshed access token does not match the signed-in session.');
             }
-            // CHANGED: the token is for another account (the browser's refresh cookie belongs to it): the session is kept,
-            // nothing is stored, and the app is told so it can ask the user to sign in again.
+            // A shared backend refresh cookie can answer with another tab's account. Never store that token here.
             if (
               idFromClaims(refreshedClaims, USER_ID_CLAIMS) !== userId ||
               idFromClaims(refreshedClaims, CUSTOMER_ID_CLAIMS) !== customerId ||
@@ -618,15 +584,12 @@ export class AuthService {
             this._renewalBlocked.set(null);
             this._token.set(token);
             this.storage.setSession(STORAGE_KEYS.accessToken, token);
-            // CHANGED (new): a remembered login stays resumable for REMEMBERED_LOGIN_DAYS from its last use; this
-            // account's other tabs take the new token.
+            // A remembered login stays resumable for REMEMBERED_LOGIN_DAYS from its last use.
             this.renewResumeMarker(tabId);
-            const identity = this.identity();
-            if (identity) this.events.next({ type: 'token', identity, token });
             return token;
           }),
         );
-    }).pipe(
+    }, tabId).pipe(
       finalize(() => (this.refreshRequest = null)),
       shareReplay({ bufferSize: 1, refCount: false }),
     );
@@ -657,7 +620,7 @@ export class AuthService {
     const marker = this.readResumeMarker();
     if (!marker) return of(false);
     const sessionVersion = this.sessionVersion();
-    const tabId = this.tabCookies ? marker.tabId : undefined;
+    const tabId = marker.tabId ?? newAuthTabId();
 
     this.restoreRequest = this.withRefreshLock(() => {
       // Someone signed in in this tab while it waited.
@@ -666,7 +629,7 @@ export class AuthService {
         .post<unknown>(API_ENDPOINTS.user.refresh, null, {
           baseUrl: this.authApiBaseUrl,
           withCredentials: true,
-          ...(tabId ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
+          ...(this.tabCookies ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
         })
         .pipe(
           map(mapLoginResponse),
@@ -678,7 +641,7 @@ export class AuthService {
             return true;
           }),
         );
-    }).pipe(
+    }, tabId).pipe(
       catchError((error: unknown) => {
         if (isRefreshSessionRejected(error)) this.forgetResume(marker.tabId);
         return of(false);
@@ -690,26 +653,22 @@ export class AuthService {
   }
 
   /**
-   * Explicit Logout, which "Remember me" never outlasts. Asks the backend to revoke the refresh token and clear its
-   * HttpOnly cookie (`POST user/logout`, not awaited: a failure changes nothing here), removes the resume cookie so no
-   * new tab or later visit resumes this login, tells this account's other tabs (they sign out too), and clears this
-   * tab's session as clearSession does.
+   * Explicit Logout clears this tab. The backend logout is used only when it supports this tab's cookie namespace;
+   * otherwise the shared HttpOnly cookie could revoke another tab's session.
    */
   // CHANGED (new): the Logout buttons called clearSession, which left the login resumable from its cookie.
   logout(): void {
-    const identity = this.identity();
-    const tabId = this.tabCookies ? this.refreshCookieKey() : undefined;
-    if (this.isAuthenticated()) {
+    const tabId = this.refreshCookieKey();
+    if (this.isAuthenticated() && this.tabCookies) {
       this.api
         .post<unknown>(API_ENDPOINTS.user.logout, null, {
           baseUrl: this.authApiBaseUrl,
           withCredentials: true,
-          ...(tabId ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
+          ...(this.tabCookies ? { headers: { [AUTH_TAB_HEADER]: tabId } } : {}),
         })
         .subscribe({ error: () => undefined });
     }
     this.forgetResume(tabId);
-    if (identity) this.events.next({ type: 'logout', identity });
     this.clearSession();
   }
 
@@ -721,7 +680,7 @@ export class AuthService {
    */
   // CHANGED (new)
   expireSession(options: { keepResume?: boolean } = {}): void {
-    if (!options.keepResume) this.forgetResume(this.tabCookies ? this.refreshCookieKey() : undefined);
+    if (!options.keepResume) this.forgetResume(this.refreshCookieKey());
     this.clearSession();
     this.expiredNotice = true;
   }
@@ -735,26 +694,6 @@ export class AuthService {
     const notice = this.expiredNotice && !this.isAuthenticated();
     this.expiredNotice = false;
     return notice;
-  }
-
-  /**
-   * Another tab of this account renewed the access token: this tab uses it too (no second refresh), unless this tab is
-   * signed in to another account or role, or already holds a token that lasts longer. True when it did.
-   * (A tab never takes another tab's login: each tab signs in on its own.)
-   */
-  // CHANGED (new)
-  adoptRenewedToken(identity: string, token: string): boolean {
-    const user = this._user();
-    const current = this._token();
-    if (!user || !current || current === token || this.identity() !== identity) return false;
-    if (identityOf(user, claimsFromToken(token)) !== identity) return false;
-    const incomingExpiry = expiresAt(claimsFromToken(token));
-    const currentExpiry = expiresAt(this.claims());
-    if (incomingExpiry !== undefined && currentExpiry !== undefined && incomingExpiry < currentExpiry) return false;
-    this._renewalBlocked.set(null);
-    this._token.set(token);
-    this.storage.setSession(STORAGE_KEYS.accessToken, token);
-    return true;
   }
 
   registerCustomer(payload: CustomerRegistrationPayload): Observable<string> {
@@ -811,7 +750,7 @@ export class AuthService {
     }
 
     this.sessionGeneration++;
-    // CHANGED (new): a new login sets the browser's refresh cookie to this account.
+    const tabId = credentials.tabId ?? newAuthTabId();
     this._renewalBlocked.set(null);
     // CHANGED (new): an earlier session's expiry is no news to a signed-in user.
     this.expiredNotice = false;
@@ -820,7 +759,7 @@ export class AuthService {
     this.storage.setSession(STORAGE_KEYS.user, user);
     this.storage.setSession(STORAGE_KEYS.accessToken, token);
     // CHANGED (new)
-    this.storeSessionValue(STORAGE_KEYS.authTab, credentials.tabId);
+    this.storeSessionValue(STORAGE_KEYS.authTab, tabId);
   }
 
   /** Hides the "Sign in again" prompt; it shows again when the next refresh is answered for another account. */
@@ -851,72 +790,59 @@ export class AuthService {
   }
 
   /**
-   * This tab's login key for the development proxy's refresh cookie: the stored one, or for a tab signed in before
-   * the per-tab proxy the one its user name gives (as a login would).
+   * This tab's refresh-cookie namespace, created once and kept through page reloads.
    */
-  // CHANGED (new): was inline in refreshAccessToken.
-  private refreshCookieKey(): string | undefined {
-    return this.storage.getSession<string>(STORAGE_KEYS.authTab) ?? authLoginKey(this._user()?.userName);
+  private refreshCookieKey(): string {
+    const existing = this.storage.getSession<string>(STORAGE_KEYS.authTab);
+    if (existing && LOGIN_KEY.test(existing)) return existing;
+    const tabId = newAuthTabId();
+    this.storage.setSession(STORAGE_KEYS.authTab, tabId);
+    return tabId;
   }
 
-  /**
-   * Runs `work` (a token refresh) while no other tab of this browser runs one, so tabs renew one after another and each
-   * sends the refresh cookie the one before it got (a backend that replaces the refresh token at every refresh would
-   * otherwise reject the second tab's, and sign it out). Web Locks where the browser offers them (https, localhost);
-   * else the refresh lease in localStorage (withRefreshLease).
-   */
-  // CHANGED (new)
-  // CHANGED: the lease where there are no Web Locks (it ran `work` at once): the live site is plain http.
-  private withRefreshLock<T>(work: () => Observable<T>): Observable<T> {
+  /** Prevents duplicate refreshes in this tab; other tabs use distinct lock and lease names. */
+  private withRefreshLock<T>(work: () => Observable<T>, tabId: string): Observable<T> {
     const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-    if (typeof locks?.request !== 'function') return this.withRefreshLease(work);
-    return defer(() => from(locks.request(REFRESH_LOCK, () => firstValueFrom(work()))));
+    if (typeof locks?.request !== 'function') return this.withRefreshLease(work, tabId);
+    return defer(() => from(locks.request(`${REFRESH_LOCK}.${tabId}`, () => firstValueFrom(work()))));
   }
 
-  /**
-   * Runs `work` holding the refresh lease (STORAGE_KEYS.refreshLease): at once when no other refresh holds it; else
-   * once that one released it or its lease lapsed (REFRESH_LEASE_MS), looking every REFRESH_LEASE_POLL_MS. The lease
-   * goes when `work` ends, whether it succeeded or failed. Where localStorage cannot keep it, `work` runs at once.
-   */
-  // CHANGED (new)
-  private withRefreshLease<T>(work: () => Observable<T>): Observable<T> {
+  /** Runs `work` holding this tab's refresh lease; other tabs use different keys. */
+  private withRefreshLease<T>(work: () => Observable<T>, tabId: string): Observable<T> {
     return defer(() => {
       const owner = newLeaseOwner();
-      const taken = this.takeRefreshLease(owner);
+      const key = `${STORAGE_KEYS.refreshLease}.${tabId}`;
+      const taken = this.takeRefreshLease(owner, key);
       const turn$ = taken !== 'busy'
         ? of(taken)
         : timer(REFRESH_LEASE_POLL_MS, REFRESH_LEASE_POLL_MS).pipe(
-            map(() => this.takeRefreshLease(owner)),
+            map(() => this.takeRefreshLease(owner, key)),
             first((state) => state !== 'busy'),
           );
       return turn$.pipe(
         switchMap((state) =>
           defer(work).pipe(finalize(() => {
-            if (state === 'taken') this.releaseRefreshLease(owner);
+            if (state === 'taken') this.releaseRefreshLease(owner, key);
           })),
         ),
       );
     });
   }
 
-  /** Takes the refresh lease for `owner` unless another refresh holds it ('busy'); 'unavailable' without storage. */
-  // CHANGED (new)
-  private takeRefreshLease(owner: string): 'taken' | 'busy' | 'unavailable' {
+  private takeRefreshLease(owner: string, key: string): 'taken' | 'busy' | 'unavailable' {
     const now = Date.now();
-    const current = this.readRefreshLease();
+    const current = this.readRefreshLease(key);
     if (current && current.owner !== owner && current.until > now) return 'busy';
-    this.storage.set(STORAGE_KEYS.refreshLease, { owner, until: now + REFRESH_LEASE_MS } satisfies RefreshLease);
-    return this.readRefreshLease()?.owner === owner ? 'taken' : 'unavailable';
+    this.storage.set(key, { owner, until: now + REFRESH_LEASE_MS } satisfies RefreshLease);
+    return this.readRefreshLease(key)?.owner === owner ? 'taken' : 'unavailable';
   }
 
-  // CHANGED (new)
-  private releaseRefreshLease(owner: string): void {
-    if (this.readRefreshLease()?.owner === owner) this.storage.remove(STORAGE_KEYS.refreshLease);
+  private releaseRefreshLease(owner: string, key: string): void {
+    if (this.readRefreshLease(key)?.owner === owner) this.storage.remove(key);
   }
 
-  // CHANGED (new)
-  private readRefreshLease(): RefreshLease | null {
-    const lease = this.storage.get<unknown>(STORAGE_KEYS.refreshLease);
+  private readRefreshLease(key: string): RefreshLease | null {
+    const lease = this.storage.get<unknown>(key);
     if (!isRecord(lease) || typeof lease['owner'] !== 'string' || typeof lease['until'] !== 'number') return null;
     return { owner: lease['owner'], until: lease['until'] };
   }
@@ -972,15 +898,14 @@ export class AuthService {
     }
   }
 
-  /** With one refresh cookie per browser (production) the resume cookie is always this tab's; per account in development. */
   private isOwnMarker(marker: ResumeMarker, tabId: string | undefined): boolean {
-    return !this.tabCookies || !marker.tabId || !tabId || marker.tabId === tabId;
+    return !!tabId && marker.tabId === tabId;
   }
 
   // CHANGED: `keep` (keys left as they are).
   private clearUserData(keep: ReadonlySet<string> = new Set()): void {
     for (const key of USER_DATA_KEYS) {
-      if (!keep.has(key)) this.storage.remove(key);
+      if (!keep.has(key)) this.storage.removeSession(key);
     }
   }
 }

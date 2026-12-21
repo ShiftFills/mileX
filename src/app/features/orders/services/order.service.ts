@@ -21,6 +21,7 @@ import {
   ReturnReasonOption,
   ReturnRequestFilters,
   ReturnRequestInsert,
+  ReturnRequestImage,
   ReturnRequestReview,
   ReturnRequestResult,
   ReturnRequestRow,
@@ -271,14 +272,25 @@ function mapReturnImages(value: unknown): string[] {
   const values = Array.isArray(value) ? value : [value];
   const images: string[] = [];
   for (const image of values) {
-    if (typeof image !== 'string') {
+    if (typeof image === 'string') {
+      // A single field may carry several comma-separated file names.
+      for (const part of image.split(',')) {
+        const path = part.trim();
+        if (path) images.push(returnImageUrl(path));
+      }
+      continue;
+    }
+
+    if (!isRecord(image)) {
       throw new Error('The return requests API returned an invalid return image.');
     }
-    // A single field may carry several comma-separated file names.
-    for (const part of image.split(',')) {
-      const path = part.trim();
-      if (path) images.push(returnImageUrl(path));
+    const imageId = readNumber(image['IMAGE_ID']);
+    const imageUrl = readText(image, 'IMAGE_URL').trim();
+    if (imageId === null || !Number.isSafeInteger(imageId) || imageId <= 0 || !imageUrl) {
+      throw new Error('The return requests API returned an invalid return image.');
     }
+    const returnImage: ReturnRequestImage = { IMAGE_ID: imageId, IMAGE_URL: imageUrl };
+    images.push(returnImageUrl(returnImage.IMAGE_URL));
   }
   return images;
 }
@@ -512,6 +524,23 @@ const RETURN_REQUEST_DEFAULT_MESSAGE = 'Your return request has been submitted.'
 const RETURN_REQUEST_DEFAULT_ERROR = 'The return request could not be submitted. Please try again.';
 /** The longest RETURN_DESCRIPTION the dialog takes. */
 export const RETURN_DESCRIPTION_MAX_LENGTH = 500;
+/** Each return image follows MileX's existing 5 MB upload limit. */
+export const RETURN_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+/** A return request may include at most five product images. */
+export const RETURN_IMAGE_MAX_COUNT = 5;
+const RETURN_IMAGE_TYPES = ['image/jpeg', 'image/png'] as const;
+const RETURN_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png'] as const;
+
+/** Why an image cannot be attached, or '' when it follows the existing image upload conventions. */
+export function returnRequestImageProblem(file: File): string {
+  const name = file.name.toLowerCase();
+  const extensionAllowed = RETURN_IMAGE_EXTENSIONS.some((extension) => name.endsWith(extension));
+  const typeAllowed = !file.type || (RETURN_IMAGE_TYPES as readonly string[]).includes(file.type);
+  if (!extensionAllowed || !typeAllowed) return `“${file.name}” can't be attached. Choose a JPG or PNG image.`;
+  if (file.size > RETURN_IMAGE_MAX_BYTES) return `“${file.name}” is larger than 5 MB.`;
+  if (!file.size) return `“${file.name}” is empty.`;
+  return '';
+}
 
 /**
  * A status that is a return type, "RETURN/<kind>" ("RETURN/REFUND", "RETURN/REPLACE"): what a customer chooses
@@ -527,7 +556,7 @@ const RETURN_PRODUCT_UNKNOWN = 'The product to return could not be identified. P
 
 /** The reason a return request cannot be sent, or null when it is valid. */
 // CHANGED: checks every ID of the backend contract.
-function returnRequestProblem(payload: ReturnRequestInsert): string | null {
+function returnRequestProblem(payload: ReturnRequestInsert, images: readonly File[]): string | null {
   if (!payload.ORDER_NUMBER.trim()) return 'Order number is required.';
   // CHANGED: the chosen product's order line (ORDER_ID) too.
   if (!isPositiveId(payload.ORDER_ID)) return RETURN_PRODUCT_UNKNOWN;
@@ -543,6 +572,14 @@ function returnRequestProblem(payload: ReturnRequestInsert): string | null {
   if (payload.REFUND_METHOD !== null && !isPositiveId(payload.REFUND_METHOD)) return 'Select a refund method to continue.';
   if (payload.RETURN_DESCRIPTION.trim().length > RETURN_DESCRIPTION_MAX_LENGTH) {
     return `Additional details must be ${RETURN_DESCRIPTION_MAX_LENGTH} characters or fewer.`;
+  }
+  if (!images.length) return 'Attach at least one product image to continue.';
+  if (images.length > RETURN_IMAGE_MAX_COUNT) {
+    return `You can attach a maximum of ${RETURN_IMAGE_MAX_COUNT} product images.`;
+  }
+  for (const image of images) {
+    const problem = returnRequestImageProblem(image);
+    if (problem) return problem;
   }
   return null;
 }
@@ -629,13 +666,13 @@ function mapRefundMethods(response: unknown): StatusOption[] {
 }
 
 /**
- * POST return_request (`{ STATUS: "SUCCESS", ORDER_NUMBER, RETURN_REASON_ID, RETURN_REASON, RETURN_REQUEST_COUNT,
- * RETURN_STATUS_ID, RETURN_STATUS_NAME }`): the request as created, or an error when the body reports a failure.
- * A non-2xx status already errors in HttpClient.
+ * POST return_request (`{ STATUS, MESSAGE, DATA }`): maps the original request fields and the shared
+ * NEW_ORDER_ID_OR_RETURN_ID / NEW_ORDER_NUMBER_OR_RETURN_NUMBER fields into one consistent result.
  */
 function mapReturnRequestInsertResponse(response: unknown): ReturnRequestResult {
   const empty: ReturnRequestResult = {
     orderNumber: null, reasonId: null, reason: null, requestCount: null, statusId: null, statusName: null,
+    newOrderOrReturnId: null, newOrderOrReturnNumber: null,
     message: RETURN_REQUEST_DEFAULT_MESSAGE,
   };
   if (response === null || response === undefined) return empty;
@@ -646,9 +683,13 @@ function mapReturnRequestInsertResponse(response: unknown): ReturnRequestResult 
   }
   if (!isRecord(response)) throw new Error('The return request API returned an invalid response.');
 
-  const success = response['success'] ?? response['SUCCESS'];
-  const status = response['status'] ?? response['STATUS'];
-  const message = readText(response, 'message') || readText(response, 'MESSAGE');
+  const rawData = response['data'] ?? response['DATA'];
+  const data = isRecord(rawData) ? rawData : response;
+  const success = response['success'] ?? response['SUCCESS'] ?? data['success'] ?? data['SUCCESS'];
+  const status = response['status'] ?? response['STATUS'] ?? data['status'] ?? data['STATUS'];
+  const message =
+    readText(response, 'message') || readText(response, 'MESSAGE') ||
+    readText(data, 'message') || readText(data, 'MESSAGE');
   const isSuccessful = (value: unknown): boolean =>
     value === true ||
     value === 1 ||
@@ -659,19 +700,19 @@ function mapReturnRequestInsertResponse(response: unknown): ReturnRequestResult 
     throw new Error(message || RETURN_REQUEST_DEFAULT_ERROR);
   }
 
-  // The fields are at the top level (as documented), or in a `data` object.
-  const data = isRecord(response['data']) ? response['data'] : response;
   const id = (key: string): number | null => {
     const value = readNumber(data[key]);
     return value !== null && Number.isSafeInteger(value) && value >= 0 ? value : null;
   };
   return {
-    orderNumber: readText(data, 'ORDER_NUMBER') || null,
+    orderNumber: readText(data, 'ORDER_NUMBER') || readText(data, 'ORIGINAL_ORDER_NUMBER') || null,
     reasonId: id('RETURN_REASON_ID') ?? id('REASON_ID'),
     reason: readText(data, 'RETURN_REASON') || null,
     requestCount: id('RETURN_REQUEST_COUNT'),
     statusId: id('RETURN_STATUS_ID'),
     statusName: readText(data, 'RETURN_STATUS_NAME') || null,
+    newOrderOrReturnId: id('NEW_ORDER_ID_OR_RETURN_ID'),
+    newOrderOrReturnNumber: readText(data, 'NEW_ORDER_NUMBER_OR_RETURN_NUMBER') || null,
     message: message || RETURN_REQUEST_DEFAULT_MESSAGE,
   };
 }
@@ -934,7 +975,7 @@ function mapCustomerOrderLine(value: unknown, customerId: number): CustomerOrder
       : requiredOrderNumber(rawVariantId, 'product variant ID');
   const quantity = requiredOrderNumber(value['QUANTITY'], 'quantity');
   const orderDate = readText(value, 'ORDER_DATE');
-  const statusText = readText(value, 'STATUS');
+  const statusText = readText(value, 'ORDER_STATUS_NAME');
   if (!orderNumber || !orderDate || !statusText || !Number.isFinite(Date.parse(orderDate))) {
     throw new Error('The customer orders API returned an order with incomplete details.');
   }
@@ -1598,27 +1639,26 @@ export class OrderService {
   }
 
   /**
-   * The customer's Cancel / Return Item request: POST return_request `{ ORDER_NUMBER, PRODUCT_ID, REASON_ID,
-   * RETURN_DESCRIPTION }` (the access token identifies the customer). Emits the request as the API created it.
+   * The customer's Cancel / Return Item request: POST return_request as multipart FormData, with each image under
+   * RETURN_IMAGES. The browser supplies the multipart boundary; the access token identifies the customer.
    */
   // CHANGED (new)
   // CHANGED: the backend contract's full body (RETURN_OPTION, PRODUCT_ID, VARIANT_ID, SELLER_ID, PICKUP_ADDRESS_ID).
-  createReturnRequest(payload: ReturnRequestInsert): Observable<ReturnRequestResult> {
-    const problem = returnRequestProblem(payload);
+  createReturnRequest(payload: ReturnRequestInsert, images: readonly File[]): Observable<ReturnRequestResult> {
+    const problem = returnRequestProblem(payload, images);
     if (problem) return throwError(() => new RangeError(problem));
-    // CHANGED: with ORDER_ID and REFUND_METHOD, in the backend contract's order.
-    const body: ReturnRequestInsert = {
-      ORDER_NUMBER: payload.ORDER_NUMBER.trim(),
-      ORDER_ID: payload.ORDER_ID,
-      REASON_ID: payload.REASON_ID,
-      RETURN_DESCRIPTION: payload.RETURN_DESCRIPTION.trim(),
-      RETURN_OPTION: payload.RETURN_OPTION,
-      PRODUCT_ID: payload.PRODUCT_ID,
-      VARIANT_ID: payload.VARIANT_ID,
-      SELLER_ID: payload.SELLER_ID,
-      PICKUP_ADDRESS_ID: payload.PICKUP_ADDRESS_ID,
-      REFUND_METHOD: payload.REFUND_METHOD,
-    };
+    const body = new FormData();
+    body.append('ORDER_NUMBER', payload.ORDER_NUMBER.trim());
+    body.append('ORDER_ID', String(payload.ORDER_ID));
+    body.append('REASON_ID', String(payload.REASON_ID));
+    body.append('RETURN_DESCRIPTION', payload.RETURN_DESCRIPTION.trim());
+    body.append('RETURN_OPTION', String(payload.RETURN_OPTION));
+    body.append('REFUND_METHOD', payload.REFUND_METHOD === null ? '' : String(payload.REFUND_METHOD));
+    body.append('PRODUCT_ID', String(payload.PRODUCT_ID));
+    body.append('VARIANT_ID', payload.VARIANT_ID === null ? '' : String(payload.VARIANT_ID));
+    body.append('SELLER_ID', String(payload.SELLER_ID));
+    body.append('PICKUP_ADDRESS_ID', String(payload.PICKUP_ADDRESS_ID));
+    for (const image of images) body.append('RETURN_IMAGES', image, image.name);
     return this.api
       .post<unknown>(API_ENDPOINTS.returnRequests.insert, body)
       .pipe(map(mapReturnRequestInsertResponse));

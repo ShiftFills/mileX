@@ -277,10 +277,9 @@ describe('ReturnRequest', () => {
     expect(root.querySelector('tbody')?.textContent).toContain(
       'ORDF0F7C67DDF4611F197100AFFFC1C7849',
     );
-    // CHANGED: the Return Type and Requested On columns; the photos are in the details dialog. No row selection column
-    // (and no checkboxes), and no Return ID column.
+    // The Return Images column is shared by Admin and Seller. No row selection column (and no checkboxes).
     expect(Array.from(root.querySelectorAll('thead th'), (th) => th.textContent?.trim())).toEqual([
-      'Order No', 'Product', 'Seller', 'Quantity', 'Return Type', 'Return Reason', 'Pickup Address',
+      'Order No', 'Product', 'Seller', 'Quantity', 'Return Type', 'Return Reason', 'Return Images', 'Pickup Address',
       'Return Status', 'Requested On', 'Actions',
     ]);
     expect(root.querySelector('.admin-list-table app-checkbox, .admin-list-table input[type="checkbox"]')).toBeNull();
@@ -304,7 +303,8 @@ describe('ReturnRequest', () => {
     // Return Status options (read once).
     expect(orderService.getShippingStatuses).toHaveBeenCalledOnce();
     expect(root.querySelector('tbody app-badge')?.textContent?.trim()).toBe('Return/Refund');
-    expect(root.querySelector('.return-images__item')).toBeNull();
+    expect(root.querySelectorAll('.return-image-thumbnail')).toHaveLength(4);
+    expect(root.querySelectorAll('.return-image-thumbnail img')).toHaveLength(4);
     // Created date uses the project's 'dd MMM y' format (day depends on the test machine's zone).
     expect(root.querySelector('.return-date')?.textContent).toMatch(/^\d{2} Nov 2026$/);
   });
@@ -330,12 +330,13 @@ describe('ReturnRequest', () => {
     expect(rows[0].textContent).toContain('Pending');
     expect(rows[1].textContent).toContain('Approved');
     await openActions(1);
-    expect(actionButton('Approve').disabled).toBe(true);
-    expect(actionButton('Reject').disabled).toBe(false);
+    expect(dialog()?.querySelector('.return-actions-dialog__approve')).toBeNull();
+    expect(dialog()?.querySelector('.return-actions-dialog__reject')).toBeNull();
+    expect(actionButton('Save Status').disabled).toBe(false);
     await clickAction('Cancel');
     await openActions(0);
-    expect(actionButton('Approve').disabled).toBe(false);
-    expect(actionButton('Reject').disabled).toBe(false);
+    expect(dialog()?.querySelector('.return-actions-dialog__approve')).not.toBeNull();
+    expect(dialog()?.querySelector('.return-actions-dialog__reject')).not.toBeNull();
   });
 
   it('renders a row whose optional fields are all null without errors', async () => {
@@ -372,6 +373,20 @@ describe('ReturnRequest', () => {
     expect(row.querySelector('button[aria-label^="Manage return"]')?.getAttribute('aria-label')).toBe('Manage return #9');
     expect(row.querySelector('.return-date')?.textContent?.trim()).toBe('—');
     expect(row.textContent).toContain('—');
+    expect(row.querySelector('td:nth-child(7)')?.textContent?.trim()).toBe('—');
+  });
+
+  it('opens a larger preview for a return image thumbnail', async () => {
+    await renderScreen();
+
+    root.querySelector<HTMLButtonElement>('.return-image-thumbnail')!.click();
+    await settle();
+
+    expect(root.querySelector('.return-image-preview img')?.getAttribute('src')).toBe('image-1.jpg');
+    expect(root.querySelector('.return-image-preview')?.getAttribute('aria-modal')).toBe('true');
+    root.querySelector<HTMLButtonElement>('[aria-label="Close image preview"]')!.click();
+    await settle();
+    expect(root.querySelector('.return-image-preview')).toBeNull();
   });
 
   it('shows API-provided status and reason labels and sends their IDs when changed', async () => {
@@ -630,6 +645,20 @@ describe('ReturnRequest', () => {
 
   // ---- CHANGED (new): the actions dialog: Return Status (shipping statuses), Approve, Reject, Save Status ----
 
+  it('shows return image thumbnails in Manage Return and opens their preview', async () => {
+    await renderScreen();
+    await openActions();
+
+    expect(dialog()?.querySelectorAll('.return-image-thumbnail')).toHaveLength(4);
+    dialog()?.querySelector<HTMLButtonElement>('.return-image-thumbnail')!.click();
+    await settle();
+
+    expect(root.querySelector('.return-image-preview img')?.getAttribute('src')).toBe('image-1.jpg');
+    root.querySelector<HTMLButtonElement>('[aria-label="Close image preview"]')!.click();
+    await settle();
+    expect(dialog()).not.toBeNull();
+  });
+
   it('approves with the Return Status picked: { RETURN_ID, RETURN_STATUS: SHIPPING_STATUS_ID, ACTION: APPROVED }', async () => {
     orderService.getReturnRequests
       .mockReturnValueOnce(of({ requests: [makeReturnRequest()], totalRecords: 25 }))
@@ -662,10 +691,11 @@ describe('ReturnRequest', () => {
     expect(orderService.getReturnRequestCounts).toHaveBeenCalledTimes(2);
     expect(root.querySelector('tbody tr')?.textContent).toContain('Approved');
 
-    // Approved now: not approved again.
+    // Approved now: decision actions are hidden and the status-only action remains available.
     await openActions();
-    expect(actionButton('Approve').disabled).toBe(true);
-    expect(actionButton('Reject').disabled).toBe(false);
+    expect(dialog()?.querySelector('.return-actions-dialog__approve')).toBeNull();
+    expect(dialog()?.querySelector('.return-actions-dialog__reject')).toBeNull();
+    expect(actionButton('Save Status').disabled).toBe(false);
     expect(text(dialog()?.querySelector('.return-actions-dialog__hint'))).toBe('This request is already approved, so it cannot be approved again.');
   });
 
@@ -683,18 +713,22 @@ describe('ReturnRequest', () => {
     expect(toast.showError).toHaveBeenCalledWith('Listing unavailable');
     expect(root.querySelector('tbody tr')?.textContent).toContain('Rejected');
 
-    // Rejected now: Reject is not offered again (no duplicate rejection), Approve still is.
+    // Rejected now: no decision buttons are offered again.
     await openActions();
-    expect(actionButton('Reject').disabled).toBe(true);
-    expect(actionButton('Approve').disabled).toBe(false);
-    actionButton('Reject').click();
-    await settle();
+    expect(dialog()?.querySelector('.return-actions-dialog__approve')).toBeNull();
+    expect(dialog()?.querySelector('.return-actions-dialog__reject')).toBeNull();
+    expect(actionButton('Save Status').disabled).toBe(false);
     expect(orderService.reviewReturnRequest).toHaveBeenCalledOnce();
   });
 
-  it('updates the status only with Save Status: ACTION null, never APPROVED or REJECTED', async () => {
+  it('updates a non-pending request status only with Save Status: ACTION null', async () => {
+    orderService.getReturnRequests.mockReturnValue(of({
+      requests: [makeReturnRequest({ status: 'APPROVED' })],
+      totalRecords: 25,
+    }));
     await renderScreen();
     await openActions();
+    expect(actionButton('Save Status').disabled).toBe(false);
     await pickActionStatus('Return/Replace');
     await clickAction('Save Status');
 
@@ -702,20 +736,21 @@ describe('ReturnRequest', () => {
     expect(orderService.reviewReturnRequest).toHaveBeenCalledWith({ RETURN_ID: 2, RETURN_STATUS: 27, ACTION: null });
     expect(toast.showSuccess).toHaveBeenCalledWith('Return request updated successfully.');
     expect(dialog()).toBeNull();
-    // No decision was made, so the row keeps the status the listing reports.
+    // No decision was made, so the row retains the status from its refreshed listing.
     expect(orderService.getReturnRequests).toHaveBeenCalledTimes(2);
-    expect(root.querySelector('tbody tr')?.textContent).toContain('Pending');
+    expect(root.querySelector('tbody tr')?.textContent).toContain('Approved');
   });
 
-  it('requires a Return Status before Approve, Reject or Save Status sends anything', async () => {
+  it('requires a Return Status before Approve or Reject, while Save Status stays disabled for pending requests', async () => {
     await renderScreen();
     await openActions();
 
-    for (const label of ['Approve', 'Reject', 'Save Status']) {
+    for (const label of ['Approve', 'Reject']) {
       await clickAction(label);
       expect(text(dialog()?.querySelector('#action-return-status-error')), label).toBe('Select a return status to continue.');
       expect(root.querySelector('#action-return-status')?.getAttribute('aria-invalid'), label).toBe('true');
     }
+    expect(actionButton('Save Status').disabled).toBe(true);
     expect(orderService.reviewReturnRequest).not.toHaveBeenCalled();
     expect(dialog()).not.toBeNull();
 
@@ -723,26 +758,50 @@ describe('ReturnRequest', () => {
     expect(dialog()?.querySelector('#action-return-status-error')).toBeNull();
   });
 
-  it('disables Approve for an approved request and Reject for a rejected one, from the listing\'s status', async () => {
+  it('shows decision buttons only for pending requests and enables Save Status for every other status', async () => {
     orderService.getReturnRequests.mockReturnValue(of({
       requests: [
+        makeReturnRequest({ returnId: 4, status: 'PENDING' }),
         makeReturnRequest({ returnId: 5, status: 'APPROVED' }),
-        makeReturnRequest({ returnId: 6, status: 'Rejected' }),
-        makeReturnRequest({ returnId: 7, status: 'IN TRANSIT' }),
+        makeReturnRequest({ returnId: 6, status: 'REJECTED' }),
+        makeReturnRequest({ returnId: 7, status: 'AMOUNT CREDITED' }),
+        makeReturnRequest({ returnId: 8, status: 'RETURNED' }),
       ],
-      totalRecords: 3,
+      totalRecords: 5,
     }));
     await renderScreen();
-    const states = async (index: number): Promise<[boolean, boolean]> => {
+    const states = async (index: number): Promise<[boolean, boolean, boolean]> => {
       await openActions(index);
-      const result: [boolean, boolean] = [actionButton('Approve').disabled, actionButton('Reject').disabled];
+      const result: [boolean, boolean, boolean] = [
+        !!dialog()?.querySelector('.return-actions-dialog__approve'),
+        !!dialog()?.querySelector('.return-actions-dialog__reject'),
+        actionButton('Save Status').disabled,
+      ];
       await clickAction('Cancel');
       return result;
     };
 
-    expect(await states(0)).toEqual([true, false]);
-    expect(await states(1)).toEqual([false, true]);
-    expect(await states(2)).toEqual([false, false]);
+    expect(await states(0)).toEqual([true, true, true]);
+    for (const index of [1, 2, 3, 4]) expect(await states(index)).toEqual([false, false, false]);
+  });
+
+  it('enables Save Status for a non-pending request and still requires a selected status before saving', async () => {
+    orderService.getReturnRequests.mockReturnValue(of({
+      requests: [makeReturnRequest({ status: 'RETURNED' })],
+      totalRecords: 1,
+    }));
+    await renderScreen();
+    await openActions();
+
+    expect(actionButton('Save Status').disabled).toBe(false);
+    await clickAction('Save Status');
+    expect(text(dialog()?.querySelector('#action-return-status-error'))).toBe('Select a return status to continue.');
+    expect(orderService.reviewReturnRequest).not.toHaveBeenCalled();
+
+    await pickActionStatus('Return/Replace');
+    expect(actionButton('Save Status').disabled).toBe(false);
+    await clickAction('Save Status');
+    expect(orderService.reviewReturnRequest).toHaveBeenCalledWith({ RETURN_ID: 2, RETURN_STATUS: 27, ACTION: null });
   });
 
   it('shows the update in progress, sends it once and keeps the dialog open until it ends', async () => {
@@ -778,6 +837,10 @@ describe('ReturnRequest', () => {
   });
 
   it('keeps the dialog open with the reason when the update fails, and lets the admin try again', async () => {
+    orderService.getReturnRequests.mockReturnValue(of({
+      requests: [makeReturnRequest({ status: 'APPROVED' })],
+      totalRecords: 1,
+    }));
     orderService.reviewReturnRequest.mockReturnValueOnce(throwError(() => new Error('Return request is closed')));
     await renderScreen();
     await openActions();
@@ -1234,7 +1297,7 @@ describe('ReturnRequest', () => {
     });
   });
 
-  // CHANGED: the widths without the selection column; together they take the whole table.
+  // The return images column fits alongside the existing columns.
   it('keeps the table widths and centered status and quantity columns', async () => {
     await renderScreen();
 
@@ -1250,9 +1313,8 @@ describe('ReturnRequest', () => {
     );
 
     expect(root.querySelector('.table-scroll')).toBeTruthy();
-    // CHANGED: wider now that the Return ID column is removed.
-    expect(pickupAddress?.style.getPropertyValue('--column-width')).toBe('14%');
-    expect(returnStatus?.style.getPropertyValue('--column-width')).toBe('10%');
+    expect(pickupAddress?.style.getPropertyValue('--column-width')).toBe('12%');
+    expect(returnStatus?.style.getPropertyValue('--column-width')).toBe('9%');
     const totalWidth = headers.reduce((sum, header) => sum + parseFloat(header.style.getPropertyValue('--column-width')), 0);
     expect(totalWidth).toBe(100);
     expect(returnStatus?.style.textAlign).toBe('center');

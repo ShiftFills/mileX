@@ -4,9 +4,17 @@ import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { API_BASE_URL, S3_API_BASE_URL } from '../config/api.config';
 import { AuthService } from '../services/auth.service';
 
+const PUBLIC_GET_ENDPOINTS = [
+  API_ENDPOINTS.deals.get,
+  API_ENDPOINTS.productLookups.categories,
+  API_ENDPOINTS.bannerManagement.active,
+  API_ENDPOINTS.productVariants.images.get,
+];
+
 /**
  * Attaches the bearer token to requests that go to our own API, except login, the token refresh
- * (which is authenticated by the refresh-token cookie, not by the expired access token) and the S3 file API.
+ * (which is authenticated by the refresh-token cookie, not by the expired access token), public GET routes, and the
+ * S3 file API.
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const token = inject(AuthService).token();
@@ -23,8 +31,20 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const isS3Call = [API_ENDPOINTS.s3Images.upload, API_ENDPOINTS.s3Images.image]
     .map((path) => `${s3BaseUrl}/${path}`)
     .some((url) => req.url === url || req.url.startsWith(`${url}/`));
+  const isPublicCall =
+    req.method === 'GET' &&
+    PUBLIC_GET_ENDPOINTS.some((path) => {
+      const url = `${baseUrl}/${path}`;
+      return req.url === url || req.url.startsWith(`${url}?`);
+    });
 
-  return token && isApiCall && !isS3Call && req.url !== loginUrl && req.url !== refreshUrl && req.url !== logoutUrl
+  return token &&
+    isApiCall &&
+    !isPublicCall &&
+    !isS3Call &&
+    req.url !== loginUrl &&
+    req.url !== refreshUrl &&
+    req.url !== logoutUrl
     ? next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }))
     : next(req);
 };

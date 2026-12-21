@@ -29,7 +29,13 @@ async function startBackend() {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
-      requests.push({ method: req.method, url: req.url, body, cookie: req.headers.cookie ?? null });
+      requests.push({
+        method: req.method,
+        url: req.url,
+        body,
+        cookie: req.headers.cookie ?? null,
+        authTabHeader: req.headers['x-milex-auth-tab'] ?? null,
+      });
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Set-Cookie': 'refreshToken=rt-1; Path=/api/user; HttpOnly; SameSite=Lax',
@@ -119,13 +125,77 @@ test('serve-milex passes a login to the backend once (no loop), with only the ba
 
   assert.equal(login.status, 200);
   assert.deepEqual(backend.requests, [
-    { method: 'POST', url: '/api/user/login', body: '{"USER_NAME":"a","PASSWORD":"b"}', cookie: 'refreshToken=rt-0' },
+    {
+      method: 'POST', url: '/api/user/login', body: '{"USER_NAME":"a","PASSWORD":"b"}',
+      cookie: 'refreshToken=rt-0', authTabHeader: null,
+    },
   ]);
   assert.deepEqual(login.headers['set-cookie'], ['refreshToken=rt-1; Path=/api/user; HttpOnly; SameSite=Lax']);
 
   // A request with no backend cookie reaches it with no Cookie header at all.
   await request(port, { method: 'POST', path: '/api/user/refresh', headers: { Cookie: 'other_app=1' } });
   assert.equal(backend.requests[1].cookie, null);
+});
+
+test('serve-milex isolates refresh cookies by tab for login, refresh, and logout', async (t) => {
+  const backend = await startBackend();
+  const port = await freePort();
+  const serve = await startServe(buildFolder(), port, backend.origin);
+  t.after(() => { serve.stop(); backend.close(); });
+
+  const tabA = 'customerTab0001';
+  const tabB = 'customerTab0002';
+  const loginA = await request(port, {
+    method: 'POST',
+    path: '/api/user/login',
+    headers: { 'X-Milex-Auth-Tab': tabA, Cookie: 'other_app=1; refreshToken=legacy' },
+    body: '{}',
+  });
+  const loginB = await request(port, {
+    method: 'POST',
+    path: '/api/user/login',
+    headers: { 'X-Milex-Auth-Tab': tabB, Cookie: 'other_app=1; refreshToken=legacy' },
+    body: '{}',
+  });
+
+  assert.equal(backend.requests[0].cookie, null, 'unscoped refresh cookies are not forwarded');
+  assert.equal(backend.requests[1].cookie, null, 'a second tab cannot use an unscoped refresh cookie');
+  assert.equal(backend.requests[0].authTabHeader, null, 'the tab identifier is consumed by the local proxy');
+  assert.equal(backend.requests[1].authTabHeader, null);
+  assert.match(loginA.headers['set-cookie'][0], new RegExp(`^refreshToken__tab_${tabA}=`));
+  assert.match(loginB.headers['set-cookie'][0], new RegExp(`^refreshToken__tab_${tabB}=`));
+
+  const bothTabCookies =
+    `refreshToken__tab_${tabA}=refresh-a; refreshToken__tab_${tabB}=refresh-b; refreshToken=legacy; other_app=1`;
+  await request(port, {
+    method: 'POST',
+    path: '/api/user/refresh',
+    headers: { 'X-Milex-Auth-Tab': tabA, Cookie: bothTabCookies },
+    body: '{}',
+  });
+  await request(port, {
+    method: 'POST',
+    path: '/api/user/refresh',
+    headers: { 'X-Milex-Auth-Tab': tabB, Cookie: bothTabCookies },
+    body: '{}',
+  });
+  const logoutA = await request(port, {
+    method: 'POST',
+    path: '/api/user/logout',
+    headers: { 'X-Milex-Auth-Tab': tabA, Cookie: bothTabCookies },
+    body: '{}',
+  });
+
+  assert.equal(backend.requests[2].cookie, 'refreshToken=refresh-a');
+  assert.equal(backend.requests[3].cookie, 'refreshToken=refresh-b');
+  assert.equal(backend.requests[4].cookie, 'refreshToken=refresh-a');
+  assert.match(logoutA.headers['set-cookie'][0], new RegExp(`^refreshToken__tab_${tabA}=`));
+  assert.match((await request(port, {
+    method: 'POST',
+    path: '/api/user/refresh',
+    headers: { 'X-Milex-Auth-Tab': tabB, Cookie: bothTabCookies },
+    body: '{}',
+  })).headers['set-cookie'][0], new RegExp(`^refreshToken__tab_${tabB}=`));
 });
 
 test('serve-milex serves the build, the app for page paths, and 404 for a missing file', async (t) => {

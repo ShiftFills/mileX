@@ -5,21 +5,14 @@ export const STORAGE_KEYS = {
   addresses: 'milex.addresses',
   selectedAddress: 'milex.selectedAddress',
   wishlist: 'milex.wishlist',
-  // CHANGED (new): a guest's Buy Now (product, option, quantity), kept while they sign in.
-  // CHANGED: or their Add to Cart (its `action` says which).
+  // Tab-scoped pending Buy Now / Add to Cart action, kept while this tab signs in.
   buyNow: 'milex.buyNow',
-  // CHANGED (new): a guest's cart rows (product, variant, size, quantity, price), kept until they sign in and Proceed
-  // to Checkout moves them into their cart.
+  // Tab-scoped guest cart rows (product, variant, size, quantity, price).
   guestCart: 'milex.guestCart',
-  // CHANGED (new): the image each of a customer's cart lines shows (the Product View image they added it with), by
-  // customer, product, variant and size. Kept across sign-outs (it has no personal details; the cart itself is read
-  // from the server again).
+  // Tab-scoped image choice for each cart line.
   cartImages: 'milex.cartImages',
-  // CHANGED (new): the key of this tab's login (AUTH_TAB_HEADER; one per account) for its refresh cookie, where the auth
-  // API keeps one per account (AUTH_TAB_COOKIES). Tab-scoped (sessionStorage), replaced at every login, removed at
-  // sign-out. Not a secret: the refresh token itself stays in the HttpOnly cookie.
+  // This tab's random auth-cookie namespace. Tab-scoped (sessionStorage), replaced at login, removed at sign-out.
   authTab: 'milex.authTab',
-  // CHANGED (new): which tab is renewing the access token, so the tabs of a plain-http page (no Web Locks) renew one
-  // after another (AuthService). Shared by the tabs (localStorage), held only during one refresh; no personal details.
+  // Base key for per-tab refresh leases (AuthService appends the tab ID).
   refreshLease: 'milex.refreshLease',
 } as const;

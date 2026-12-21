@@ -3,13 +3,14 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { APP_ROUTES } from '../constants/app-routes';
+import { API_ENDPOINTS } from '../constants/api-endpoints';
 import { STORAGE_KEYS } from '../constants/storage-keys';
 import { API_BASE_URL, AUTH_API_BASE_URL, AUTH_TAB_COOKIES, AUTH_TAB_HEADER } from '../config/api.config';
 import { authInterceptor } from '../interceptors/auth.interceptor';
 import { SESSION_ACCOUNT_SWITCHED_MESSAGE, errorInterceptor } from '../interceptors/error.interceptor';
 import { ApiService } from './api.service';
 import {
-  AuthService, AuthSessionEvent, CustomerRegistrationPayload, REFRESH_LEASE_MS, REFRESH_LEASE_POLL_MS,
+  AuthService, AuthSessionEvent, CustomerRegistrationPayload, REFRESH_LEASE_MS,
   REMEMBERED_LOGIN_DAYS, SESSION_RESUME_COOKIE,
 } from './auth.service';
 
@@ -444,6 +445,28 @@ describe('AuthService', () => {
     }
   });
 
+  it('does not attach the stored access token to documented public GET endpoints', () => {
+    service.setSession(
+      { id: '8', email: '', firstName: 'dhiya_seller', lastName: '' },
+      tokenFor(8),
+    );
+    const api = TestBed.inject(ApiService);
+    const publicPaths = [
+      API_ENDPOINTS.deals.get,
+      API_ENDPOINTS.productLookups.categories,
+      API_ENDPOINTS.bannerManagement.active,
+      API_ENDPOINTS.productVariants.images.get,
+    ];
+
+    for (const path of publicPaths) api.get(path).subscribe();
+
+    for (const path of publicPaths) {
+      const request = http.expectOne(`${API}/${path}`);
+      expect(request.request.headers.has('Authorization')).toBe(false);
+      request.flush({});
+    }
+  });
+
   it('rejects unsuccessful or incomplete login responses without storing a session', () => {
     let failure: unknown;
     service.login('wrong-user', 'wrong-password').subscribe({
@@ -461,30 +484,29 @@ describe('AuthService', () => {
 
   describe('session cleanup', () => {
     function storePersonalData(): void {
-      localStorage.setItem(STORAGE_KEYS.cart, '[{"product":{"id":"1"}}]');
-      localStorage.setItem(STORAGE_KEYS.wishlist, '["1"]');
-      localStorage.setItem(STORAGE_KEYS.addresses, '[]');
-      localStorage.setItem(STORAGE_KEYS.selectedAddress, '"4"');
+      sessionStorage.setItem(STORAGE_KEYS.cart, '[{"product":{"id":"1"}}]');
+      sessionStorage.setItem(STORAGE_KEYS.wishlist, '["1"]');
+      sessionStorage.setItem(STORAGE_KEYS.addresses, '[]');
+      sessionStorage.setItem(STORAGE_KEYS.selectedAddress, '"4"');
     }
 
     function personalDataKeys(): (string | null)[] {
       return [
-        localStorage.getItem(STORAGE_KEYS.cart),
-        localStorage.getItem(STORAGE_KEYS.wishlist),
-        localStorage.getItem(STORAGE_KEYS.addresses),
-        localStorage.getItem(STORAGE_KEYS.selectedAddress),
+        sessionStorage.getItem(STORAGE_KEYS.cart),
+        sessionStorage.getItem(STORAGE_KEYS.wishlist),
+        sessionStorage.getItem(STORAGE_KEYS.addresses),
+        sessionStorage.getItem(STORAGE_KEYS.selectedAddress),
       ];
     }
 
-    // CHANGED: the cart stays on this device (CartService keeps it as the guest's cart); the rest is cleared.
-    it('clears the session, every ID and the stored wishlist and addresses on logout, but keeps the cart', () => {
+    it('clears this tab’s session data on logout, but keeps this tab’s cart', () => {
       service.setSession(
         { id: '3', email: '', firstName: 'pooja123', lastName: '', userType: 'CUSTOMER', userTypeId: 2 },
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1 }),
       );
       storePersonalData();
-      localStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
-      localStorage.setItem(STORAGE_KEYS.buyNow, '{"action":"buy"}');
+      sessionStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
+      sessionStorage.setItem(STORAGE_KEYS.buyNow, '{"action":"buy"}');
 
       service.clearSession();
 
@@ -500,8 +522,8 @@ describe('AuthService', () => {
       expect(sessionStorage.getItem(STORAGE_KEYS.user)).toBeNull();
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
       expect(personalDataKeys()).toEqual(['[{"product":{"id":"1"}}]', null, null, null]);
-      expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBe('[{"product":{"id":"2"}}]');
-      expect(localStorage.getItem(STORAGE_KEYS.buyNow)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.guestCart)).toBe('[{"product":{"id":"2"}}]');
+      expect(sessionStorage.getItem(STORAGE_KEYS.buyNow)).toBeNull();
     });
 
     // CHANGED: the cart (and a guest's cart) too.
@@ -511,7 +533,7 @@ describe('AuthService', () => {
         tokenWithClaims({ USER_ID: 3, CUSTOMER_ID: 1 }),
       );
       storePersonalData();
-      localStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
+      sessionStorage.setItem(STORAGE_KEYS.guestCart, '[{"product":{"id":"2"}}]');
 
       service.setSession(
         { id: '9', email: '', firstName: 'ravi', lastName: '', userType: 'CUSTOMER' },
@@ -521,7 +543,7 @@ describe('AuthService', () => {
       expect(service.userId()).toBe(9);
       expect(service.customerId()).toBe(4);
       expect(personalDataKeys()).toEqual([null, null, null, null]);
-      expect(localStorage.getItem(STORAGE_KEYS.guestCart)).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.guestCart)).toBeNull();
     });
 
     it('keeps the stored data when the same account signs in again', () => {
@@ -561,7 +583,7 @@ describe('AuthService', () => {
         { id: '8', email: '', firstName: 'dhiya_seller', lastName: '' },
         tokenFor(8),
       );
-      localStorage.setItem(STORAGE_KEYS.cart, '[]');
+      sessionStorage.setItem(STORAGE_KEYS.cart, '[]');
       let failure: unknown;
       TestBed.inject(ApiService).get('/protected').subscribe({
         error: (error: unknown) => (failure = error),
@@ -579,8 +601,7 @@ describe('AuthService', () => {
       expect(service.user()).toBeNull();
       expect(sessionStorage.getItem(STORAGE_KEYS.user)).toBeNull();
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
-      // CHANGED: the cart stays on this device, as at logout.
-      expect(localStorage.getItem(STORAGE_KEYS.cart)).toBe('[]');
+      expect(sessionStorage.getItem(STORAGE_KEYS.cart)).toBe('[]');
     });
   });
 
@@ -923,107 +944,28 @@ describe('AuthService', () => {
       http.expectNone(REFRESH_URL);
     });
 
-    // CHANGED (new): plain http (the live site) has no Web Locks, so tabs renew one after another through a lease in
-    // localStorage; otherwise two tabs could send the same refresh cookie at once.
-    describe('one refresh at a time across tabs without Web Locks (refresh lease)', () => {
-      const lease = (): unknown => JSON.parse(localStorage.getItem(STORAGE_KEYS.refreshLease) ?? 'null');
-      const holdLease = (until = Date.now() + REFRESH_LEASE_MS): void =>
-        localStorage.setItem(STORAGE_KEYS.refreshLease, JSON.stringify({ owner: 'another-tab', until }));
+    describe('tab-scoped refresh coordination', () => {
+      const tabLeaseKey = (): string =>
+        `${STORAGE_KEYS.refreshLease}.${JSON.parse(sessionStorage.getItem(STORAGE_KEYS.authTab) ?? '""') as string}`;
 
-      afterEach(() => vi.useRealTimers());
-
-      it('holds the lease while it renews and lets it go afterwards, also when the refresh fails', () => {
+      it('holds and releases a lease scoped to this tab', () => {
         expect(navigator.locks).toBeUndefined();
         service.refreshAccessToken().subscribe();
         const refresh = http.expectOne(REFRESH_URL);
-        expect(lease()).toEqual({ owner: expect.any(String), until: expect.any(Number) });
+        expect(localStorage.getItem(tabLeaseKey())).toContain('"owner"');
         refresh.flush(refreshResponse());
-        expect(lease()).toBeNull();
+        expect(localStorage.getItem(tabLeaseKey())).toBeNull();
+      });
+
+      it('does not wait on another tab’s legacy shared lease', () => {
+        localStorage.setItem(
+          STORAGE_KEYS.refreshLease,
+          JSON.stringify({ owner: 'another-tab', until: Date.now() + REFRESH_LEASE_MS }),
+        );
+        service.refreshAccessToken().subscribe();
+        http.expectOne(REFRESH_URL).flush(refreshResponse());
         expect(service.token()).toBe(NEW_TOKEN);
-
-        service.refreshAccessToken().subscribe({ error: () => undefined });
-        http.expectOne(REFRESH_URL).error(new ProgressEvent('error'));
-        expect(lease()).toBeNull();
-      });
-
-      it('waits while another tab renews, then uses the token that tab got instead of sending its own', () => {
-        vi.useFakeTimers();
-        holdLease();
-        let token: string | undefined;
-        service.refreshAccessToken().subscribe((value) => (token = value));
-
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 5);
-        http.expectNone(REFRESH_URL);
-        // The other tab's new token arrives (SessionKeeperService), then its lease goes.
-        expect(service.adoptRenewedToken(service.identity()!, NEW_TOKEN)).toBe(true);
-        localStorage.removeItem(STORAGE_KEYS.refreshLease);
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
-
-        http.expectNone(REFRESH_URL);
-        expect(token).toBe(NEW_TOKEN);
-        expect(lease()).toBeNull();
-      });
-
-      it('waits while another tab renews, then sends its own refresh (with the cookie that tab left)', () => {
-        vi.useFakeTimers();
-        holdLease();
-        let token: string | undefined;
-        service.refreshAccessToken().subscribe((value) => (token = value));
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 3);
-        http.expectNone(REFRESH_URL);
-
-        localStorage.removeItem(STORAGE_KEYS.refreshLease);
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
-        http.expectOne(REFRESH_URL).flush(refreshResponse());
-
-        expect(token).toBe(NEW_TOKEN);
-        expect(lease()).toBeNull();
-      });
-
-      it('does not wait for a lease that lapsed (a tab closed during its refresh), nor longer than the lease lasts', () => {
-        holdLease(Date.now() - 1);
-        service.refreshAccessToken().subscribe();
-        http.expectOne(REFRESH_URL).flush(refreshResponse());
-
-        vi.useFakeTimers();
-        holdLease();
-        service.refreshAccessToken().subscribe();
-        vi.advanceTimersByTime(REFRESH_LEASE_MS - REFRESH_LEASE_POLL_MS);
-        http.expectNone(REFRESH_URL);
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 2);
-        http.expectOne(REFRESH_URL).flush(refreshResponse(tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 3 })));
-      });
-
-      it('renews at once where localStorage cannot keep the lease', () => {
-        const setItem = Storage.prototype.setItem;
-        const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-          if (key === STORAGE_KEYS.refreshLease) throw new DOMException('Quota exceeded', 'QuotaExceededError');
-          setItem.call(this, key, value);
-        });
-        try {
-          service.refreshAccessToken().subscribe();
-          http.expectOne(REFRESH_URL).flush(refreshResponse());
-          expect(service.token()).toBe(NEW_TOKEN);
-        } finally {
-          spy.mockRestore();
-        }
-      });
-
-      it('makes a resumed login wait for another tab\'s refresh too', () => {
-        vi.useFakeTimers();
-        service.clearSession();
-        document.cookie = `${SESSION_RESUME_COOKIE}=session.; Path=/`;
-        holdLease();
-        let resumed: boolean | undefined;
-        service.restoreSession().subscribe((value) => (resumed = value));
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS * 2);
-        http.expectNone(REFRESH_URL);
-
-        localStorage.removeItem(STORAGE_KEYS.refreshLease);
-        vi.advanceTimersByTime(REFRESH_LEASE_POLL_MS);
-        http.expectOne(REFRESH_URL).flush(refreshResponse());
-        expect(resumed).toBe(true);
-        document.cookie = `${SESSION_RESUME_COOKIE}=; Path=/; Max-Age=0`;
+        expect(localStorage.getItem(STORAGE_KEYS.refreshLease)).not.toBeNull();
       });
     });
 
@@ -1035,7 +977,7 @@ describe('AuthService', () => {
           Array.from({ length: storage.length }, (_, index) => storage.getItem(storage.key(index) ?? '') ?? ''),
         );
 
-      it('is never stored, and refresh and logout send an empty body (the cookie carries it)', () => {
+      it('is never stored, and refresh uses only the cookie when per-tab logout is unavailable', () => {
         service.clearSession();
         loginWith({
           success: true, USER_ID: 60, USER_NAME: 'rahul_ocean', USER_TYPE: 'SELLER', USER_TYPE_ID: 1, SELLER_ID: 24,
@@ -1055,9 +997,7 @@ describe('AuthService', () => {
         expect(storedValues().some((value) => value.includes('rt-'))).toBe(false);
 
         service.logout();
-        const logout = http.expectOne(`${AUTH_API}/user/logout`);
-        expect(logout.request.body).toBeNull();
-        logout.flush({ success: true });
+        http.expectNone(`${AUTH_API}/user/logout`);
       });
     });
   });
@@ -1119,20 +1059,21 @@ describe('AuthService', () => {
       return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
     }
 
-    it('names each login by its account, stores the key for this tab, and sends it with the refresh', () => {
+    it('keeps one cookie key per tab across logins and uses a separate key in another tab', () => {
       configureWith(SAME_ORIGIN_AUTH, true);
       const seller = signIn(SAME_ORIGIN_AUTH).tabHeader;
-      expect(seller).toMatch(/^[0-9a-f]{16}$/);
+      expect(seller).toMatch(/^[0-9a-f]{32}$/);
       expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBe(JSON.stringify(seller));
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(seller);
 
-      // The same account again (in this tab or another; any case, spaces trimmed): the same cookie, so a newer login or
-      // renewal of it never leaves another of its tabs with an older refresh token.
+      // Another login in this tab keeps the same cookie namespace.
       expect(signIn(SAME_ORIGIN_AUTH, '  Rahul_Ocean ').tabHeader).toBe(seller);
 
-      // Another account gets a cookie of its own, so the Seller's tabs keep theirs.
+      // A separate tab has separate sessionStorage and therefore gets its own cookie namespace.
+      sessionStorage.clear();
+      configureWith(SAME_ORIGIN_AUTH, true);
       const admin = signIn(SAME_ORIGIN_AUTH, 'Shilpa123', ADMIN_LOGIN).tabHeader;
-      expect(admin).toMatch(/^[0-9a-f]{16}$/);
+      expect(admin).toMatch(/^[0-9a-f]{32}$/);
       expect(admin).not.toBe(seller);
       expect(refreshTabHeader(SAME_ORIGIN_AUTH, ADMIN_LOGIN)).toBe(admin);
 
@@ -1148,12 +1089,12 @@ describe('AuthService', () => {
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
     });
 
-    // CHANGED: a cross-origin auth URL gets the key too when per-account cookies are on (the backend, once it does what
-    // the proxy does); was never sent there.
-    it('sends the key to the backend directly when per-account cookies are on, and no key when they are off', () => {
+    // CHANGED: a cross-origin auth URL gets the key when per-tab cookies are on (the backend, once it does what the
+    // proxy does); otherwise the key is still kept locally for per-tab refresh locking.
+    it('sends the key only when the auth server supports per-tab cookies', () => {
       configureWith(AUTH_API, true);
       const key = signIn(AUTH_API).tabHeader;
-      expect(key).toMatch(/^[0-9a-f]{16}$/);
+      expect(key).toMatch(/^[0-9a-f]{32}$/);
       expect(refreshTabHeader(AUTH_API)).toBe(key);
       expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBe(JSON.stringify(key));
 
@@ -1161,11 +1102,12 @@ describe('AuthService', () => {
       service.clearSession();
       expect(signIn(AUTH_API).tabHeader).toBeNull();
       expect(refreshTabHeader(AUTH_API)).toBeNull();
-      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.authTab) ?? 'null')).toMatch(/^[0-9a-f]{32}$/);
 
       configureWith(SAME_ORIGIN_AUTH, false);
       expect(signIn(SAME_ORIGIN_AUTH).tabHeader).toBeNull();
       expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.authTab) ?? 'null')).toMatch(/^[0-9a-f]{32}$/);
     });
 
     // CHANGED (new): a resumed login (new tab, browser restart after Remember me) and Logout name the account's cookie.
@@ -1201,8 +1143,10 @@ describe('AuthService', () => {
       service.clearSession();
 
       service.setSession(SELLER_USER, tokenWithClaims({ USER_ID: 60, SELLER_ID: 24, iat: 1 }));
-      expect(sessionStorage.getItem(STORAGE_KEYS.authTab)).toBeNull();
-      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(key);
+      const newKey = JSON.parse(sessionStorage.getItem(STORAGE_KEYS.authTab) ?? 'null') as string;
+      expect(newKey).toMatch(/^[0-9a-f]{32}$/);
+      expect(newKey).not.toBe(key);
+      expect(refreshTabHeader(SAME_ORIGIN_AUTH)).toBe(newKey);
     });
   });
 
@@ -1222,6 +1166,13 @@ describe('AuthService', () => {
     const resumeCookie = (): string | undefined =>
       document.cookie.split(';').map((part) => part.trim())
         .find((part) => part.startsWith(`${SESSION_RESUME_COOKIE}=`))?.slice(SESSION_RESUME_COOKIE.length + 1);
+    const activeTabId = (): string => {
+      const serialized = sessionStorage.getItem(STORAGE_KEYS.authTab);
+      if (!serialized) throw new Error('The active tab ID was not stored.');
+      const value: unknown = JSON.parse(serialized);
+      if (typeof value !== 'string') throw new Error('The stored tab ID is invalid.');
+      return value;
+    };
     const clearResumeCookie = (): void => {
       document.cookie = `${SESSION_RESUME_COOKIE}=; Path=/; Max-Age=0`;
     };
@@ -1262,14 +1213,18 @@ describe('AuthService', () => {
       const written = vi.spyOn(document, 'cookie', 'set');
 
       signIn(true);
+      const rememberedValue = `remember.${activeTabId()}`;
       expect(REMEMBERED_LOGIN_DAYS).toBe(7);
-      expect(written).toHaveBeenLastCalledWith(`${SESSION_RESUME_COOKIE}=remember.; Path=/; SameSite=Lax; Max-Age=604800`);
-      expect(resumeCookie()).toBe('remember.');
+      expect(written).toHaveBeenLastCalledWith(
+        `${SESSION_RESUME_COOKIE}=${rememberedValue}; Path=/; SameSite=Lax; Max-Age=604800`,
+      );
+      expect(resumeCookie()).toBe(rememberedValue);
 
       signIn(false);
+      const sessionValue = `session.${activeTabId()}`;
       // No Max-Age / Expires: the browser drops it when it is closed, so a restart never resumes this login.
-      expect(written).toHaveBeenLastCalledWith(`${SESSION_RESUME_COOKIE}=session.; Path=/; SameSite=Lax`);
-      expect(resumeCookie()).toBe('session.');
+      expect(written).toHaveBeenLastCalledWith(`${SESSION_RESUME_COOKIE}=${sessionValue}; Path=/; SameSite=Lax`);
+      expect(resumeCookie()).toBe(sessionValue);
       written.mockRestore();
     });
 
@@ -1291,7 +1246,7 @@ describe('AuthService', () => {
       expect(service.customerId()).toBe(1);
       expect(service.token()).toBe(customerToken({ iat: 2 }));
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(customerToken({ iat: 2 })));
-      expect(resumeCookie()).toBe('remember.');
+      expect(resumeCookie()).toBe(`remember.${activeTabId()}`);
     });
 
     it('never resumes for a guest who never signed in, or after Logout', () => {
@@ -1300,7 +1255,7 @@ describe('AuthService', () => {
 
       signIn(true);
       service.logout();
-      http.expectOne(LOGOUT_URL).flush({ success: true });
+      http.expectNone(LOGOUT_URL);
       openNewTab();
       expect(restore().restored).toBe(false);
       http.expectNone(REFRESH_URL);
@@ -1314,7 +1269,7 @@ describe('AuthService', () => {
       const offline = restore();
       http.expectOne(REFRESH_URL).error(new ProgressEvent('error'));
       expect(offline.restored).toBe(false);
-      expect(resumeCookie()).toBe('remember.');
+      expect(resumeCookie()).toMatch(/^remember\.[A-Za-z0-9]{8,64}$/);
 
       const expired = restore();
       http.expectOne(REFRESH_URL).flush({ success: false, message: 'Invalid or expired refresh token' }, UNAUTHORIZED);
@@ -1333,7 +1288,7 @@ describe('AuthService', () => {
       expect([first.restored, second.restored]).toEqual([true, true]);
     });
 
-    it('Logout asks the backend to end the refresh cookie, forgets the login and tells the other tabs', () => {
+    it('clears only this tab and skips backend logout when its cookie cannot be isolated', () => {
       signIn(true);
       const identity = service.identity();
       expect(identity).toBe('3|1|||CUSTOMER|2');
@@ -1341,27 +1296,23 @@ describe('AuthService', () => {
       service.sessionEvents.subscribe((event) => events.push(event));
 
       service.logout();
-      const logout = http.expectOne(LOGOUT_URL);
-      expect(logout.request.method).toBe('POST');
-      expect(logout.request.withCredentials).toBe(true);
-      expect(logout.request.headers.has('Authorization')).toBe(false);
-      // The backend has no logout route yet: the session still ends here.
-      logout.flush('Cannot POST /api/user/logout', { status: 404, statusText: 'Not Found' });
+      http.expectNone(LOGOUT_URL);
 
       expect(service.isAuthenticated()).toBe(false);
       expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBeNull();
       expect(resumeCookie()).toBeUndefined();
-      expect(events).toEqual([{ type: 'logout', identity }]);
+      expect(events).toEqual([]);
       http.expectNone(REFRESH_URL);
       expect((TestBed.inject(Router).navigate as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     });
 
     // CHANGED: the login event is for this tab's services only (SessionKeeperService no longer posts it).
-    it("announces a login (to this tab's services) and a renewed token, and renews a remembered login", () => {
+    it("announces login only to this tab's services and renews its remembered session", () => {
       const events: AuthSessionEvent[] = [];
       service.sessionEvents.subscribe((event) => events.push(event));
       signIn(true);
       expect(events).toEqual([{ type: 'login', user: service.user(), token: customerToken() }]);
+      const tabId = activeTabId();
 
       const written = vi.spyOn(document, 'cookie', 'set');
       TestBed.inject(ApiService).get('/orders').subscribe();
@@ -1369,9 +1320,10 @@ describe('AuthService', () => {
       http.expectOne(REFRESH_URL).flush({ ...CUSTOMER_LOGIN, ACCESSTOKEN: customerToken({ iat: 2 }) });
       http.expectOne(`${API}/orders`).flush({});
 
-      expect(events[1]).toEqual({ type: 'token', identity: '3|1|||CUSTOMER|2', token: customerToken({ iat: 2 }) });
+      expect(events).toHaveLength(1);
+      expect(service.token()).toBe(customerToken({ iat: 2 }));
       expect(written).toHaveBeenCalledWith(
-        `${SESSION_RESUME_COOKIE}=remember.; Path=/; SameSite=Lax; Max-Age=${REMEMBERED_LOGIN_DAYS * 86400}`,
+        `${SESSION_RESUME_COOKIE}=remember.${tabId}; Path=/; SameSite=Lax; Max-Age=${REMEMBERED_LOGIN_DAYS * 86400}`,
       );
       written.mockRestore();
     });
@@ -1382,23 +1334,8 @@ describe('AuthService', () => {
       signIn(false);
       expect(service.hasResumableLogin()).toBe(true);
       service.logout();
-      http.expectOne(LOGOUT_URL).flush({ success: true });
+      http.expectNone(LOGOUT_URL);
       expect(service.hasResumableLogin()).toBe(false);
-    });
-
-    it("takes another tab's renewed token only for the same account and role, and never a shorter one", () => {
-      signIn(false);
-      const identity = service.identity() ?? '';
-      const later = customerToken({ iat: 2, exp: 2_000_000_000 });
-
-      expect(service.adoptRenewedToken('60|||24|SELLER|1', later)).toBe(false);
-      expect(service.adoptRenewedToken(identity, tokenWithClaims({ USER_ID: 4, CUSTOMER_ID: 9 }))).toBe(false);
-      expect(service.adoptRenewedToken(identity, later)).toBe(true);
-      expect(service.token()).toBe(later);
-      expect(sessionStorage.getItem(STORAGE_KEYS.accessToken)).toBe(JSON.stringify(later));
-
-      expect(service.adoptRenewedToken(identity, customerToken({ iat: 3, exp: 1_900_000_000 }))).toBe(false);
-      expect(service.token()).toBe(later);
     });
 
     it("reads the access token's expiry from its exp claim", () => {
@@ -1423,8 +1360,9 @@ describe('AuthService', () => {
       expect(service.takeSessionExpiredNotice()).toBe(false);
 
       signIn(true);
+      const tabId = activeTabId();
       service.expireSession({ keepResume: true });
-      expect(resumeCookie()).toBe('remember.');
+      expect(resumeCookie()).toBe(`remember.${tabId}`);
       signIn(true);
       expect(service.takeSessionExpiredNotice()).toBe(false);
 

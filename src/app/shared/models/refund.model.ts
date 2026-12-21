@@ -57,6 +57,15 @@ export interface SellerReturnRequestsQuery {
   OFFSET: number;
 }
 
+export interface ReturnRequestImage {
+  IMAGE_ID: number;
+  IMAGE_URL: string;
+}
+
+export interface ReturnRequestApiImages {
+  RETURN_IMAGES: ReturnRequestImage[] | null;
+}
+
 export interface ReturnRequestRow {
   returnId: number;
   orderId: number | null;
@@ -117,8 +126,8 @@ export interface ReturnRequestReview {
 }
 
 /**
- * Request body for POST return_request (the customer's Cancel / Return Item). Field names match the backend
- * contract exactly; the access token identifies the customer. One request returns one product of the order.
+ * Text fields for POST return_request (the customer's Cancel / Return Item). The service sends these with the selected
+ * RETURN_IMAGES files as multipart FormData; the access token identifies the customer. One request returns one product.
  */
 // CHANGED (new)
 // CHANGED: the backend contract's full body (RETURN_OPTION, PRODUCT_ID, VARIANT_ID, SELLER_ID, PICKUP_ADDRESS_ID).
@@ -173,6 +182,10 @@ export interface ReturnRequestResult {
   statusId: number | null;
   /** RETURN_STATUS_NAME, e.g. "PENDING". */
   statusName: string | null;
+  /** NEW_ORDER_ID_OR_RETURN_ID: the new replacement order ID or the return request ID. */
+  newOrderOrReturnId: number | null;
+  /** NEW_ORDER_NUMBER_OR_RETURN_NUMBER: the new replacement order number or return number. */
+  newOrderOrReturnNumber: string | null;
   /** The API's message, or a default confirmation. */
   message: string;
 }

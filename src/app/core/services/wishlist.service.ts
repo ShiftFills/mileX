@@ -1,6 +1,5 @@
-import { DOCUMENT } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { API_ENDPOINTS } from '@core/constants/api-endpoints';
 import { STORAGE_KEYS } from '@core/constants/storage-keys';
@@ -255,7 +254,7 @@ function assertManaged(response: unknown, productId: number, variantId: number |
  *   wishlist/manage adds or removes one (ACTION "ADD" / "REMOVE"); GET wishlist/get lists them a page at a time.
  *   Which items are saved is kept here (`has`), from wishlist/get and from every successful add or remove, so all
  *   hearts stay in step without asking the API again.
- * - Guests (signed out): the device wishlist (STORAGE_KEYS.wishlist, this browser's localStorage). A heart saves or
+ * - Guests (signed out): the tab's wishlist (STORAGE_KEYS.wishlist, this tab's sessionStorage). A heart saves or
  *   removes what it is for (the selected variant, else the main product) there, without signing in; the Wishlist
  *   screen lists those items (`deviceItems`). Once a customer signs in, they are added to that customer's wishlist
  *   (mergeDeviceItems; an item already in it is not added again) and leave the device, each only after it was added.
@@ -288,17 +287,9 @@ export class WishlistService {
   // CHANGED (new)
   private mergedSession: number | null = null;
 
-  // CHANGED (new): keeps the device wishlist in step with the browser's storage, and moves it after a login.
+  // The guest wishlist is tab-scoped; only this tab's login can merge it.
   constructor() {
-    // Another tab saved, removed or moved items (localStorage is shared by the tabs).
-    const view = inject(DOCUMENT).defaultView;
-    const onStorage = (event: StorageEvent): void => {
-      if (event.key === null || event.key === STORAGE_KEYS.wishlist) this.reloadDeviceItems();
-    };
-    view?.addEventListener('storage', onStorage);
-    inject(DestroyRef).onDestroy(() => view?.removeEventListener('storage', onStorage));
-    // Sign-in or sign-out in this tab: AuthService may have cleared the device wishlist (another account's, or at
-    // sign-out).
+    // Sign-in or sign-out in this tab: AuthService may have cleared this tab's guest wishlist.
     effect(() => {
       this.auth.identity();
       untracked(() => this.reloadDeviceItems());
@@ -653,12 +644,12 @@ export class WishlistService {
       return;
     }
     const next = add ? [...items, item] : items.filter((entry) => itemKey(entry.productId, entry.variantId) !== key);
-    if (next.length) this.storage.set(STORAGE_KEYS.wishlist, next.map(storedDeviceItem));
-    else this.storage.remove(STORAGE_KEYS.wishlist);
+    if (next.length) this.storage.setSession(STORAGE_KEYS.wishlist, next.map(storedDeviceItem));
+    else this.storage.removeSession(STORAGE_KEYS.wishlist);
     this.deviceEntries.set(next);
   }
 
-  /** Reads the device wishlist again (another tab, or AuthService at sign-in / sign-out, may have changed it). */
+  /** Reads the device wishlist again (AuthService may have cleared it at sign-in / sign-out). */
   // CHANGED (new)
   private reloadDeviceItems(): void {
     const items = this.readDeviceItems();
@@ -670,7 +661,7 @@ export class WishlistService {
 
   // CHANGED: items with their variant (it was product IDs); one per item, in the order they were saved.
   private readDeviceItems(): DeviceWishlistItem[] {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.wishlist);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.wishlist);
     if (!Array.isArray(stored)) return [];
     const seen = new Set<string>();
     return stored.flatMap((value) => {

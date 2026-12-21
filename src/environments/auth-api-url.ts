@@ -37,3 +37,8 @@ export function sameSiteAuthApiUrl(host: string): string {
   if (LOOPBACK_HOSTS.has(name)) return SAME_ORIGIN_AUTH_API_URL;
   return BACKEND_API_URL;
 }
+
+/** True when localhost serves auth through the app's per-tab cookie proxy. */
+export function usesPerTabAuthCookieProxy(host: string): boolean {
+  return sameSiteAuthApiUrl(host) === SAME_ORIGIN_AUTH_API_URL;
+}

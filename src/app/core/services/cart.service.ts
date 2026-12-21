@@ -631,7 +631,7 @@ export class CartService {
   // CHANGED: a guest's rows are saved under their own key (STORAGE_KEYS.guestCart).
   private save(items: CartItem[]): void {
     this._items.set(items);
-    this.storage.set(STORAGE_KEYS.cart, items.filter((item) => item.guest === undefined));
+    this.storage.setSession(STORAGE_KEYS.cart, items.filter((item) => item.guest === undefined));
     this.storeGuestItems(items);
     if (this.fetchedItems !== null) {
       this.fetchedItems = items.filter((item) => item.apiDetails !== undefined);
@@ -642,8 +642,8 @@ export class CartService {
   // CHANGED (new): split from save.
   private storeGuestItems(items: readonly CartItem[]): void {
     const guestItems = items.filter((item) => item.guest !== undefined);
-    if (guestItems.length) this.storage.set(STORAGE_KEYS.guestCart, guestItems);
-    else this.storage.remove(STORAGE_KEYS.guestCart);
+    if (guestItems.length) this.storage.setSession(STORAGE_KEYS.guestCart, guestItems);
+    else this.storage.removeSession(STORAGE_KEYS.guestCart);
   }
 
   /**
@@ -716,14 +716,14 @@ export class CartService {
     ]);
     // Rows saved on this device that no page has restored yet stay saved (without the customer's).
     if (!this.localItemsLoaded() && this.storedItems.length) {
-      this.storage.set(STORAGE_KEYS.cart, this.storedItems.map(({ id, quantity }) => ({ product: { id }, quantity })));
+      this.storage.setSession(STORAGE_KEYS.cart, this.storedItems.map(({ id, quantity }) => ({ product: { id }, quantity })));
     }
   }
 
   /** The customer's rows (shopping_cart/get) saved on this device (STORAGE_KEYS.cart). */
   // CHANGED (new)
   private storedCustomerRows(): unknown[] {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.cart);
     return Array.isArray(stored) ? stored.filter((entry) => isRecord(entry) && isRecord(entry['apiDetails'])) : [];
   }
 
@@ -747,7 +747,7 @@ export class CartService {
   }
 
   private retainStoredItemsForCustomer(customerId: number | undefined): void {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.cart);
     if (!Array.isArray(stored)) {
       this.storedItems = [];
       return;
@@ -758,14 +758,14 @@ export class CartService {
       if (isRecord(details)) return Number(details['customerId']) === customerId;
       return entry['localCustomerId'] === undefined || Number(entry['localCustomerId']) === customerId;
     });
-    this.storage.set(STORAGE_KEYS.cart, owned);
+    this.storage.setSession(STORAGE_KEYS.cart, owned);
     this.storedItems = this.readStoredItems();
   }
 
   /** A guest's rows saved in storage (STORAGE_KEYS.guestCart); invalid entries are skipped. */
   // CHANGED (new)
   private readStoredGuestItems(): CartItem[] {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.guestCart);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.guestCart);
     if (!Array.isArray(stored)) return [];
     return stored.flatMap((entry) => {
       const item = storedGuestItem(entry);
@@ -801,7 +801,7 @@ export class CartService {
     customerRow: boolean;
     localCustomerId?: number;
   }[] {
-    const stored = this.storage.get<unknown>(STORAGE_KEYS.cart);
+    const stored = this.storage.getSession<unknown>(STORAGE_KEYS.cart);
     if (!Array.isArray(stored)) return [];
 
     return stored.flatMap((entry): {

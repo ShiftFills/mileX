@@ -311,9 +311,7 @@ describe('errorInterceptor', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  // CHANGED (new): another tab of the account renewed the token while this tab's refresh ran (the session keeper made
-  // this tab take it): the waiting request is sent with that token instead of failing.
-  it("retries with the token another tab of the account renewed while this tab's refresh ran", async () => {
+  it('retries with the access token returned by this tab’s refresh', async () => {
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     vi.spyOn(router, 'url', 'get').mockReturnValue('/admin/products/all');
     const auth = TestBed.inject(AuthService);
@@ -329,8 +327,14 @@ describe('errorInterceptor', () => {
       { success: false, message: 'Access token is invalid or expired' }, { status: 401, statusText: 'Unauthorized' },
     );
     const refresh = http.expectOne('/api/user/refresh');
-    expect(auth.adoptRenewedToken(auth.identity() ?? '', makeToken(2))).toBe(true);
-    refresh.flush({ success: false, message: 'Invalid or expired refresh token' }, { status: 401, statusText: 'Unauthorized' });
+    refresh.flush({
+      success: true,
+      USER_ID: 12,
+      USER_NAME: 'Shilpa123',
+      USER_TYPE: 'ADMIN',
+      USER_TYPE_ID: 3,
+      ACCESSTOKEN: makeToken(2),
+    });
 
     const retry = http.expectOne('/api/adminbrand/get');
     expect(retry.request.headers.get('Authorization')).toBe(`Bearer ${makeToken(2)}`);

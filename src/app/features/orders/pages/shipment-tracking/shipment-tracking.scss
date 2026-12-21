@@ -857,6 +857,131 @@ button {
         font-weight: var(--weight-medium);
       }
     }
+
+  }
+
+  .return-images__input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  .return-images__input:focus-visible + .return-images__add {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+
+  .return-images__hint {
+    margin: -0.15rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.63rem;
+    line-height: 1.45;
+  }
+
+  .return-images__add {
+    display: inline-flex;
+    width: fit-content;
+    min-height: 2.2rem;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px dashed #9fb2ca;
+    border-radius: 0.5rem;
+    background: #f8fafc;
+    color: var(--color-primary);
+    font-size: 0.68rem;
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+
+    svg {
+      width: 0.9rem;
+      height: 0.9rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-width: 1.7;
+    }
+
+    &:hover {
+      border-color: var(--color-primary);
+      background: color-mix(in srgb, var(--color-primary) 5%, var(--color-surface));
+    }
+
+    &.is-disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+  }
+
+  .return-images__previews {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr));
+    gap: 0.55rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .return-images__preview {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid #dbe4f0;
+    border-radius: 0.55rem;
+    background: #f8fafc;
+
+    img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 1;
+      object-fit: cover;
+    }
+
+    > span {
+      display: block;
+      overflow: hidden;
+      padding: 0.3rem 1.65rem 0.35rem 0.4rem;
+      color: var(--color-text-muted);
+      font-size: 0.56rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    button {
+      position: absolute;
+      top: 0.3rem;
+      right: 0.3rem;
+      display: grid;
+      width: 1.4rem;
+      height: 1.4rem;
+      place-items: center;
+      border: 1px solid rgb(226 232 240 / 85%);
+      border-radius: 50%;
+      background: var(--color-surface);
+      color: #64748b;
+      cursor: pointer;
+
+      &:hover {
+        color: var(--color-danger);
+      }
+
+      &:disabled {
+        cursor: not-allowed;
+      }
+
+      svg {
+        width: 0.7rem;
+        height: 0.7rem;
+        fill: none;
+        stroke: currentColor;
+        stroke-linecap: round;
+        stroke-width: 1.5;
+      }
+    }
   }
 
   &__textarea {

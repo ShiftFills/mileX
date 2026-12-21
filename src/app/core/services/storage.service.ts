@@ -28,46 +28,11 @@ export class StorageService {
     }
   }
 
-  /** Reads tab-scoped data, migrating a legacy localStorage value on first access. */
+  /** Reads data scoped to this browser tab; never adopts a value from shared localStorage. */
   getSession<T>(key: string): T | null {
-    let current: string | null;
     try {
-      current = sessionStorage.getItem(key);
-    } catch {
-      return null;
-    }
-    if (current !== null) {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        /* legacy cleanup is best effort */
-      }
-      try {
-        return JSON.parse(current) as T;
-      } catch {
-        return null;
-      }
-    }
-
-    let legacy: string | null;
-    try {
-      legacy = localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-    if (legacy === null) return null;
-    try {
-      sessionStorage.setItem(key, legacy);
-    } catch {
-      return null;
-    }
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* legacy cleanup is best effort */
-    }
-    try {
-      return JSON.parse(legacy) as T;
+      const current = sessionStorage.getItem(key);
+      return current === null ? null : (JSON.parse(current) as T);
     } catch {
       return null;
     }
@@ -76,7 +41,6 @@ export class StorageService {
   setSession(key: string, value: unknown): void {
     try {
       sessionStorage.setItem(key, JSON.stringify(value));
-      localStorage.removeItem(key);
     } catch {
       /* storage unavailable or full - ignore */
     }
@@ -88,7 +52,5 @@ export class StorageService {
     } catch {
       /* ignore */
     }
-    // Also clear any legacy persistent auth value if it predates the migration.
-    this.remove(key);
   }
 }

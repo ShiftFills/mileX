@@ -1,6 +1,6 @@
 export const API_ENDPOINTS = {
   deals: {
-    /** GET `?LIMIT=10&OFFSET=0`: active home offers and the highest-priority offer. */
+    /** GET, public: `?LIMIT=10&OFFSET=0`, active home offers and the highest-priority offer. */
     get: 'deals/get',
   },
   products: {
@@ -338,8 +338,8 @@ export const API_ENDPOINTS = {
     // CHANGED (new): the Admin Export button. GET `?DAYS=…&RETURN_STATUS=…&RETURN_REASON=…` (-1: every status / reason),
     // the listing's filters; it answers with the file to download (an error is the usual JSON envelope).
     export: 'return_request/export',
-    // CHANGED (new): the customer's Cancel / Return Item request. POST `{ ORDER_NUMBER, REASON_ID, RETURN_DESCRIPTION }`
-    // (the access token identifies the customer); REASON_ID from return_reason/get.
+    // CHANGED (new): the customer's Cancel / Return Item request. POST multipart FormData with the request fields and
+    // repeated RETURN_IMAGES files (the access token identifies the customer).
     insert: 'return_request',
   },
   returnRequestCounts: {

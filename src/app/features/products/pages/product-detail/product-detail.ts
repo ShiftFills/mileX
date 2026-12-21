@@ -1529,7 +1529,7 @@ export class ProductDetail {
       quantity,
       savedAt: Date.now(),
     };
-    this.storage.set(STORAGE_KEYS.buyNow, pending);
+    this.storage.setSession(STORAGE_KEYS.buyNow, pending);
     this.signInAndReturn();
   }
 
@@ -1543,9 +1543,9 @@ export class ProductDetail {
   // CHANGED: Add to Cart too (renamed from resumeBuyNow).
   // CHANGED: no variant (variantId null) is the main product, which the page selects when it opens.
   private resumeCartAction(item: Product): void {
-    const pending = pendingCartAction(this.storage.get<unknown>(STORAGE_KEYS.buyNow));
+    const pending = pendingCartAction(this.storage.getSession<unknown>(STORAGE_KEYS.buyNow));
     if (!pending || pending.productId !== item.id) return;
-    this.storage.remove(STORAGE_KEYS.buyNow);
+    this.storage.removeSession(STORAGE_KEYS.buyNow);
     if (Date.now() - pending.savedAt > BUY_NOW_RESUME_MS) return;
     if (pending.variantId !== null) {
       if (!this.variants().some((variant) => variant.id === pending.variantId)) {

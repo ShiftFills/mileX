@@ -14,23 +14,19 @@ export const AUTH_API_BASE_URL = new InjectionToken<string>('AUTH_API_BASE_URL',
 });
 
 /**
- * Request header that names this tab's login for `user/login`, `user/refresh` and `user/logout` (AuthService): a key of
- * its account (authLoginKey: 16 hex characters from the user name, not a secret), the same in every tab of that
- * account. The auth API keeps the HttpOnly refresh cookie apart per account with it (`refreshToken__tab_<key>`), so an
- * Admin tab, a Seller tab and a Customer tab of one browser each renew their own session, while tabs of one account
- * share a cookie as before. Node sees it in lower case.
+ * Random tab ID sent on `user/login`, `user/refresh` and `user/logout` where the backend supports per-tab HttpOnly
+ * refresh-cookie namespaces. The ID is not a credential. Node sees this header in lower case.
  */
 // CHANGED (new)
 export const AUTH_TAB_HEADER = 'X-Milex-Auth-Tab';
 
 /**
- * True when the auth API keeps a refresh cookie per account named by AUTH_TAB_HEADER: today only the development proxy
- * (ng serve with proxy.conf.mjs). AuthService sends the header only then. For production, set
+ * True when the auth API keeps a refresh cookie per tab named by AUTH_TAB_HEADER: the development proxy and local
+ * production-build server do this. AuthService sends the header only then. For live production, set
  * `environment.authCookiePerTab` once the backend does the same as that proxy and allows the header in CORS
- * (Access-Control-Allow-Headers); until then production has one refresh cookie per browser.
+ * (Access-Control-Allow-Headers); until then production has one refresh cookie per browser, so independent refresh
+ * sessions cannot be guaranteed there.
  */
-// CHANGED: no longer limited to a same-origin auth URL (AuthService), so production can turn it on with the backend.
-// CHANGED (new)
 export const AUTH_TAB_COOKIES = new InjectionToken<boolean>('AUTH_TAB_COOKIES', {
   providedIn: 'root',
   factory: () => environment.authCookiePerTab === true,

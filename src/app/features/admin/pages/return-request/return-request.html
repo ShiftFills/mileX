@@ -154,6 +154,21 @@
       <span>{{ reasonLabel(request) ?? '—' }}</span>
       @if (request.description) { <span class="return-request-detail">{{ request.description }}</span> }
     </ng-template>
+    <ng-template #imagesCell let-request>
+      @if (request.images.length) {
+        <div class="return-image-thumbnails" aria-label="Return images">
+          @for (image of request.images; track $index) {
+            <button type="button" class="return-image-thumbnail"
+              [attr.aria-label]="'Preview return image ' + ($index + 1)"
+              (click)="openImagePreview(image, $event.currentTarget)">
+              <img [src]="image" [alt]="'Return image ' + ($index + 1)" />
+            </button>
+          }
+        </div>
+      } @else {
+        <span class="return-request-muted">—</span>
+      }
+    </ng-template>
     <ng-template #addressCell let-request>
       <span>{{ request.address ?? '—' }}</span>
       @if (request.customerMobile) { <span class="return-request-detail">{{ request.customerMobile }}</span> }
@@ -293,6 +308,22 @@
           <p class="return-dialog__error" id="action-return-status-error" role="alert">Select a return status to continue.</p>
         }
       </div>
+
+      <h3 class="return-dialog__section">Return Images</h3>
+      @if (request.images.length) {
+        <div class="return-image-thumbnails" aria-label="Return images">
+          @for (image of request.images; track $index) {
+            <button type="button" class="return-image-thumbnail"
+              [attr.aria-label]="'Preview return image ' + ($index + 1)"
+              (click)="openImagePreview(image, $event.currentTarget)">
+              <img [src]="image" [alt]="'Return image ' + ($index + 1)" />
+            </button>
+          }
+        </div>
+      } @else {
+        <span class="return-request-muted">—</span>
+      }
+
       @if (shippingStatusLoadStatus() === 'error') {
         <div class="return-dialog__alert" role="alert">
           <span>Return statuses could not be loaded, so the return cannot be updated right now.</span>
@@ -313,19 +344,37 @@
 
       <footer class="return-dialog__actions return-actions-dialog__actions">
         <app-button variant="outline" size="small" [disabled]="!!pendingAction()" (clicked)="closeActions()">Cancel</app-button>
-        <app-button class="return-actions-dialog__save" variant="outline" size="small" [disabled]="!!pendingAction()"
+        <app-button class="return-actions-dialog__save" variant="outline" size="small" [disabled]="saveStatusDisabled()"
           [loading]="pendingAction() === 'STATUS'" (clicked)="submitAction(null)">
           {{ pendingAction() === 'STATUS' ? 'Saving…' : 'Save Status' }}
         </app-button>
-        <app-button class="return-actions-dialog__reject" variant="outline-danger" size="small" [disabled]="!!pendingAction() || isRejected()"
-          [loading]="pendingAction() === 'REJECTED'" (clicked)="submitAction('REJECTED')">
-          {{ pendingAction() === 'REJECTED' ? 'Rejecting…' : 'Reject' }}
-        </app-button>
-        <app-button class="return-actions-dialog__approve" variant="accent" size="small" [disabled]="!!pendingAction() || isApproved()"
-          [loading]="pendingAction() === 'APPROVED'" (clicked)="submitAction('APPROVED')">
-          {{ pendingAction() === 'APPROVED' ? 'Approving…' : 'Approve' }}
-        </app-button>
+        @if (isPending()) {
+          <app-button class="return-actions-dialog__reject" variant="outline-danger" size="small" [disabled]="!!pendingAction()"
+            [loading]="pendingAction() === 'REJECTED'" (clicked)="submitAction('REJECTED')">
+            {{ pendingAction() === 'REJECTED' ? 'Rejecting…' : 'Reject' }}
+          </app-button>
+          <app-button class="return-actions-dialog__approve" variant="accent" size="small" [disabled]="!!pendingAction()"
+            [loading]="pendingAction() === 'APPROVED'" (clicked)="submitAction('APPROVED')">
+            {{ pendingAction() === 'APPROVED' ? 'Approving…' : 'Approve' }}
+          </app-button>
+        }
       </footer>
+    </section>
+  </app-dialog>
+}
+
+@if (imagePreview(); as image) {
+  <app-dialog (closed)="closeImagePreview()">
+    <section #imagePreviewDialog class="return-image-preview" role="dialog" aria-modal="true"
+      aria-labelledby="return-image-preview-title" tabindex="-1"
+      (click)="$event.stopPropagation()" (keydown.escape)="closeImagePreview()">
+      <header class="return-image-preview__heading">
+        <h2 id="return-image-preview-title">Return image preview</h2>
+        <button type="button" class="return-dialog__close" aria-label="Close image preview" (click)="closeImagePreview()">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9" /></svg>
+        </button>
+      </header>
+      <img class="return-image-preview__image" [src]="image" alt="Full-size return request image" />
     </section>
   </app-dialog>
 }

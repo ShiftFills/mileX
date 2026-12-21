@@ -12,6 +12,8 @@ describe('App', () => {
 
   it('should create the app', () => {
     const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
     expect(fixture.componentInstance).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('app-session-prompt')).toBeNull();
   });
 });

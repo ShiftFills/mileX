@@ -261,8 +261,7 @@ describe('SessionKeeperService', () => {
       return tab;
     }
 
-    // CHANGED: a login stays in its tab (was posted to every tab).
-    it("tells the other tabs about this tab's Logout, never about its login", async () => {
+    it('never broadcasts a login, refreshed token, or logout', async () => {
       await keeper.start();
       openOtherTab();
       auth.login('john123', 'John@123').subscribe();
@@ -270,10 +269,9 @@ describe('SessionKeeperService', () => {
       expect(auth.isAuthenticated()).toBe(true);
 
       auth.logout();
-      http.expectOne('/api/user/logout').flush({ success: true });
-      // Messages arrive in order: a login message would have come first.
-      await vi.waitFor(() => expect(messages).toHaveLength(1));
-      expect(messages[0]).toMatchObject({ type: 'auth-session', event: { type: 'logout', identity: '3|1|||CUSTOMER|2' } });
+      http.expectNone('/api/user/logout');
+      expect(messages).toEqual([]);
+      expect(auth.isAuthenticated()).toBe(false);
     });
 
     // CHANGED: replaces "takes over a login from another tab when it has no session" (each tab signs in on its own).
@@ -330,19 +328,15 @@ describe('SessionKeeperService', () => {
       expect(messages[1]).toMatchObject({ type: 'auth-presence', kind: 'here' });
     });
 
-    it('resumes when two tabs start together (neither answers while it asks itself)', async () => {
+    it('does not resume a shared remembered login when tabs start together', async () => {
       document.cookie = `${SESSION_RESUME_COOKIE}=remember.; Path=/`;
-      const tab = openOtherTab();
-      const started = keeper.start();
-      tab.postMessage({ type: 'auth-presence', source: 'other-tab', kind: 'ask' });
-
-      (await resumeRefresh()).flush(answerFor(CUSTOMER, customerToken({ iat: 2 })));
-      await started;
-      expect(auth.user()).toMatchObject({ id: '3', userType: 'CUSTOMER' });
-      expect(messages.filter((message) => (message as { kind?: string }).kind === 'here')).toEqual([]);
+      openAnsweringTab();
+      await keeper.start();
+      http.expectNone(REFRESH_URL);
+      expect(auth.isAuthenticated()).toBe(false);
     });
 
-    it("keeps this tab's own account when another tab signs in to another one", async () => {
+    it('ignores legacy auth-sync messages from other tabs', async () => {
       await keeper.start();
       auth.setSession(ADMIN, adminToken());
       const tab = openOtherTab();
@@ -353,12 +347,12 @@ describe('SessionKeeperService', () => {
         type: 'auth-session', source: 'other-tab',
         event: { type: 'token', identity: auth.identity(), token: adminToken({ iat: 9 }) },
       });
-
-      await vi.waitFor(() => expect(auth.token()).toBe(adminToken({ iat: 9 })));
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(auth.user()).toMatchObject({ id: '12', userType: 'ADMIN' });
+      expect(auth.token()).toBe(adminToken());
     });
 
-    it('signs out with a Logout in another tab of the same account, and leaves a signed-in page for Login', async () => {
+    it('does not sign out when another tab logs out', async () => {
       await keeper.start();
       await router.navigateByUrl('/products/5');
       auth.setSession(ADMIN, adminToken());
@@ -367,12 +361,12 @@ describe('SessionKeeperService', () => {
 
       openOtherTab().postMessage({ type: 'auth-session', source: 'other-tab', event: { type: 'logout', identity: auth.identity() } });
 
-      await vi.waitFor(() => expect(auth.isAuthenticated()).toBe(false));
-      expect(navigate).toHaveBeenCalledWith([APP_ROUTES.login], { queryParams: { returnUrl: '/admin/dashboard' } });
-      expect(auth.takeSessionExpiredNotice()).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(auth.isAuthenticated()).toBe(true);
+      expect(navigate).not.toHaveBeenCalled();
     });
 
-    it('leaves a storefront page open, for a guest, after a Logout in another tab', async () => {
+    it('keeps the storefront tab signed in when another tab logs out', async () => {
       await keeper.start();
       await router.navigateByUrl('/products/5');
       auth.setSession(CUSTOMER, customerToken());
@@ -380,7 +374,8 @@ describe('SessionKeeperService', () => {
 
       openOtherTab().postMessage({ type: 'auth-session', source: 'other-tab', event: { type: 'logout', identity: auth.identity() } });
 
-      await vi.waitFor(() => expect(auth.isAuthenticated()).toBe(false));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(auth.isAuthenticated()).toBe(true);
       expect(navigate).not.toHaveBeenCalled();
       expect(router.url).toBe('/products/5');
     });
@@ -414,7 +409,8 @@ describe('SessionKeeperService', () => {
         event: { type: 'token', identity: auth.identity(), token: customerToken({ iat: 5 }) },
       });
 
-      await vi.waitFor(() => expect(auth.token()).toBe(customerToken({ iat: 5 })));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(auth.token()).toBe(customerToken());
       expect(auth.user()).toMatchObject({ id: '3' });
     });
   });

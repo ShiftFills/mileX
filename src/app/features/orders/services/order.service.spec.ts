@@ -8,6 +8,7 @@ import { ReturnRequestsPage, ShipmentTracking } from '@shared/models';
 import {
   OrderManagementOrder,
   OrderService,
+  RETURN_IMAGE_MAX_COUNT,
   SHIPMENT_STEPS,
   ShipmentClosure,
   isDeliveredStatus,
@@ -763,43 +764,60 @@ describe('OrderService', () => {
       ORDER_NUMBER: 'ORD0014', ORDER_ID: 30, REASON_ID: 1, RETURN_DESCRIPTION: 'Product damaged', RETURN_OPTION: 2,
       PRODUCT_ID: 16, VARIANT_ID: 25, SELLER_ID: 49, PICKUP_ADDRESS_ID: 1, REFUND_METHOD: 3,
     };
+    const images = [
+      new File(['jpeg-bytes'], 'product.jpg', { type: 'image/jpeg' }),
+      new File(['png-bytes'], 'side.png', { type: 'image/png' }),
+    ];
 
-    // CHANGED: the backend contract's full body, with ORDER_ID and REFUND_METHOD.
-    it('POSTs the full return request body (trimmed) and maps the created request', () => {
+    it('POSTs all return fields and repeated image files as multipart FormData, then maps the created request', () => {
       let result: unknown;
       service
-        .createReturnRequest({ ...VALID, ORDER_NUMBER: ' ORD0014 ', RETURN_DESCRIPTION: ' Product damaged ' })
+        .createReturnRequest({ ...VALID, ORDER_NUMBER: ' ORD0014 ', RETURN_DESCRIPTION: ' Product damaged ' }, images)
         .subscribe((created) => (result = created));
 
       const request = http.expectOne(RETURN_REQUEST_URL);
       expect(request.request.method).toBe('POST');
-      expect(request.request.body).toEqual({
-        ORDER_NUMBER: 'ORD0014', ORDER_ID: 30, REASON_ID: 1, RETURN_DESCRIPTION: 'Product damaged', RETURN_OPTION: 2,
-        PRODUCT_ID: 16, VARIANT_ID: 25, SELLER_ID: 49, PICKUP_ADDRESS_ID: 1, REFUND_METHOD: 3,
-      });
+      expect(request.request.body).toBeInstanceOf(FormData);
+      expect(request.request.headers.has('Content-Type')).toBe(false);
+      const body = request.request.body as FormData;
+      expect(Array.from(body.entries()).filter(([key]) => key !== 'RETURN_IMAGES')).toEqual([
+        ['ORDER_NUMBER', 'ORD0014'], ['ORDER_ID', '30'], ['REASON_ID', '1'], ['RETURN_DESCRIPTION', 'Product damaged'],
+        ['RETURN_OPTION', '2'], ['REFUND_METHOD', '3'], ['PRODUCT_ID', '16'], ['VARIANT_ID', '25'],
+        ['SELLER_ID', '49'], ['PICKUP_ADDRESS_ID', '1'],
+      ]);
+      expect(body.getAll('RETURN_IMAGES')).toEqual(images);
       request.flush({
-        STATUS: 'SUCCESS', ORDER_NUMBER: 'ORD0001', RETURN_REASON_ID: 2, RETURN_REASON: 'Poor product quality',
-        RETURN_REQUEST_COUNT: 1, RETURN_STATUS_ID: 6, RETURN_STATUS_NAME: 'PENDING',
+        STATUS: 'SUCCESS',
+        MESSAGE: 'Replacement order created successfully',
+        DATA: {
+          STATUS: 'SUCCESS',
+          ORIGINAL_ORDER_NUMBER: 'ORD0014',
+          NEW_ORDER_ID_OR_RETURN_ID: 6,
+          NEW_ORDER_NUMBER_OR_RETURN_NUMBER: 'ORD0006',
+          RETURN_STATUS_ID: 9,
+          RETURN_STATUS_NAME: 'RETURNED',
+        },
       });
 
       expect(result).toEqual({
-        orderNumber: 'ORD0001', reasonId: 2, reason: 'Poor product quality', requestCount: 1, statusId: 6,
-        statusName: 'PENDING', message: 'Your return request has been submitted.',
+        orderNumber: 'ORD0014', reasonId: null, reason: null, requestCount: null, statusId: 9,
+        statusName: 'RETURNED', newOrderOrReturnId: 6, newOrderOrReturnNumber: 'ORD0006',
+        message: 'Replacement order created successfully',
       });
     });
 
     it('reports a failure the body sends, and the API message of an HTTP error', () => {
       const payload = { ...VALID, RETURN_DESCRIPTION: '' };
       let error: unknown;
-      service.createReturnRequest(payload).subscribe({ error: (value: unknown) => (error = value) });
+      service.createReturnRequest(payload, images).subscribe({ error: (value: unknown) => (error = value) });
       http.expectOne(RETURN_REQUEST_URL).flush({ STATUS: 'FAILED', message: 'Order is not eligible for return' });
       expect(service.returnRequestErrorMessage(error)).toBe('Order is not eligible for return');
 
-      service.createReturnRequest(payload).subscribe({ error: (value: unknown) => (error = value) });
+      service.createReturnRequest(payload, images).subscribe({ error: (value: unknown) => (error = value) });
       http.expectOne(RETURN_REQUEST_URL).flush({ message: 'Access token is required' }, { status: 401, statusText: 'Unauthorized' });
       expect(service.returnRequestErrorMessage(error)).toBe('Access token is required');
 
-      service.createReturnRequest(payload).subscribe({ error: (value: unknown) => (error = value) });
+      service.createReturnRequest(payload, images).subscribe({ error: (value: unknown) => (error = value) });
       http.expectOne(RETURN_REQUEST_URL).flush('', { status: 500, statusText: 'Server Error' });
       expect(service.returnRequestErrorMessage(error)).toBe(
         'The return request could not be submitted. Please try again. (HTTP 500)',
@@ -808,9 +826,12 @@ describe('OrderService', () => {
 
     // CHANGED: also REFUND_METHOD null (a replacement).
     it('sends VARIANT_ID null for a product ordered without a variant, and REFUND_METHOD null for a replacement', () => {
-      service.createReturnRequest({ ...VALID, VARIANT_ID: null, REFUND_METHOD: null }).subscribe();
+      service.createReturnRequest({ ...VALID, VARIANT_ID: null, REFUND_METHOD: null }, images).subscribe();
       const request = http.expectOne(RETURN_REQUEST_URL);
-      expect(request.request.body).toMatchObject({ PRODUCT_ID: 16, VARIANT_ID: null, REFUND_METHOD: null });
+      const body = request.request.body as FormData;
+      expect(body.get('PRODUCT_ID')).toBe('16');
+      expect(body.get('VARIANT_ID')).toBe('');
+      expect(body.get('REFUND_METHOD')).toBe('');
       request.flush({ STATUS: 'SUCCESS' });
     });
 
@@ -830,7 +851,7 @@ describe('OrderService', () => {
         { REFUND_METHOD: 0 },
         { RETURN_DESCRIPTION: 'x'.repeat(501) },
       ]) {
-        service.createReturnRequest({ ...VALID, ...invalid }).subscribe(collect);
+        service.createReturnRequest({ ...VALID, ...invalid }, images).subscribe(collect);
       }
 
       expect(messages).toEqual([
@@ -845,6 +866,38 @@ describe('OrderService', () => {
         'Select a refund method to continue.',
         'Additional details must be 500 characters or fewer.',
       ]);
+      http.expectNone(RETURN_REQUEST_URL);
+    });
+
+    it('requires an image and rejects unsupported, empty, or oversized image files', () => {
+      const errors: string[] = [];
+      const collect = { error: (error: Error) => errors.push(error.message) };
+      service.createReturnRequest(VALID, []).subscribe(collect);
+      service.createReturnRequest(VALID, [new File(['gif'], 'photo.gif', { type: 'image/gif' })]).subscribe(collect);
+      service.createReturnRequest(VALID, [new File([], 'empty.jpg', { type: 'image/jpeg' })]).subscribe(collect);
+      service
+        .createReturnRequest(VALID, [new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.png', { type: 'image/png' })])
+        .subscribe(collect);
+
+      expect(errors).toEqual([
+        'Attach at least one product image to continue.',
+        '“photo.gif” can\'t be attached. Choose a JPG or PNG image.',
+        '“empty.jpg” is empty.',
+        '“large.png” is larger than 5 MB.',
+      ]);
+      http.expectNone(RETURN_REQUEST_URL);
+    });
+
+    it('rejects a return request with more than five images before sending it', () => {
+      let error: unknown;
+      const tooManyImages = Array.from(
+        { length: RETURN_IMAGE_MAX_COUNT + 1 },
+        (_, index) => new File(['image'], `image-${index}.jpg`, { type: 'image/jpeg' }),
+      );
+
+      service.createReturnRequest(VALID, tooManyImages).subscribe({ error: (value: unknown) => (error = value) });
+
+      expect(error).toEqual(new RangeError(`You can attach a maximum of ${RETURN_IMAGE_MAX_COUNT} product images.`));
       http.expectNone(RETURN_REQUEST_URL);
     });
 
@@ -1283,6 +1336,34 @@ describe('OrderService', () => {
       '/uploads/a.jpg',
       '/uploads/returns/b.png',
       'https://cdn.example.test/c.jpg',
+    ]);
+  });
+
+  it('maps every RETURN_IMAGES object URL from the API response', () => {
+    let result: { requests: { images: string[] }[] } | undefined;
+    service
+      .getReturnRequests({ DAYS: 30, RETURN_STATUS: -1, RETURN_REASON: -1, LIMIT: 10, OFFSET: 0 })
+      .subscribe((page) => (result = page));
+
+    http
+      .expectOne((candidate) => candidate.url === 'https://api.example.test/api/return_request/get')
+      .flush({
+        success: true,
+        total_records: 1,
+        data: [
+          {
+            RETURN_ID: 4,
+            RETURN_IMAGES: [
+              { IMAGE_ID: 4, IMAGE_URL: 'https://shiftfills.s3.ap-south-1.amazonaws.com/return-images/image1.png' },
+              { IMAGE_ID: 5, IMAGE_URL: 'https://shiftfills.s3.ap-south-1.amazonaws.com/return-images/image2.png' },
+            ],
+          },
+        ],
+      });
+
+    expect(result?.requests[0].images).toEqual([
+      'https://shiftfills.s3.ap-south-1.amazonaws.com/return-images/image1.png',
+      'https://shiftfills.s3.ap-south-1.amazonaws.com/return-images/image2.png',
     ]);
   });
 
