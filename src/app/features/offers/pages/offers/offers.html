@@ -1,18 +1,93 @@
 <div class="store-container offers">
-  <section class="offers__banner" aria-labelledby="offers-title">
-    <div class="offers__banner-text">
-      <span class="offers__chip">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.4V3a1 1 0 0 1 1-1h5.4a1 1 0 0 1 .7.3l5 5a1 1 0 0 1 0 1.4l-5.4 5.4a1 1 0 0 1-1.4 0l-5-5A1 1 0 0 1 2 8.4Z" /><circle cx="5.2" cy="5.2" r="1.1" fill="#fff" /></svg>
-        Special for You
-      </span>
-      <h1 id="offers-title">Offers &amp; Discounts</h1>
-      <p>Grab the best deals, exclusive offers and save more on your favourite products.</p>
-    </div>
+  <h1 class="visually-hidden">Offers &amp; Discounts</h1>
+  @if (banners().length) {
+    <section
+      class="offers__promo-banner"
+      aria-roledescription="carousel"
+      aria-label="Promotional offer banners"
+      (mouseenter)="setBannerHovered(true)"
+      (mouseleave)="setBannerHovered(false)"
+      (focusin)="onBannerFocusIn()"
+      (focusout)="onBannerFocusOut($event)"
+      (keydown.arrowleft)="previousBanner()"
+      (keydown.arrowright)="nextBanner()"
+    >
+      <div
+        class="offers__promo-banner-viewport"
+        (pointerdown)="onBannerPointerDown($event)"
+        (pointerup)="onBannerPointerUp($event)"
+        (pointercancel)="onBannerPointerCancel()"
+      >
+        <div
+          class="offers__promo-banner-track"
+          [style.transform]="trackTransform()"
+          [attr.aria-live]="autoplay() && !paused() ? 'off' : 'polite'"
+        >
+          @for (banner of banners(); track banner.id; let i = $index) {
+            <div
+              class="offers__promo-banner-slide"
+              role="group"
+              aria-roledescription="slide"
+              [attr.aria-label]="(i + 1) + ' of ' + banners().length"
+              [attr.aria-hidden]="i === currentBannerIndex() ? null : 'true'"
+              [attr.inert]="i === currentBannerIndex() ? null : ''"
+            >
+              <figure class="offers__promo-banner-figure">
+                @if (bannerImageUrl(banner); as imageUrl) {
+                  <img
+                    [src]="imageUrl"
+                    [alt]="banner.bannerTitle || banner.title || 'Promotional offer banner'"
+                    (error)="bannerImageFailed(banner, imageUrl)"
+                  />
+                } @else if (bannerImageLoading(banner)) {
+                  <div class="offers__promo-banner-loading" role="status">
+                    <app-loading-spinner />
+                    <span>Loading promotional banner…</span>
+                  </div>
+                }
+                <figcaption class="visually-hidden">
+                  <span>{{ banner.title }}</span>
+                  @if (banner.bannerTitle) { <span>{{ banner.bannerTitle }}</span> }
+                  @if (banner.bannerDescription) { <span>{{ banner.bannerDescription }}</span> }
+                  @if (banner.startDate || banner.endDate) {
+                    <span>Valid {{ (banner.startDate | date: 'dd MMM y') || '—' }} to {{ (banner.endDate | date: 'dd MMM y') || '—' }}</span>
+                  }
+                </figcaption>
+              </figure>
+            </div>
+          }
+        </div>
+      </div>
 
-    <img class="offers__badge" src="images/mega-offer.svg" alt="Mega Offer: up to 50% off" />
-
-    <p class="offers__tagline" aria-hidden="true">More Shopping<br />More Savings</p>
-  </section>
+      @if (banners().length > 1) {
+        <button type="button" class="offers__promo-banner-arrow offers__promo-banner-arrow--previous"
+          aria-label="Previous banner" (click)="previousBanner()">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+        </button>
+        <button type="button" class="offers__promo-banner-arrow offers__promo-banner-arrow--next"
+          aria-label="Next banner" (click)="nextBanner()">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        </button>
+        <div class="offers__promo-banner-controls">
+          @if (autoplay()) {
+            <button type="button" class="offers__promo-banner-pause"
+              [attr.aria-label]="userPaused() ? 'Play banners' : 'Pause banners'" (click)="toggleBannerPause()">
+              @if (userPaused()) {
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path class="is-filled" d="M5 3.5v9l7-4.5z" /></svg>
+              } @else {
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4v8M10 4v8" /></svg>
+              }
+            </button>
+          }
+          @for (banner of banners(); track banner.id; let i = $index) {
+            <button type="button" class="offers__promo-banner-dot" [class.is-active]="i === currentBannerIndex()"
+              [attr.aria-label]="'Show banner ' + (i + 1) + ' of ' + banners().length"
+              [attr.aria-current]="i === currentBannerIndex() ? 'true' : null" (click)="showBanner(i)"></button>
+          }
+        </div>
+      }
+    </section>
+  }
 
   <!-- CHANGED: offers from offer_discount/get for signed-in customers (it used to show demo offers to everyone). -->
   @if (!isCustomer()) {
@@ -39,76 +114,21 @@
       <p>Check back soon for new deals and coupon codes.</p>
     </section>
   } @else {
-    <div class="offers__tools">
-      <app-search-box
-        class="toolbar-search"
-        name="q"
-        inputId="offers-search"
-        ariaLabel="Search offers"
-        placeholder="Search offers, codes, products or categories..."
-        buttonSize="normal"
-        [value]="search()"
-        (changed)="setSearch($event)"
-        (submitted)="setSearch($event)"
-      />
-      <label>
-        Offer type
-        <app-select class="toolbar-filter" [value]="typeFilter()" (valueChange)="setType($event)">
-          <option value="">All types</option>
-          @for (type of typeOptions(); track type.value) {
-            <option [value]="type.value">{{ type.label }}</option>
-          }
-        </app-select>
-      </label>
-      <label>
-        Status
-        <app-select class="toolbar-filter" [value]="statusFilter()" (valueChange)="setStatus($event)">
-          <option value="">All statuses</option>
-          @for (option of statusOptions; track option) {
-            <option [value]="option">{{ option }}</option>
-          }
-        </app-select>
-      </label>
-      <label>
-        Sort by
-        <app-select class="toolbar-filter" [value]="sortBy()" (valueChange)="setSort($event)">
-          @for (option of sortOptions; track option.value) {
-            <option [value]="option.value">{{ option.label }}</option>
-          }
-        </app-select>
-      </label>
-    </div>
-
-    @if (!cards().length) {
-      <section class="offers__state" aria-labelledby="offers-no-match-title">
-        <h2 id="offers-no-match-title">No matching offers</h2>
-        <p>Try a different search, offer type or status.</p>
-        @if (hasFilters()) {
-          <button type="button" class="btn btn-sm" (click)="clearFilters()">Clear filters</button>
-        }
-      </section>
-    } @else {
-      <section class="offers__list" aria-label="Available offers">
-        @for (card of cards(); track card.offer.id) {
-          <article class="offer" [attr.data-theme]="card.theme">
-            <div class="offer__promo">
-              <h2>{{ card.offer.code || card.offer.title }}</h2>
-              <p class="offer__save">
-                @if (card.percentage && card.offer.maxDiscount !== null) {
-                  Save Up To {{ card.offer.maxDiscount | currency: 'INR' : 'symbol' : '1.0-0' }}
-                } @else if (card.percentage) {
-                  Save {{ card.offer.discountValue | number: '1.0-2' }}%
-                } @else {
-                  Save {{ card.offer.discountValue | currency: 'INR' : 'symbol' : '1.0-0' }}
-                }
-              </p>
-              @if (card.tagline) {
-                <p class="offer__tagline">{{ card.tagline }}</p>
-              }
-              <img src="images/offer-headphones.svg" alt="" />
+    <section class="offers__list" aria-label="Available offers">
+      @for (card of cards(); track card.offer.id) {
+        <article class="offer" [class.offer--has-image]="offerImageUrl(card.offer) || offerImageLoading(card.offer)">
+          @if (offerImageUrl(card.offer); as imageUrl) {
+            <div class="offer__image">
+              <img
+                [src]="imageUrl"
+                [alt]="card.offer.title + ' offer image'"
+                (error)="offerImageFailed(card.offer, imageUrl)"
+              />
             </div>
-
-            <div class="offer__body">
+          } @else if (offerImageLoading(card.offer)) {
+            <div class="offer__image offer__image--loading" role="status"><app-loading-spinner /></div>
+          }
+          <div class="offer__body">
               <header class="offer__head">
                 <h3>{{ card.offer.title }}</h3>
                 @if (card.offer.code) {
@@ -162,22 +182,21 @@
                 <div class="col"><dt>Applicable Products</dt><dd>{{ card.productSummary || '—' }}</dd></div>
                 <div class="col"><dt>Applicable Categories</dt><dd>{{ card.categories || '—' }}</dd></div>
               </dl>
-            </div>
-          </article>
-        }
-      </section>
-
-      @if (matchCount() > pageSize) {
-        <app-pagination
-          class="offers__pagination"
-          ariaLabel="Offer pages"
-          itemLabel="offers"
-          [page]="currentPage()"
-          [pageSize]="pageSize"
-          [total]="matchCount()"
-          (pageChange)="setPage($event)"
-        />
+          </div>
+        </article>
       }
+    </section>
+
+    @if (offerCount() > pageSize) {
+      <app-pagination
+        class="offers__pagination"
+        ariaLabel="Offer pages"
+        itemLabel="offers"
+        [page]="currentPage()"
+        [pageSize]="pageSize"
+        [total]="offerCount()"
+        (pageChange)="setPage($event)"
+      />
     }
   }
 </div>

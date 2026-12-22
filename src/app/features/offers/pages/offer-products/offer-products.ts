@@ -18,6 +18,7 @@ import { OfferService, isPercentageOffer, offerTypeLabel } from '../../services/
 
 const STATUS_TONES: Record<OfferStatus, BadgeTone> = {
   Active: 'success',
+  Inactive: 'neutral',
   Upcoming: 'info',
   Expired: 'neutral',
 };

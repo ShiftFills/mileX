@@ -1,5 +1,5 @@
-/** Customer-facing state of an offer, from its START_DATE and END_DATE (an INACTIVE offer is not listed). */
-export type OfferStatus = 'Active' | 'Upcoming' | 'Expired';
+/** Customer-facing state of an offer, from its backend status and START_DATE / END_DATE. */
+export type OfferStatus = 'Active' | 'Inactive' | 'Upcoming' | 'Expired';
 
 /** A product or category an offer applies to: PRODUCT_ID / PRODUCT_NAME or CATEGORY_ID / CATEGORY_NAME. */
 // CHANGED (new): keeps the ID with the name, so an offer can link to its product or category.
@@ -18,8 +18,7 @@ export interface OfferProduct extends OfferTarget {
  * One offer from offer_discount/get. The API sends one row per applicable product; rows with the same OFFER_ID are
  * one offer, holding every product and category of those rows.
  */
-// CHANGED: fields follow the offer_discount/get response. The card's look (theme, image, tagline, link) is decided
-// by the Offers page, not stored on the offer.
+// CHANGED: fields follow the offer_discount/get response.
 export interface Offer {
   /** OFFER_ID */
   id: string;
@@ -43,4 +42,14 @@ export interface Offer {
   /** Every category of this offer's rows (each once), including rows without a product. */
   categories: OfferTarget[];
   status: OfferStatus;
+  /** OFFER_IMAGE and OFFER_IMAGE_URL, used on the customer offer card. */
+  offerImage?: string;
+  offerImageUrl?: string;
+  /** Optional promotional banner fields returned by offer_discount/get. */
+  bannerImage?: string;
+  bannerImageUrl?: string;
+  bannerTitle?: string;
+  bannerDescription?: string;
+  bannerTag?: string;
+  bannerText?: string;
 }

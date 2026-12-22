@@ -20,6 +20,14 @@ const OFFER_ROWS = [
     DISCOUNT_VALUE: '20.00', MINIMUM_ORDER_AMOUNT: '500.00', MAXIMUM_DISCOUNT: '200.00',
     START_DATE: at('2026-11-20'), END_DATE: at('2026-12-31'),
     PRODUCT_ID: 24, PRODUCT_NAME: 'Realme Narzo 70', CATEGORY_ID: 3, CATEGORY_NAME: 'Electronics', STATUS: 'ACTIVE',
+    OFFER_IMAGE: 'offer-images/diwali.jpg',
+    OFFER_IMAGE_URL: 'https://images.example/diwali-offer.jpg',
+    BANNER_IMAGE: 'offer-banners/diwali.jpg',
+    BANNER_IMAGE_URL: 'https://images.example/diwali.jpg',
+    BANNER_TITLE: 'Diwali savings',
+    BANNER_DESCRIPTION: 'Celebrate with exclusive deals.',
+    BANNER_TAG: 'Special for Diwali',
+    BANNER_TEXT: 'Shop more, save more',
   },
   {
     OFFER_ID: 6, OFFER_NAME: 'Diwali Special Offer', OFFER_CODE: 'DIWALI2028', OFFER_TYPE: 'PERCENTAGE',
@@ -72,6 +80,10 @@ describe('Offers', () => {
   const text = (element: Element | null = root): string => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
   const cards = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.offer'));
   const titles = (): string[] => cards().map((card) => text(card.querySelector('h3')));
+  const promoSlides = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.offers__promo-banner-slide'));
+  const currentPromoSlide = (): HTMLElement => promoSlides().find((slide) => !slide.hasAttribute('aria-hidden'))!;
+  const bannerButton = (label: string): HTMLButtonElement =>
+    root.querySelector(`.offers__promo-banner button[aria-label="${label}"]`) as HTMLButtonElement;
 
   function signIn(userType: 'CUSTOMER' | 'SELLER'): void {
     TestBed.inject(AuthService).setSession(
@@ -96,28 +108,6 @@ describe('Offers', () => {
     fixture.detectChanges();
   }
 
-  /** The toolbar select labelled `label` ("Offer type", "Status", "Sort by"). */
-  const selectFor = (label: string): HTMLSelectElement =>
-    Array.from(root.querySelectorAll('.offers__tools > label'))
-      .find((element) => text(element).startsWith(label))!
-      .querySelector('select')!;
-
-  async function choose(label: string, value: string): Promise<void> {
-    const select = selectFor(label);
-    select.value = value;
-    select.dispatchEvent(new Event('change'));
-    await fixture.whenStable();
-    fixture.detectChanges();
-  }
-
-  async function searchFor(value: string): Promise<void> {
-    const input = root.querySelector<HTMLInputElement>('#offers-search')!;
-    input.value = value;
-    input.dispatchEvent(new Event('input'));
-    await fixture.whenStable();
-    fixture.detectChanges();
-  }
-
   beforeEach(async () => {
     localStorage.clear();
     // Only Date is faked: "now" is 24 Nov 2026, 12:00 IST.
@@ -138,6 +128,7 @@ describe('Offers', () => {
   afterEach(() => {
     // Also fails if a guest or non-customer page sent a request.
     http.verify();
+    fixture?.destroy();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -160,7 +151,7 @@ describe('Offers', () => {
     expect(root.querySelector('.offers__state a')).toBeNull();
   });
 
-  it('loads a customer\'s offers once, shows one card per OFFER_ID and leaves out inactive offers', async () => {
+  it('loads offers and displays the active offer banner without overlaying banner text', async () => {
     signIn('CUSTOMER');
     await open();
     expect(text(root.querySelector('[role="status"]'))).toContain('Loading offers');
@@ -171,12 +162,24 @@ describe('Offers', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(titles()).toEqual(['Diwali Special Offer', 'Tissue Saver', 'October Audio Week']);
+    expect(titles()).toEqual(['Diwali Special Offer', 'Tissue Saver', 'October Audio Week', 'Withdrawn Offer']);
+    expect(root.querySelector('.offers__banner')).toBeNull();
+    expect((root.querySelector('.offers__promo-banner img') as HTMLImageElement).src).toContain('https://images.example/diwali.jpg');
+    expect((root.querySelector('.offers__promo-banner img') as HTMLImageElement).alt).toBe('Diwali savings');
+    expect(text(root.querySelector('.offers__promo-banner figcaption'))).toContain('Celebrate with exclusive deals.');
+    expect(root.querySelectorAll('.offers__promo-banner-arrow, .offers__promo-banner-dot, .offers__promo-banner-pause')).toHaveLength(0);
     const [diwali, saver, audio] = cards();
+    expect(diwali.classList.contains('offer--has-image')).toBe(true);
+    const offerImage = diwali.querySelector('.offer__image img') as HTMLImageElement;
+    expect(offerImage.src).toContain('https://images.example/diwali-offer.jpg');
+    expect(offerImage.alt).toBe('Diwali Special Offer offer image');
+    expect(saver.querySelector('.offer__image')).toBeNull();
+    offerImage.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(diwali.querySelector('.offer__image')).toBeNull();
+    expect(root.querySelector('.offers__promo-banner img')).not.toBeNull();
     // Percentage with a cap: both of its products, its one category.
-    expect(text(diwali.querySelector('.offer__promo h2'))).toBe('DIWALI2028');
-    expect(text(diwali.querySelector('.offer__save'))).toBe('Save Up To ₹200');
-    expect(text(diwali.querySelector('.offer__tagline'))).toBe('On Electronics');
+    expect(text(diwali.querySelector('.offer__code-text'))).toBe('DIWALI2028');
     const details = (card: HTMLElement): string[][] =>
       Array.from(card.querySelectorAll('.offer__details > div'), (cell) => [text(cell.querySelector('dt')), text(cell.querySelector('dd'))]);
     expect(details(diwali)).toEqual([
@@ -193,7 +196,6 @@ describe('Offers', () => {
     expect(text(diwali.querySelector('app-badge'))).toBe('Active');
 
     // Fixed amount without a cap, not started yet.
-    expect(text(saver.querySelector('.offer__save'))).toBe('Save ₹50');
     expect(details(saver).slice(0, 4)).toEqual([
       ['Offer Type', 'Fixed Amount'],
       ['Discount Value', '₹50'],
@@ -202,15 +204,199 @@ describe('Offers', () => {
     ]);
     expect(text(saver.querySelector('app-badge'))).toBe('Upcoming');
     expect(text(audio.querySelector('app-badge'))).toBe('Expired');
-    expect(root.textContent).not.toContain('Withdrawn Offer');
+    expect(text(cards()[3].querySelector('app-badge'))).toBe('Inactive');
     expect(root.textContent).not.toContain('FESTIVE20');
+  });
+
+  it('does not use an upcoming offer banner when there is no active offer banner', async () => {
+    const rows = OFFER_ROWS.map((row) => {
+      const {
+        BANNER_IMAGE: _bannerImage,
+        BANNER_IMAGE_URL: _bannerImageUrl,
+        BANNER_TITLE: _bannerTitle,
+        BANNER_DESCRIPTION: _bannerDescription,
+        BANNER_TAG: _bannerTag,
+        BANNER_TEXT: _bannerText,
+        ...withoutBanner
+      } = row;
+      return Number(row['OFFER_ID']) === 7
+        ? { ...withoutBanner, BANNER_IMAGE_URL: 'https://images.example/upcoming.jpg', BANNER_TITLE: 'Upcoming banner' }
+        : withoutBanner;
+    });
+    await openWithOffers(rows);
+
+    expect(root.querySelector('.offers__promo-banner')).toBeNull();
+    expect(root.querySelector('.offers__promo-banner-loading')).toBeNull();
+  });
+
+  it('slides through every active banner with accessible controls and touch swipes', async () => {
+    const activeBanner = {
+      ...OFFER_ROWS[0],
+      OFFER_ID: 10,
+      OFFER_NAME: 'New Year Sale',
+      OFFER_CODE: 'NEWYEAR',
+      BANNER_IMAGE_URL: 'https://images.example/new-year.jpg',
+      BANNER_TITLE: 'New Year savings',
+      PRODUCT_ID: 30,
+      PRODUCT_NAME: 'New Year product',
+    };
+    const upcomingBanner = {
+      ...activeBanner,
+      OFFER_ID: 11,
+      START_DATE: at('2026-12-01'),
+      BANNER_IMAGE_URL: 'https://images.example/upcoming.jpg',
+      BANNER_TITLE: 'Upcoming banner',
+    };
+    const inactiveBanner = {
+      ...activeBanner,
+      OFFER_ID: 12,
+      STATUS: 'INACTIVE',
+      BANNER_IMAGE_URL: 'https://images.example/inactive.jpg',
+      BANNER_TITLE: 'Inactive banner',
+    };
+    await openWithOffers([...OFFER_ROWS, activeBanner, upcomingBanner, inactiveBanner]);
+
+    expect(root.querySelector('.offers__promo-banner')?.getAttribute('aria-roledescription')).toBe('carousel');
+    expect(promoSlides()).toHaveLength(2);
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('alt')).toBe('Diwali savings');
+    expect(promoSlides()[1].getAttribute('aria-roledescription')).toBe('slide');
+    expect(promoSlides()[1].getAttribute('aria-label')).toBe('2 of 2');
+    expect(promoSlides()[1].getAttribute('aria-hidden')).toBe('true');
+    expect(promoSlides()[1].hasAttribute('inert')).toBe(true);
+    expect(text(promoSlides()[1].querySelector('figcaption'))).toContain('New Year savings');
+
+    bannerButton('Next banner').click();
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('new-year.jpg');
+    expect(bannerButton('Show banner 2 of 2').getAttribute('aria-current')).toBe('true');
+
+    const viewport = root.querySelector('.offers__promo-banner-viewport')!;
+    const pointerDown = new Event('pointerdown') as PointerEvent;
+    Object.defineProperties(pointerDown, { pointerType: { value: 'touch' }, clientX: { value: 220 } });
+    const pointerUp = new Event('pointerup') as PointerEvent;
+    Object.defineProperties(pointerUp, { pointerType: { value: 'touch' }, clientX: { value: 100 } });
+    viewport.dispatchEvent(pointerDown);
+    viewport.dispatchEvent(pointerUp);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('diwali.jpg');
+
+    bannerButton('Pause banners').click();
+    fixture.detectChanges();
+    expect(bannerButton('Play banners')).toBeTruthy();
+  });
+
+  it('auto-advances every six seconds and pauses on hover or keyboard focus', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date(at('2026-11-24')));
+    const secondBanner = {
+      ...OFFER_ROWS[0],
+      OFFER_ID: 10,
+      BANNER_IMAGE_URL: 'https://images.example/second.jpg',
+      PRODUCT_ID: 30,
+      PRODUCT_NAME: 'Second banner product',
+    };
+    signIn('CUSTOMER');
+    fixture = TestBed.createComponent(Offers);
+    fixture.detectChanges();
+    root = fixture.nativeElement as HTMLElement;
+    http.expectOne(OFFERS_URL).flush({ status: 'SUCCESS', data: [OFFER_ROWS[0], secondBanner] });
+    fixture.detectChanges();
+
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('diwali.jpg');
+    vi.advanceTimersByTime(5999);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('diwali.jpg');
+    vi.advanceTimersByTime(1);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('second.jpg');
+
+    const carousel = root.querySelector('.offers__promo-banner')!;
+    carousel.dispatchEvent(new MouseEvent('mouseenter'));
+    fixture.detectChanges();
+    vi.advanceTimersByTime(12000);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('second.jpg');
+
+    carousel.dispatchEvent(new MouseEvent('mouseleave'));
+    carousel.dispatchEvent(new FocusEvent('focusin'));
+    fixture.detectChanges();
+    vi.advanceTimersByTime(12000);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('second.jpg');
+
+    carousel.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }));
+    fixture.detectChanges();
+    vi.advanceTimersByTime(6000);
+    fixture.detectChanges();
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toContain('diwali.jpg');
+  });
+
+  it('shows the banner spinner while S3 loads and requests banner and card images', () => {
+    const row = {
+      ...OFFER_ROWS[0],
+      BANNER_IMAGE: 'offer-banners/loading.jpg',
+      BANNER_IMAGE_URL: '',
+      OFFER_IMAGE: 'offer-images/diwali-offer.jpg',
+      OFFER_IMAGE_URL: '',
+    };
+    signIn('CUSTOMER');
+    fixture = TestBed.createComponent(Offers);
+    fixture.detectChanges();
+    root = fixture.nativeElement as HTMLElement;
+    http.expectOne(OFFERS_URL).flush({ status: 'SUCCESS', data: [row] });
+    fixture.detectChanges();
+
+    expect(currentPromoSlide().querySelector('.offers__promo-banner-loading app-loading-spinner')).not.toBeNull();
+    const bannerRequest = http.expectOne('/api/s3/images/offer-banners/loading.jpg');
+    const cardRequest = http.expectOne('/api/s3/images/offer-images/diwali-offer.jpg');
+    bannerRequest.flush({
+      success: true,
+      imageKey: 'offer-banners/loading.jpg',
+      imageUrl: 'https://signed.example/banner.jpg',
+      expiresIn: 3600,
+    });
+    cardRequest.flush({
+      success: true,
+      imageKey: 'offer-images/diwali-offer.jpg',
+      imageUrl: 'https://signed.example/offer.jpg',
+      expiresIn: 3600,
+    });
+    fixture.detectChanges();
+
+    expect(currentPromoSlide().querySelector('img')?.getAttribute('src')).toBe('https://signed.example/banner.jpg');
+    expect((cards()[0].querySelector('.offer__image img') as HTMLImageElement).src).toBe('https://signed.example/offer.jpg');
+  });
+
+  it('does not auto-play when reduced motion is preferred and removes banners whose images fail', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query.includes('reduce') })));
+    const secondBanner = {
+      ...OFFER_ROWS[0],
+      OFFER_ID: 10,
+      BANNER_IMAGE_URL: 'https://images.example/second.jpg',
+      PRODUCT_ID: 30,
+      PRODUCT_NAME: 'Second banner product',
+    };
+    await openWithOffers([OFFER_ROWS[0], secondBanner]);
+
+    expect(bannerButton('Pause banners')).toBeFalsy();
+    expect(bannerButton('Next banner')).toBeTruthy();
+    const currentImage = currentPromoSlide().querySelector('img')!;
+    currentImage.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(promoSlides()).toHaveLength(1);
+    expect(root.querySelector('.offers__promo-banner-pause')).toBeNull();
+
+    const remainingImage = currentPromoSlide().querySelector('img')!;
+    remainingImage.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(root.querySelector('.offers__promo-banner')).toBeNull();
   });
 
   // CHANGED: the card's arrow opens the offer's products as product cards (/offers/<OFFER_ID>).
   it('links each card\'s arrow to its own offer\'s products, without loading anything on the listing', async () => {
     await openWithOffers(OFFER_ROWS);
     const arrows = cards().map((card) => card.querySelector('.offer__go')!);
-    expect(arrows.map((arrow) => arrow.getAttribute('href'))).toEqual(['/offers/6', '/offers/7', '/offers/8']);
+    expect(arrows.map((arrow) => arrow.getAttribute('href'))).toEqual(['/offers/6', '/offers/7', '/offers/8', '/offers/9']);
     expect(arrows[0].getAttribute('aria-label')).toBe('View products of Diwali Special Offer');
     expect(root.querySelector('.offer__panel')).toBeNull();
   });
@@ -233,63 +419,24 @@ describe('Offers', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(root.querySelector('app-alert')).toBeNull();
-    expect(cards()).toHaveLength(3);
+    expect(cards()).toHaveLength(4);
   });
 
-  it('shows an empty state without the toolbar when there are no offers', async () => {
+  it('shows an empty state without search or filter controls when there are no offers', async () => {
     await openWithOffers([]);
     expect(text(root.querySelector('.offers__state'))).toContain('No offers right now');
     expect(root.querySelector('.offers__tools')).toBeNull();
   });
 
-  it('searches offers by name, code, product or category', async () => {
-    await openWithOffers(OFFER_ROWS);
-
-    await searchFor('nord');
-    expect(titles()).toEqual(['Diwali Special Offer']);
-    await searchFor('save50');
-    expect(titles()).toEqual(['Tissue Saver']);
-    await searchFor('audio');
-    expect(titles()).toEqual(['October Audio Week']);
-
-    await searchFor('nothing like this');
-    expect(text(root.querySelector('.offers__state'))).toContain('No matching offers');
-    (root.querySelector('.offers__state button') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(cards()).toHaveLength(3);
-  });
-
-  it('filters by the offer types the API uses and by status', async () => {
-    await openWithOffers(OFFER_ROWS);
-    const typeOptions = Array.from(selectFor('Offer type').options, (option) => text(option));
-    expect(typeOptions).toEqual(['All types', 'Percentage', 'Fixed Amount']);
-
-    await choose('Offer type', 'FIXED_AMOUNT');
-    expect(titles()).toEqual(['Tissue Saver']);
-    await choose('Offer type', '');
-    await choose('Status', 'Expired');
-    expect(titles()).toEqual(['October Audio Week']);
-  });
-
-  it('sorts by end date (expired last), start date or name', async () => {
-    await openWithOffers(OFFER_ROWS);
-
-    await choose('Sort by', 'ending');
-    expect(titles()).toEqual(['Tissue Saver', 'Diwali Special Offer', 'October Audio Week']);
-    await choose('Sort by', 'newest');
-    expect(titles()).toEqual(['Tissue Saver', 'Diwali Special Offer', 'October Audio Week']);
-    await choose('Sort by', 'name');
-    expect(titles()).toEqual(['Diwali Special Offer', 'October Audio Week', 'Tissue Saver']);
-    await choose('Sort by', 'featured');
-    expect(titles()).toEqual(['Diwali Special Offer', 'Tissue Saver', 'October Audio Week']);
-  });
-
-  it('pages through the offers five at a time (counting offers, not product rows) and goes back to page 1 when the search changes', async () => {
+  it('pages through the offers five at a time without search or filter controls', async () => {
     // 7 offers with two product rows each: 14 rows, 7 offers.
     await openWithOffers(manyOffers(7).flatMap((offerRow) => [
       offerRow,
       { ...offerRow, PRODUCT_ID: Number(offerRow['PRODUCT_ID']) + 1000, PRODUCT_NAME: `${String(offerRow['PRODUCT_NAME'])} Plus` },
     ]));
+    expect(root.querySelector('.offers__tools')).toBeNull();
+    expect(root.querySelector('#offers-search')).toBeNull();
+    expect(root.querySelectorAll('input[type="search"], select')).toHaveLength(0);
     expect(titles()).toEqual(['Offer 1', 'Offer 2', 'Offer 3', 'Offer 4', 'Offer 5']);
     expect(text(root.querySelector('.pagination__summary'))).toBe('Showing 1–5 of 7 offers');
 
@@ -297,16 +444,20 @@ describe('Offers', () => {
     fixture.detectChanges();
     expect(titles()).toEqual(['Offer 6', 'Offer 7']);
 
-    await searchFor('offer');
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.pagination__nav button')).find((button) => text(button) === '1')!.click();
+    fixture.detectChanges();
     expect(titles()).toEqual(['Offer 1', 'Offer 2', 'Offer 3', 'Offer 4', 'Offer 5']);
-    await searchFor('offer 7');
-    expect(titles()).toEqual(['Offer 7']);
-    expect(root.querySelector('app-pagination')).toBeNull();
   });
 
-  it('gives the cards on screen different colour themes', async () => {
-    await openWithOffers(manyOffers(5));
-    expect(new Set(cards().map((card) => card.getAttribute('data-theme'))).size).toBe(5);
+  it('renders API offer images beside card details without static promo panels', async () => {
+    await openWithOffers(manyOffers(2));
+    for (const card of cards()) {
+      expect(card.classList.contains('offer')).toBe(true);
+      expect(card.classList.contains('offer--has-image')).toBe(true);
+      expect((card.querySelector('.offer__image img') as HTMLImageElement).src).toContain('https://images.example/diwali-offer.jpg');
+      expect(card.querySelector('.offer__body')).not.toBeNull();
+      expect(card.querySelector('.offer__details')).not.toBeNull();
+    }
   });
 
   it('copies the coupon code and confirms it', async () => {
@@ -319,5 +470,6 @@ describe('Offers', () => {
     fixture.detectChanges();
     expect(writeText).toHaveBeenCalledWith('DIWALI2028');
     expect(root.querySelector('.offer [role="status"]')?.textContent).toContain('Code copied');
+    expect(TestBed.inject(ToastService).current()).toEqual({ type: 'success', message: 'Offer code copied to clipboard.' });
   });
 });

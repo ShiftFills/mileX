@@ -13,9 +13,6 @@ const ALL_OFFERS = -1;
 /** Rows per offer_discount/get request (LIMIT). */
 // CHANGED (new)
 export const OFFER_PAGE_SIZE = 50;
-/** Safety limit on the requests of one load: 20 × 50 = 1,000 offer rows. */
-// CHANGED (new)
-export const MAX_OFFER_PAGES = 20;
 
 /** One offer_discount/get row: an offer, with the product (and its category) this row applies it to. */
 // CHANGED (new)
@@ -31,7 +28,15 @@ interface OfferRow {
   endDate: string;
   product?: OfferTarget;
   category?: OfferTarget;
-  /** False for STATUS "INACTIVE" (or 0 / false): the offer was switched off and is not listed. */
+  offerImage?: string;
+  offerImageUrl?: string;
+  bannerImage?: string;
+  bannerImageUrl?: string;
+  bannerTitle?: string;
+  bannerDescription?: string;
+  bannerTag?: string;
+  bannerText?: string;
+  /** False for STATUS "INACTIVE" (or 0 / false): the offer was switched off. */
   active: boolean;
 }
 
@@ -84,19 +89,35 @@ export function isPercentageOffer(offer: Pick<Offer, 'offerType'>): boolean {
   return /percent/i.test(offer.offerType);
 }
 
-/** OFFER_TYPE for people: "PERCENTAGE" -> "Percentage", "FIXED_AMOUNT" -> "Fixed Amount". */
+/** OFFER_TYPE for people: "PERCENTAGE" -> "Percentage", "FLAT" -> "Flat Amount". */
 // CHANGED (new)
 export function offerTypeLabel(offerType: string): string {
+  if (['FLAT', 'FLAT_AMOUNT'].includes(offerType.trim().toUpperCase())) return 'Flat Amount';
   const words = offerType.trim().toLowerCase().split(/[\s_-]+/).filter(Boolean);
   return words.length ? words.map((word) => word[0].toUpperCase() + word.slice(1)).join(' ') : '—';
 }
 
 /** Upcoming before START_DATE, Expired after END_DATE, otherwise Active. A date the API leaves out is no bound. */
-function offerStatus(startDate: string, endDate: string, now: number): OfferStatus {
-  const start = Date.parse(startDate);
-  const end = Date.parse(endDate);
-  if (Number.isFinite(start) && now < start) return 'Upcoming';
-  if (Number.isFinite(end) && now > end) return 'Expired';
+function localDateKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function isOfferDateOnly(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function offerStatus(startDate: string, endDate: string, active: boolean, now: number): OfferStatus {
+  if (!active) return 'Inactive';
+  const today = localDateKey(now);
+  const upcoming = isOfferDateOnly(startDate)
+    ? startDate > today
+    : Number.isFinite(Date.parse(startDate)) && now < Date.parse(startDate);
+  const expired = isOfferDateOnly(endDate)
+    ? endDate < today
+    : Number.isFinite(Date.parse(endDate)) && now > Date.parse(endDate);
+  if (upcoming) return 'Upcoming';
+  if (expired) return 'Expired';
   return 'Active';
 }
 
@@ -126,6 +147,14 @@ function mapOfferRow(value: unknown): OfferRow {
     endDate: dateText(value['END_DATE']),
     ...(product ? { product } : {}),
     ...(category ? { category } : {}),
+    ...(text(value['OFFER_IMAGE']) ? { offerImage: text(value['OFFER_IMAGE']) } : {}),
+    ...(text(value['OFFER_IMAGE_URL']) ? { offerImageUrl: text(value['OFFER_IMAGE_URL']) } : {}),
+    ...(text(value['BANNER_IMAGE']) ? { bannerImage: text(value['BANNER_IMAGE']) } : {}),
+    ...(text(value['BANNER_IMAGE_URL']) ? { bannerImageUrl: text(value['BANNER_IMAGE_URL']) } : {}),
+    ...(text(value['BANNER_TITLE']) ? { bannerTitle: text(value['BANNER_TITLE']) } : {}),
+    ...(text(value['BANNER_DESCRIPTION']) ? { bannerDescription: text(value['BANNER_DESCRIPTION']) } : {}),
+    ...(text(value['BANNER_TAG']) ? { bannerTag: text(value['BANNER_TAG']) } : {}),
+    ...(text(value['BANNER_TEXT']) ? { bannerText: text(value['BANNER_TEXT']) } : {}),
     active: !isInactiveStatus(value['STATUS']),
   };
 }
@@ -161,13 +190,12 @@ function mapOfferRowPage(response: unknown, limit: number, offset: number): Offe
 
 /**
  * The offers of these rows, in the order their first row came. Rows with the same OFFER_ID are one offer: every
- * product and category they name is kept (each once). Inactive rows are left out.
+ * product and category they name is kept (each once), including offers switched off in Admin.
  */
 // CHANGED (new): an offer for several products arrives as several rows with the same OFFER_ID.
 function groupOfferRows(rows: readonly OfferRow[], now: number): Offer[] {
   const offers = new Map<number, Offer>();
   for (const row of rows) {
-    if (!row.active) continue;
     let offer = offers.get(row.offerId);
     if (!offer) {
       offer = {
@@ -182,10 +210,26 @@ function groupOfferRows(rows: readonly OfferRow[], now: number): Offer[] {
         endDate: row.endDate,
         products: [],
         categories: [],
-        status: offerStatus(row.startDate, row.endDate, now),
+        status: offerStatus(row.startDate, row.endDate, row.active, now),
+        ...(row.offerImage ? { offerImage: row.offerImage } : {}),
+        ...(row.offerImageUrl ? { offerImageUrl: row.offerImageUrl } : {}),
+        ...(row.bannerImage ? { bannerImage: row.bannerImage } : {}),
+        ...(row.bannerImageUrl ? { bannerImageUrl: row.bannerImageUrl } : {}),
+        ...(row.bannerTitle ? { bannerTitle: row.bannerTitle } : {}),
+        ...(row.bannerDescription ? { bannerDescription: row.bannerDescription } : {}),
+        ...(row.bannerTag ? { bannerTag: row.bannerTag } : {}),
+        ...(row.bannerText ? { bannerText: row.bannerText } : {}),
       };
       offers.set(row.offerId, offer);
     }
+    if (!offer.offerImage && row.offerImage) offer.offerImage = row.offerImage;
+    if (!offer.offerImageUrl && row.offerImageUrl) offer.offerImageUrl = row.offerImageUrl;
+    if (!offer.bannerImage && row.bannerImage) offer.bannerImage = row.bannerImage;
+    if (!offer.bannerImageUrl && row.bannerImageUrl) offer.bannerImageUrl = row.bannerImageUrl;
+    if (!offer.bannerTitle && row.bannerTitle) offer.bannerTitle = row.bannerTitle;
+    if (!offer.bannerDescription && row.bannerDescription) offer.bannerDescription = row.bannerDescription;
+    if (!offer.bannerTag && row.bannerTag) offer.bannerTag = row.bannerTag;
+    if (!offer.bannerText && row.bannerText) offer.bannerText = row.bannerText;
     // CHANGED: each product keeps the category of its own row (filled in from a later row if its first had none).
     const { product, category } = row;
     if (product) {
@@ -212,7 +256,7 @@ export class OfferService {
   readonly offers: readonly Offer[] = OFFERS;
 
   /**
-   * Every offer the customer can see, from `offer_discount/get?OFFER_ID=-1&LIMIT=50&OFFSET=…`, grouped by OFFER_ID.
+   * Every offer from `offer_discount/get?OFFER_ID=-1&LIMIT=50&OFFSET=…`, grouped by OFFER_ID.
    * Grouping all rows keeps an offer whose rows span two pages as one offer with all of its products.
    */
   // CHANGED (new)
@@ -224,7 +268,7 @@ export class OfferService {
   /**
    * One offer with every product and category it applies to, from `offer_discount/get?OFFER_ID=<id>&LIMIT=50&OFFSET=…`
    * (the listing with OFFER_ID=-1 may leave the products out). Only rows of that OFFER_ID are used, so another
-   * offer's products are never included. Null when the API has no active row for it.
+   * offer's products are never included. Null when the API has no row for it.
    */
   // CHANGED (new): an offer's product list, opened with its card's arrow.
   loadOffer(offerId: string | number): Observable<Offer | null> {
@@ -239,8 +283,7 @@ export class OfferService {
 
   /**
    * The rows of offer_discount/get for this OFFER_ID (-1: every offer). LIMIT and OFFSET count rows (one per offer
-   * and product), so pages are read until the API reports no next page, a page brings no new row, or
-   * MAX_OFFER_PAGES is reached.
+   * and product), so pages are read until the API reports no next page or a page brings no new row.
    */
   // CHANGED (new): was the body of loadOffers.
   private loadRows(offerId: number): Observable<OfferRow[]> {
@@ -266,7 +309,7 @@ export class OfferService {
 
       return loadPage(0).pipe(
         expand(({ pageIndex, hasNext, added }) =>
-          hasNext && added.length > 0 && pageIndex + 1 < MAX_OFFER_PAGES ? loadPage(pageIndex + 1) : EMPTY,
+          hasNext && added.length > 0 ? loadPage(pageIndex + 1) : EMPTY,
         ),
         reduce((rows, { added }) => [...rows, ...added], [] as OfferRow[]),
       );

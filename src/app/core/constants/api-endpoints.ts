@@ -378,6 +378,9 @@ export const API_ENDPOINTS = {
      * comes back as several rows with the same OFFER_ID. OFFER_ID=-1 asks for every offer (as in the other listings).
      */
     get: 'offer_discount/get',
+    insert: 'offer_discount/insert',
+    update: 'offer_discount/update',
+    delete: 'offer_discount/delete',
   },
   // CHANGED (new): the global search (every login type; guests need no access token). GET `?search=…`: up to 10 records
   // per module (PRODUCTS, VARIANTS, ORDERS, SELLERS, CUSTOMERS, CATEGORIES, BRANDS, RETURNS, REFUNDS, SHIPMENTS).

@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { API_BASE_URL } from '@core/config/api.config';
 import { Offer } from '@shared/models';
-import { MAX_OFFER_PAGES, OFFER_PAGE_SIZE, OfferService } from './offer.service';
+import { OFFER_PAGE_SIZE, OfferService, offerTypeLabel } from './offer.service';
 
 /** offer_discount/get page `index` (LIMIT 50): OFFER_ID=-1 asks for every offer. */
 function pageUrl(index: number): string {
@@ -63,6 +63,11 @@ describe('OfferService', () => {
   afterEach(() => {
     http.verify();
     vi.useRealTimers();
+  });
+
+  it('labels Admin offer types as customers expect', () => {
+    expect(offerTypeLabel('FLAT')).toBe('Flat Amount');
+    expect(offerTypeLabel('PERCENTAGE')).toBe('Percentage');
   });
 
   function load(): { offers: () => Offer[] | undefined; error: () => unknown } {
@@ -164,18 +169,21 @@ describe('OfferService', () => {
     expect(result.offers()?.[0].products).toHaveLength(OFFER_PAGE_SIZE);
   });
 
-  it(`stops after ${MAX_OFFER_PAGES} requests`, () => {
+  it('continues past 1,000 rows while the API reports more pages', () => {
     const result = load();
-    for (let index = 0; index < MAX_OFFER_PAGES; index++) {
+    for (let index = 0; index < 20; index++) {
       http.expectOne(pageUrl(index)).flush({
         status: 'SUCCESS',
-        data: Array.from({ length: OFFER_PAGE_SIZE }, (_, item) => row(index + 1, item + 1)),
+        data: Array.from({ length: OFFER_PAGE_SIZE }, (_, item) =>
+          row(1, index * OFFER_PAGE_SIZE + item + 1),
+        ),
       });
     }
-    expect(result.offers()).toHaveLength(MAX_OFFER_PAGES);
+    http.expectOne(pageUrl(20)).flush({ status: 'SUCCESS', data: [row(1, 1001)] });
+    expect(result.offers()?.[0].products).toHaveLength(1001);
   });
 
-  it('leaves out INACTIVE offers and gives each offer its status from START_DATE and END_DATE', () => {
+  it('includes INACTIVE offers and gives each offer its status from backend status and dates', () => {
     const result = load();
     http.expectOne(pageUrl(0)).flush({
       status: 'SUCCESS',
@@ -192,9 +200,43 @@ describe('OfferService', () => {
       ['1', 'Active', SAMPLE_ROW.END_DATE],
       ['2', 'Upcoming', SAMPLE_ROW.END_DATE],
       ['3', 'Expired', '2026-10-31T06:30:00.000Z'],
+      ['4', 'Inactive', SAMPLE_ROW.END_DATE],
       // No readable dates: no bounds, shown as "—".
       ['5', 'Active', ''],
     ]);
+  });
+
+  it('maps the Admin-configured banner fields and treats date-only end dates as inclusive', () => {
+    const result = load();
+    http.expectOne(pageUrl(0)).flush({
+      status: 'SUCCESS',
+      data: [
+        row(1, 1, {
+          START_DATE: '2026-11-24',
+          END_DATE: '2026-11-24',
+          OFFER_IMAGE: 'offer-images/holiday.jpg',
+          OFFER_IMAGE_URL: 'https://images.example/holiday-offer.jpg',
+          BANNER_IMAGE: 'offer-banners/holiday.jpg',
+          BANNER_IMAGE_URL: 'https://images.example/holiday.jpg',
+          BANNER_TITLE: 'Holiday shopping',
+          BANNER_DESCRIPTION: 'Save on seasonal essentials.',
+          BANNER_TAG: 'Limited time',
+          BANNER_TEXT: 'Shop today',
+        }),
+      ],
+    });
+
+    expect(result.offers()?.[0]).toMatchObject({
+      status: 'Active',
+      offerImage: 'offer-images/holiday.jpg',
+      offerImageUrl: 'https://images.example/holiday-offer.jpg',
+      bannerImage: 'offer-banners/holiday.jpg',
+      bannerImageUrl: 'https://images.example/holiday.jpg',
+      bannerTitle: 'Holiday shopping',
+      bannerDescription: 'Save on seasonal essentials.',
+      bannerTag: 'Limited time',
+      bannerText: 'Shop today',
+    });
   });
 
   it('reads a missing or zero cap, minimum and product as none', () => {
@@ -255,14 +297,14 @@ describe('OfferService', () => {
       expect(result.offer()?.products).toHaveLength(OFFER_PAGE_SIZE + 1);
     });
 
-    it('returns null when the API has no active row for that offer', () => {
+    it('returns null for a missing offer and retains an inactive offer with its status', () => {
       const empty = loadOne(6);
       http.expectOne(offerUrl(6)).flush({ status: 'SUCCESS', data: [] });
       expect(empty.offer()).toBeNull();
 
       const inactive = loadOne(6);
       http.expectOne(offerUrl(6)).flush({ status: 'SUCCESS', data: [row(6, 24, { STATUS: 'INACTIVE' })] });
-      expect(inactive.offer()).toBeNull();
+      expect(inactive.offer()).toMatchObject({ id: '6', status: 'Inactive' });
     });
 
     it('rejects an invalid offer ID without a request', () => {

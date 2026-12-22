@@ -100,6 +100,12 @@ export const ADMIN_ROUTES: Routes = [
         loadComponent: () => import('./pages/banner-management/banner-management').then((m) => m.BannerManagement),
       },
       {
+        path: 'offers',
+        title: 'Offers & Discounts',
+        loadComponent: () =>
+          import('./pages/offer-management/offer-management').then((m) => m.OfferManagement),
+      },
+      {
         path: 'logos',
         title: 'Logo Management',
         loadComponent: () => import('./pages/logo-management/logo-management').then((m) => m.LogoManagement),

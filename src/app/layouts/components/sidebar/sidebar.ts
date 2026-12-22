@@ -9,7 +9,7 @@ export interface SidebarLink {
   // 'banners' (Banner Management), 'logos' (Logo Management), 'tax-rates' (Tax Rate Management), 'support' (Help & Support).
   icon?:
     | 'dashboard' | 'products' | 'categories' | 'brands' | 'colours' | 'materials' | 'sizes' | 'tax-rates'
-    | 'business-types' | 'banners' | 'logos' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders' | 'support';
+    | 'business-types' | 'banners' | 'logos' | 'offers' | 'cart' | 'orders' | 'returns' | 'sellers' | 'my-orders' | 'support';
   children?: SidebarLink[];
 }
 
