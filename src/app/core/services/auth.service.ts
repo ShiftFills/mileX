@@ -442,6 +442,8 @@ export class AuthService {
   readonly isAuthenticated = computed(() => !!this._token() && !!this._user());
   /** The refresh in progress; every request that failed with 401 meanwhile waits for this one. */
   private refreshRequest: Observable<string> | null = null;
+  /** Tab IDs whose lock this page holds (see holdTabId). */
+  private readonly heldTabIds = new Set<string>();
   /** Changes only on login / sign-out, so an old refresh cannot affect a newer session in this tab. */
   private sessionGeneration = 0;
   /**
@@ -760,10 +762,43 @@ export class AuthService {
     this.storage.setSession(STORAGE_KEYS.accessToken, token);
     // CHANGED (new)
     this.storeSessionValue(STORAGE_KEYS.authTab, tabId);
+    void this.holdTabId(tabId);
   }
 
   /** Hides the "Sign in again" prompt; it shows again when the next refresh is answered for another account. */
   // CHANGED (new)
+  /**
+   * A duplicated tab (or one opened with window.open) starts with a copy of the other tab's sessionStorage, so both
+   * use one tab ID and one refresh cookie: a logout or another login in the copy ends the first tab's session.
+   * Called at startup: when another open tab already owns the stored ID, this tab drops its copy and starts signed
+   * out. No logout request is sent, because that login belongs to the other tab.
+   */
+  releaseCopiedSession(): Observable<boolean> {
+    const tabId = this.storage.getSession<string>(STORAGE_KEYS.authTab);
+    if (!this.tabCookies || !this.isAuthenticated() || !tabId || !navigator.locks) return of(false);
+    return from(this.holdTabId(tabId)).pipe(
+      map((owned) => {
+        if (!owned) this.clearSession();
+        return !owned;
+      }),
+    );
+  }
+
+  /** Holds a lock named after the tab ID while this page is open. False when another tab holds it. */
+  private holdTabId(tabId: string): Promise<boolean> {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (!locks || this.heldTabIds.has(tabId)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      void locks.request(`milex.auth.tab.${tabId}`, { ifAvailable: true }, (lock) => {
+        resolve(!!lock);
+        if (!lock) return undefined;
+        this.heldTabIds.add(tabId);
+        // Never settles: the browser releases the lock when the page is closed or reloaded.
+        return new Promise<void>(() => undefined);
+      });
+    });
+  }
+
   dismissRenewalNotice(): void {
     this._renewalBlocked.set(null);
   }

@@ -284,7 +284,7 @@ describe('CategoryManagement', () => {
       expect((root().querySelector('#category-parent') as HTMLSelectElement).value).toBe('');
       // Parents offered: top-level categories only.
       expect(Array.from((root().querySelector('#category-parent') as HTMLSelectElement).options).map((option) => text(option)))
-        .toEqual(['None (top-level category)', 'Electronics (Inactive)', 'Fashion']);
+     .toEqual(['None (top-level category)', 'Fashion']);
 
       await type('#category-name', '  Home   Decor ');
       await type('#category-description', 'Decor for every room');

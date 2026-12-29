@@ -107,13 +107,12 @@ export class SubcategoryManagement {
   protected readonly categoryStatus = signal<LoadStatus>('loading');
   protected readonly categoryError = signal('');
   /** The categories by name; an inactive one says so. */
+   /** The active categories by name. */
   protected readonly categoryOptions = computed(() =>
-    [...this.categories()]
+    this.categories()
+      .filter((category) => category.status === 'Active')
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-      .map((category) => ({
-        id: String(category.id),
-        label: category.status === 'Inactive' ? `${category.name} (Inactive)` : category.name,
-      })),
+      .map((category) => ({ id: String(category.id), label: category.name })),
   );
 
   // ---- The list (every subcategory of the filters) ----
@@ -417,7 +416,8 @@ export class SubcategoryManagement {
       this.categoryError.set('');
     }
     this.categoryService
-      .loadAll()
+      .loadAll('ACTIVE')
+
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (categories) => {

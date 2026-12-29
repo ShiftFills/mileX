@@ -85,7 +85,8 @@ export class SessionKeeperService {
     this.watchReturnToTab();
     this.watchOtherTabs();
     return firstValueFrom(
-      this.prepareSession().pipe(
+      this.auth.releaseCopiedSession().pipe(
+        switchMap(() => this.prepareSession()),
         timeout({ first: SESSION_STARTUP_WAIT_MS }),
         catchError(() => of(undefined)),
       ),

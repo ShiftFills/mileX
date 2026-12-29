@@ -295,21 +295,19 @@ export class CategoryManagement {
    * The Parent list: top-level categories, by name, never the edited category or one of its subcategories. A
    * current parent that is not top-level (data made elsewhere) is listed too, so the form shows what is saved.
    */
-  protected readonly parentOptions = computed<readonly ParentOption[]>(() => {
+   protected readonly parentOptions = computed<readonly ParentOption[]>(() => {
     const editing = this.editing();
     const categories = this.categories();
     const excluded = editing ? descendantIds(editing.id, categories).add(editing.id) : new Set<number>();
     const options = categories
-      .filter((category) => category.parentId === null && !excluded.has(category.id))
+      .filter((category) => category.parentId === null && category.status === 'Active' && !excluded.has(category.id))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-      .map((category) => ({
-        id: category.id,
-        label: category.status === 'Inactive' ? `${category.name} (Inactive)` : category.name,
-      }));
+      .map((category) => ({ id: category.id, label: category.name }));
     const currentParentId = editing?.parentId ?? null;
     if (currentParentId !== null && !options.some((option) => option.id === currentParentId)) {
       const current = categories.find((category) => category.id === currentParentId);
-      options.push({ id: currentParentId, label: current?.name ?? editing?.parentName ?? `Category #${currentParentId}` });
+      const name = current?.name ?? editing?.parentName ?? `Category #${currentParentId}`;
+      options.push({ id: currentParentId, label: current?.status === 'Inactive' ? `${name} (Inactive)` : name });
     }
     return options;
   });

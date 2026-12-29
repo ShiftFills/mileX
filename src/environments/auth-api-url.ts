@@ -1,7 +1,9 @@
 /** The backend's address (apiUrl in environment.ts). */
-export const BACKEND_API_URL = 'http://13.204.86.56:81/api';
+export const BACKEND_API_URL = 'https://api.mymilex.com/api';
 /** The same backend under the live site's name: mymilex.com resolves to 13.204.86.56, and the API answers on port 81. */
-export const LIVE_SITE_AUTH_API_URL = 'http://mymilex.com:81/api';
+export const LIVE_SITE_AUTH_API_URL = 'https://api.mymilex.com/api';
+
+// https://api.mymilex.com/api
 /**
  * The page's own origin: the server that serves the page passes /api on to the backend. ng serve does this in
  * development (proxy.conf.mjs); test-build.bat does it for the production build (scripts/serve-milex.mjs).

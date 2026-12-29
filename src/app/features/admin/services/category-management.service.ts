@@ -228,9 +228,9 @@ export class CategoryManagementService {
    * each call (opening the screen, Try again, the reload after a change) reads the list again.
    */
   // CHANGED: one admincat request (it read category_management/get a page of 100 at a time).
-  loadAll(): Observable<Category[]> {
+    loadAll(status: 'ACTIVE' | -1 = -1): Observable<Category[]> {
     return this.api
-      .get<unknown>(API_ENDPOINTS.categoryManagement.get, { CATEGORY_ID: -1, STATUS: -1 })
+      .get<unknown>(API_ENDPOINTS.categoryManagement.get, { CATEGORY_ID: -1, STATUS: status })
       .pipe(map(mapCategoryList));
   }
 

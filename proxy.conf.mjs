@@ -20,7 +20,7 @@ import { createCookieHeaderCheck } from './scripts/cookie-header-check.mjs';
 import { AUTH_TAB_HEADER, authTabId, tabRequestCookies, tabResponseCookies } from './scripts/tab-refresh-cookies.mjs';
 export { AUTH_TAB_HEADER, authTabId, tabRequestCookies, tabResponseCookies } from './scripts/tab-refresh-cookies.mjs';
 
-const target = process.env['MILEX_API_TARGET'] || 'http://13.204.86.56:81';
+const target = process.env['MILEX_API_TARGET'] || 'https://api.mymilex.com';
 const checkCookieHeader = createCookieHeaderCheck('ng serve proxy');
 
 /** Vite proxy `configure` hook: the Cookie header check (above) for every request a route passes on. */

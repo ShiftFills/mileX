@@ -538,7 +538,7 @@ function mapSummaryResponse(response: unknown): SellerSummary {
     throw new Error('The seller summary API returned an invalid response.');
   }
   return {
-    total: toCount(data['TOTAL_SELLER']),
+    total: toCount(data['TOTAL_SELLERS']),
     pending: toCount(data['PENDING_VERIFICATION']),
     approved: toCount(data['APPROVED_SELLERS']),
     rejected: toCount(data['REJECTED_SELLERS']),

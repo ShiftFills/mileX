@@ -26,7 +26,17 @@
   min-width: 0;
   padding-top: 1rem;
 
-  > h2 {
+  .deals__items {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  >h2 {
     margin: 0;
     padding: 0 1rem 0.65rem;
     color: var(--color-text);
@@ -91,8 +101,14 @@
     text-align: center;
   }
 
-  small { white-space: nowrap; }
-  strong { font-size: 1.1rem; line-height: 1.2; }
+  small {
+    white-space: nowrap;
+  }
+
+  strong {
+    font-size: 1.1rem;
+    line-height: 1.2;
+  }
 }
 
 .deal-category {
